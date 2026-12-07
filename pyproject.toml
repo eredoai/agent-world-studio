@@ -33,6 +33,11 @@ env0 = [
     "mock-slack @ git+https://github.com/benchflow-ai/env0.git@a292cc5aae29b12a0779da895616175485a526af#subdirectory=packages/environments/mock-slack",
     "uvicorn>=0.27,<1",
 ]
+inspect = [
+    "agent-client-protocol>=0.12,<1",
+    "inspect-ai==0.3.257",
+    "openai>=2.45,<3",
+]
 
 [project.scripts]
 agws = "agent_world_studio.cli:main"
@@ -48,6 +53,7 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
+    "halo: uses the standalone Python 3.12 White Circle Halo installation",
     "provider: exercises a real application simulator",
     "subprocess_provider: starts a real application simulator process",
 ]
@@ -60,3 +66,6 @@ select = ["F401", "F821"]
 
 [tool.hatch.metadata]
 allow-direct-references = true
+
+[tool.uv.workspace]
+members = ["environments/agent_world_studio_taskset"]

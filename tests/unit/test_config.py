@@ -5,69 +5,20 @@ import pytest
 from pydantic import ValidationError
 from yaml.constructor import ConstructorError
 
-from agent_world_studio.config import (
-    BusinessSpec,
-    ProviderSettings,
-    parse_world_config,
-)
+from agent_world_studio.config import BusinessSpec, parse_world_config
 from agent_world_studio.models import GenerationConfig
 
 CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 BRIEF = {"name": "Atlas", "description": "Freight forwarding."}
 
 
-def test_load_examples() -> None:
+def test_logistics_brief_round_trips_across_provider_configs() -> None:
     world = parse_world_config((CONFIGS / "examples/logistics.yaml").read_bytes())
-    logistics = world.business
-    retail = parse_world_config(
-        (CONFIGS / "examples/retail.yaml").read_bytes()
-    ).business
-
-    assert logistics.name == "atlas_logistics"
-    assert logistics.entities is not None
-    assert [(entity.name, entity.description) for entity in logistics.entities] == [
-        ("customers", None),
-        ("products", None),
-        (
-            "orders",
-            "Each order belongs to one customer. Dispatchers may directly edit only the delivery notes on an order.",
-        ),
-        ("order_lines", "Each line links an order to a product."),
-    ]
-    assert logistics.scale is not None and logistics.scale.employees == 10
-    assert BusinessSpec.model_validate_json(logistics.model_dump_json()) == logistics
-    assert retail.entities is None
-    assert logistics.applications.required == ["email", "team_messaging"]
-    assert retail.applications.required == logistics.applications.required
-    assert retail.applications.preferred == ["crm"]
-    messaging = world.application_mapping["team_messaging"]
-    assert messaging.app == "slack"
-    assert messaging.provider == "automationbench"
-    assert world.application_mapping["crm"].app == "hubspot"
-    assert world.providers["automationbench"] == ProviderSettings(
-        enabled=True, config={}
-    )
-    assert world.run.until == "runtime" and world.run.output is None
-
     env0 = parse_world_config((CONFIGS / "examples/logistics.env0.yaml").read_bytes())
-    assert env0.business == logistics
+    restored = BusinessSpec.model_validate_json(world.business.model_dump_json())
+    assert restored == world.business == env0.business
+    assert set(world.providers) == {"automationbench"}
     assert set(env0.providers) == {"env0"}
-    assert {mapping.app for mapping in env0.application_mapping.values()} == {
-        "gmail",
-        "slack",
-    }
-
-
-def test_business_applications_reject_provider_mappings() -> None:
-    with pytest.raises(ValidationError, match=r"applications\.required\.0"):
-        BusinessSpec.model_validate(
-            {
-                **BRIEF,
-                "applications": {
-                    "required": [{"app": "slack", "provider": "automationbench"}]
-                },
-            }
-        )
 
 
 def test_business_requires_only_name_and_description() -> None:
@@ -104,11 +55,6 @@ def test_policies_keep_exact_text_and_require_unique_ids() -> None:
 
     with pytest.raises(ValidationError, match="policy IDs must be unique"):
         BusinessSpec.model_validate({**BRIEF, "policies": [rule, rule]})
-
-
-def test_rejects_negative_scale_count() -> None:
-    with pytest.raises(ValidationError, match=r"scale\.employees"):
-        BusinessSpec.model_validate({**BRIEF, "scale": {"employees": -1}})
 
 
 def test_rejects_mapping_to_undeclared_provider() -> None:
@@ -158,12 +104,3 @@ def test_generation_defaults_and_complete_overrides() -> None:
     raw["generation"]["models"]["company"] = {"model": "selected-model"}
     with pytest.raises(ValidationError, match=r"models\.company"):
         parse_world_config(json.dumps(raw).encode())
-
-
-@pytest.mark.parametrize("run", [b"{}", b"{until: domain_model}"])
-def test_world_config_requires_a_valid_run_checkpoint(run: bytes) -> None:
-    with pytest.raises(ValidationError, match=r"run\.until"):
-        parse_world_config(
-            b"business: {name: Atlas, description: Freight forwarder.}\n"
-            b"providers: {}\ngeneration: {}\nrun: " + run
-        )

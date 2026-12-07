@@ -94,7 +94,7 @@ uv run --locked --extra automationbench agws revalidate-scenarios \
   --bundle "$bundle" --config "$config" --output outputs/bundles/atlas-reviewed
 ```
 
-Open **Worlds** and select a revision to see its related task plans and scenario bundles. Within **Scenarios**, switch between **Instruction**, **Initial state**, and **Verifier replays**. Copy the URL to reopen the selected scenario or replay. **Activity** shows generation progress, and **Artifacts** lets you search, preview, and download saved files. This local dashboard is a trusted author view. Give a solver the MCP stdio interface and rendered instruction. The bundle directory contains private scoring and solution data.
+Open **Worlds** and select a revision to see its related task plans and scenario bundles. Within **Scenarios**, switch between **Instruction**, **Initial state**, and **Verifier replays**. Copy the URL to reopen the selected scenario or replay. **Evaluations** shows model, backend, harness and scores by bundle revision. Open a run to see each assertion and native trace. **Activity** shows generation progress, and **Artifacts** lets you search, preview, and download saved files. This local dashboard is a trusted author view. Give a solver the MCP stdio interface and rendered instruction. The bundle directory contains private scoring and solution data.
 
 The task compiler supports observable domain text updates, Gmail sends, and AutomationBench replies in their original thread, including conditional workflows that read Gmail, Slack, and business records. The planning validator reports a capability gap when a requested action lacks an approved handler or a deterministic scoring rule. [Planning and validation report](docs/stage-02-report.md)
 
@@ -122,16 +122,20 @@ with bundle.open_session(scenario_id) as session:
     print(outcome.score)
 ```
 
+## Evaluate a published bundle
+
+Use `agws evaluate` with Prime Verifiers V1, Inspect AI or White Circle Halo. One pilot TOML selects the bundle, scenarios, model endpoint and harness. Each runner uses Studio’s session and grading rules. The Atlas quickstart includes credential-free controls, live model settings and the native trace locations. [Evaluation pilot](docs/evaluation-pilot.md) · [Luna end-to-end run](docs/stage-05-report.md) · [Pilot TOML](configs/evaluation/pilot.toml) · [Native vf-run quickstart](environments/agent_world_studio_taskset/README.md)
+
 ## Development
 
 Install the commit hooks once, then run the local checks as needed.
 
 ```sh
 uv run --locked pre-commit install
-uv run --locked ruff format --check src tests
-uv run --locked ruff check src tests
+uv run --locked ruff format --check src environments tests
+uv run --locked ruff check src environments tests
 uv run --locked --extra generation --extra dashboard pytest -m 'not provider'
-uv run --locked --extra generation --extra dashboard --extra runtime --extra automationbench --extra env0 pytest
+uv run --locked --all-packages --all-extras pytest
 ```
 
 The hooks format staged Python and check for unused imports and undefined names. If Ruff reformats a file, review and re-stage it before retrying the commit. [GitHub Actions workflow](.github/workflows/python-checks.yml)

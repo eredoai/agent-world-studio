@@ -169,6 +169,8 @@ caption {padding:8px 0;text-align:left;color:var(--muted)}
   .inventory td,.inventory td:first-child {padding:0;border:0;display:block}
   .inventory td:first-child {grid-column:1/-1;padding-right:35px}
   .inventory td:last-child {position:absolute;right:8px;top:11px}
+  .evaluation-runs tr {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .evaluation-runs td:last-child {position:static}
   .inventory td[data-label]:before {content:attr(data-label);display:block;color:var(--quiet);font-size:.69rem;margin-bottom:2px}
   .inventory .world-name {min-height:25px}
   .inventory .row-path {margin-top:2px}

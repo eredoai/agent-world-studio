@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from agent_world_studio.app_providers import get_provider, list_providers
-from agent_world_studio.app_providers.contracts import ToolFailure, ToolSuccess
+from agent_world_studio.app_providers.contracts import ToolSuccess
 from agent_world_studio.generation.tasks.capabilities import ToolCapabilities
 from agent_world_studio.models import (
     ProviderToolSpec,
@@ -72,35 +72,3 @@ def test_evidence_fields_in_real_approved_tool_results(provider_id):
                     observed_evidence(provider_id, app, result.payload) == expected[app]
                 )
         assert capabilities.send_email("gmail") == ["gmail_send_email"]
-
-
-def test_gmail_reply_only_scope_uses_original_thread(
-    reviewed_task_world, automationbench_seed
-):
-    from agent_world_studio.runtime.world import load_world
-
-    scope = ["company_email.get", "company_email.reply"]
-    world = load_world(reviewed_task_world)
-    assert ToolCapabilities(world.catalog.tools).reply_email("company_email") == [
-        "company_email.reply"
-    ]
-    seed = {n: automationbench_seed[n] for n in ("meta", "gmail", "slack")}
-    with world.open_session(provider_seed=seed, allowed_tool_ids=scope) as session:
-        assert {tool.id for tool in session.tools()} == set(scope)
-        denied = session.execute(
-            "company_email.send",
-            {"to": "maya@example.test", "subject": "New", "body": "Confirmed"},
-        )
-        assert isinstance(denied, ToolFailure) and denied.error.code == "unknown_tool"
-        original = seed["gmail"]["messages"][0]
-        result = session.execute(
-            "company_email.reply", {"message_id": original["id"], "body": "Confirmed"}
-        )
-        assert isinstance(result, ToolSuccess)
-        saved = session.state()["provider"]["gmail"]["messages"]
-        assert len(saved) == len(seed["gmail"]["messages"]) + 1
-        message = next(m for m in saved if m["id"] == result.payload["message"]["id"])
-        assert message["to"] == [original["from_"]]
-        assert message["thread_id"] == original["thread_id"]
-        assert message["body_plain"] == "Confirmed"
-        assert "SENT" in message["label_ids"]

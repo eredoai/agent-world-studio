@@ -15,6 +15,7 @@ from starlette.staticfiles import StaticFiles
 
 from . import summary, views
 from .artifacts import list_artifacts
+from .evaluations import evaluation_view
 from .loaders import BundleError, load_world
 
 ASSETS = Path(__file__).parent
@@ -117,6 +118,12 @@ def create_app(root: Path) -> Starlette:
                 data.update(views.registry(root, query))
             elif page in ("plans", "scenarios"):
                 data.update(views.stage_view(root, query, page, data["world"]))
+            elif page == "evaluations" and not (
+                query.get("file") or query.get("artifacts")
+            ):
+                data.update(
+                    evaluation_view(root, query.get("run"), query.get("revision"))
+                )
             elif page in ("files", "evaluations"):
                 data.update(
                     template="files.html",

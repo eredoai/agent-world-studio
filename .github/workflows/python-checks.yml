@@ -20,9 +20,9 @@ jobs:
         with:
           version: "0.13.7"
       - name: Check formatting
-        run: uv run --locked ruff format --check src tests
+        run: uv run --locked ruff format --check src environments tests
       - name: Run Ruff lint checks
-        run: uv run --locked ruff check src tests
+        run: uv run --locked ruff check src environments tests
 
   tests:
     name: Python tests
@@ -48,4 +48,19 @@ jobs:
         with:
           version: "0.13.7"
       - name: Run provider tests
-        run: uv run --locked --extra generation --extra automationbench --extra env0 --extra runtime pytest -m provider
+        run: uv run --locked --all-packages --extra generation --extra automationbench --extra env0 --extra runtime --extra inspect pytest -m "provider and not halo"
+
+  halo:
+    name: Halo evaluation on CPU
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.7"
+      - name: Install the standalone Halo runner
+        run: uv sync --project environments/agent_world_studio_halo --locked --python 3.12
+      - name: Run the Halo evaluation controls
+        run: uv run --locked --all-packages --extra generation --python 3.13 pytest -m halo

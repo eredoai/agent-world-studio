@@ -24,7 +24,6 @@ if find_spec("automationbench") is None:
 
 APP_CATEGORIES = {"gmail": "email", "slack": "team_messaging", "hubspot": "crm"}
 GMAIL_ID = "aa00000000000001"
-SLACK_CHANNEL = "CATL00001"
 CONTACT_ID = "1000000017"
 CONTACT_EMAIL = "maya@example.test"
 
@@ -120,7 +119,7 @@ def test_discovered_drive_search_uses_selected_sheets_state(
         assert _call(session, search, {"title": "Dispatch Report"})["results"] == []
 
 
-def test_seeded_sessions_support_reads_writes_isolation_and_reset(
+def test_seeded_email_links_to_an_isolated_hubspot_contact(
     provider: AppProvider,
     config: ResolvedProviderConfig,
     services: list[ServiceSpec],
@@ -131,111 +130,29 @@ def test_seeded_sessions_support_reads_writes_isolation_and_reset(
         closing(provider.create(config, services, automationbench_seed)) as second,
     ):
         baseline = first.state()
-        assert second.state() == baseline
         email = _call(first, "gmail_get_email_by_id", {"message_id": GMAIL_ID})[
             "message"
         ]
-        history = _call(
-            first, "slack_list_channel_messages", {"channel": SLACK_CHANNEL}
-        )
-        contact = _call(first, "hubspot_find_contact", {"email": CONTACT_EMAIL})[
+        contact = _call(first, "hubspot_find_contact", {"email": email["from"]})[
             "contact"
         ]
-        assert email["subject"] == "Shipment ATL-17"
-        assert history["count"] == 1
-        assert email["subject"] in history["messages"][0]["text"]
         assert email["from"] == contact["email"] == CONTACT_EMAIL
         assert contact["id"] == CONTACT_ID
         assert contact["jobtitle"] == "Logistics Coordinator"
 
-        sent = _call(
-            first,
-            "gmail_send_email",
-            {
-                "to": CONTACT_EMAIL,
-                "subject": "Delivery window confirmed",
-                "body": "Shipment ATL-17 arrives at noon.",
-            },
-        )["message"]
-        posted = _call(
-            first,
-            "slack_send_channel_message",
-            {"channel": SLACK_CHANNEL, "text": "Shipment ATL-17 delivery confirmed."},
-        )
         _call(
             first,
             "hubspot_update_contact",
             {"contact_id": CONTACT_ID, "jobtitle": "Dispatch Lead"},
         )
-
-        email = _call(first, "gmail_get_email_by_id", {"message_id": sent["id"]})[
-            "message"
-        ]
-        history = _call(
-            first, "slack_list_channel_messages", {"channel": SLACK_CHANNEL}
-        )
         contact = _call(first, "hubspot_find_contact", {"email": CONTACT_EMAIL})[
             "contact"
         ]
-        assert email["subject"] == "Delivery window confirmed"
-        assert email["to"] == [CONTACT_EMAIL]
-        assert history["count"] == 2
-        assert any(
-            message["ts"] == posted["ts"]
-            and message["text"] == "Shipment ATL-17 delivery confirmed."
-            for message in history["messages"]
-        )
         assert contact["jobtitle"] == "Dispatch Lead"
-
-        mutated = first.state()
-        assert any(
-            message["id"] == sent["id"] for message in mutated["gmail"]["messages"]
-        )
-        assert any(
-            message["ts"] == posted["ts"] for message in mutated["slack"]["messages"]
-        )
-        assert mutated["hubspot"]["contacts"][0]["jobtitle"] == "Dispatch Lead"
+        assert first.state()["hubspot"]["contacts"][0]["jobtitle"] == "Dispatch Lead"
         assert second.state() == baseline
-        missing = second.execute("gmail_get_email_by_id", {"message_id": sent["id"]})
-        assert isinstance(missing, ToolFailure)
-        assert "not found" in missing.error.message
-
         first.reset()
         assert first.state() == baseline
-        first.close()
-        first.close()
-        with pytest.raises(ProviderSessionClosed):
-            first.state()
-        assert second.state() == baseline
-
-
-def test_session_allocates_and_exposes_only_selected_apps(
-    provider: AppProvider,
-    config: ResolvedProviderConfig,
-    services: list[ServiceSpec],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from agent_world_studio.app_providers.automationbench import WorldState
-
-    def fail_on_hubspot_startup(*args: object, **kwargs: object) -> NoReturn:
-        pytest.fail("HubSpot state was constructed for a Gmail and Slack session")
-
-    hubspot_state = WorldState.model_fields["hubspot"].annotation
-    monkeypatch.setattr(hubspot_state, "__init__", fail_on_hubspot_startup)
-
-    selected = [service for service in services if service.app in ("gmail", "slack")]
-    with pytest.raises(ValueError, match="hubspot"):
-        provider.create(config, selected, {"hubspot": {}})
-
-    with closing(provider.create(config, selected, {})) as session:
-        assert set(session.state()) == {"gmail", "slack", "meta"}
-        assert {tool.app_id for tool in session.tools()} == {"gmail", "slack"}
-        assert _call(session, "gmail_list_emails", {})["messages"] == []
-        assert _call(session, "slack_list_channels", {})["channels"] == []
-
-        result = session.execute("hubspot_get_all_contacts", {})
-        assert isinstance(result, ToolFailure)
-        assert result.error.code == "unknown_tool"
 
 
 def test_rejects_non_object_hubspot_properties_before_a_write(

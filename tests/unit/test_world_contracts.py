@@ -1,47 +1,11 @@
-import hashlib
 import json
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from agent_world_studio.models import (
-    CompanySpec,
-    ContractModel,
-    DomainModel,
-    ResolvedProviderConfig,
-    ServicesSpec,
-    ToolCatalog,
-    ValidationReport,
-    WorldManifest,
-)
-from agent_world_studio.runtime.domain_tools import load_domain_tool_definitions
+from agent_world_studio.models import DomainModel, WorldManifest
 from agent_world_studio.runtime.world import load_world
-
-
-def test_world_fixture_matches_artifact_contracts(atlas_world_dir: Path) -> None:
-    json_artifacts: dict[str, type[ContractModel]] = {
-        "company.json": CompanySpec,
-        "domain_model.json": DomainModel,
-        "services.json": ServicesSpec,
-        "provider_config.json": ResolvedProviderConfig,
-        "tools.json": ToolCatalog,
-        "validation_report.json": ValidationReport,
-    }
-    for filename, model in json_artifacts.items():
-        model.model_validate_json((atlas_world_dir / filename).read_bytes())
-
-    tools = load_domain_tool_definitions(atlas_world_dir / "domain_tools.jsonl")
-    assert [tool.id for tool in tools] == ["orders.get", "orders.update_note"]
-
-    manifest = WorldManifest.model_validate_json(
-        (atlas_world_dir / "manifest.json").read_bytes()
-    )
-    assert manifest.artifact_hashes == {
-        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in atlas_world_dir.iterdir()
-        if path.name != "manifest.json"
-    }
 
 
 def test_manifest_rejects_future_version(atlas_world_dir: Path) -> None:

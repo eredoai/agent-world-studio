@@ -1,0 +1,19 @@
+backend = "verifiers-v1"
+bundle = "../../outputs/stage-03-review/bundles/atlas_logistics"
+scenario_ids = [
+    "gmail_evidence_delivery_note_001-v001",
+    "invoice_status_email_value_001-v002",
+    "threaded_customer_status_reply_002-v001",
+]
+model = "scripted"
+base_url = "http://127.0.0.1:18731/v1"
+api_key_env = "EVAL_API_KEY"
+max_turns = 6
+timeout_seconds = 300
+output_dir = "../../outputs/evaluations/pilot"
+halo_executable = "../../environments/agent_world_studio_halo/.venv/bin/agws-halo"
+
+[harnesses]
+verifiers-v1 = "null"
+inspect-ai = "generate"
+halo = "native-tool-use"

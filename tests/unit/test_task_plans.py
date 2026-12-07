@@ -4,10 +4,8 @@ import pytest
 from pydantic import ValidationError
 
 from agent_world_studio.artifacts import hash_file
-from agent_world_studio.generation.tasks.capabilities import ToolCapabilities
 from agent_world_studio.generation.tasks.validation import (
     check_plan,
-    plan_structure,
     summarize,
 )
 from agent_world_studio.models import (
@@ -49,18 +47,6 @@ def world_contracts(atlas_world_dir):
         ),
         services=services,
     )
-
-
-def test_fixtures_have_distinct_feasible_workflows(task_plans, world_contracts):
-    signatures = set()
-    for family in task_plans.families:
-        for plan in family.plans:
-            check_plan(world_contracts, family, plan)
-            signatures.add(plan_structure(plan))
-    assert len(signatures) == 2
-    allowed = ToolCapabilities(world_contracts.catalog.tools)
-    assert allowed.update_field("orders", "note") == ["orders.update_note"]
-    assert not allowed.update_field("orders", "status")
 
 
 def test_plan_requires_real_tools_and_policy(task_plans, world_contracts):

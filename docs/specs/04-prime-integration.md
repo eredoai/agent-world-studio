@@ -12,10 +12,10 @@ Begin with the manually authored scenario fixtures from Stage 03. Do not require
 
 Pin a compatible Verifiers V1 and Prime-RL revision in the development lockfile and record exact versions, installation commands and licenses. Inspect the pinned code, not only tutorials, because lifecycle, configuration and environment server interfaces evolve.
 
-Current upstream documentation establishes the taskset/harness distinction, TOML-driven evaluation and Prime-RL train/eval sources configured with a Verifiers environment. It does not establish that our provider/session integration is already compatible.
+The standalone Verifiers taskset scored reference actions 1 and no-op actions 0 on three published Atlas scenarios. Inspect AI and White Circle Halo reproduced all six scores and the assertion outcomes on the same revision. The three-runner pilot is available through `agws evaluate`. The P4 integration test now verifies resource release after a failed Gmail tool call and a deadline. The live Luna run exercised all three runners. The Python version requirement for the Prime-RL trainer remains open. [Live results](../stage-05-report.md) [Pilot configuration and results](../evaluation-pilot.md) · [Prime compatibility](../prime_integration.md)
 
 References:
-- [Verifiers](https://github.com/PrimeIntellect-ai/verifiers), [V1 tasksets](https://github.com/PrimeIntellect-ai/verifiers/blob/main/docs/v1/tasksets.md), [V1 evaluation](https://github.com/PrimeIntellect-ai/verifiers/blob/main/docs/v1/evaluation.md) (documentation paths may move; inspect the pinned revision).
+- [V1 tasksets](https://github.com/PrimeIntellect-ai/verifiers/blob/5c808147cee124ef1b87dfe4b1b1985f1cff63fb/docs/tasksets.md), [local evaluation](https://github.com/PrimeIntellect-ai/verifiers/blob/5c808147cee124ef1b87dfe4b1b1985f1cff63fb/docs/getting_started.md).
 - [Prime-RL configuration](https://github.com/PrimeIntellect-ai/prime-rl/blob/main/docs/configuration.md), [Prime-RL](https://github.com/PrimeIntellect-ai/prime-rl).
 
 Before adapter implementation, run the smallest upstream taskset and reproduce a documented local eval. Determine:
@@ -74,31 +74,14 @@ Expose only approved business operations. The solver must not receive raw privat
 
 ## 5. User-facing evaluation configuration
 
-Illustrative configuration using documented V1 configuration layout; custom fields and taskset ID become real only after registration in the pinned version. Select an actual MCP-capable harness verified in checkpoint P0.
-
-```toml
-model = "<evaluation-model-id>"
-num_rollouts = 2
-output_dir = "outputs/evaluations/atlas-logistics/model-a"
-
-[env.taskset]
-id = "agent-world-studio-taskset"
-world_path = "outputs/bundles/atlas_logistics-v1"
-
-[env.agent.harness]
-id = "<verified-harness-id>"
-
-[env.agent.runtime]
-type = "<verified-runtime-type>"
-```
+The workspace package exposes `agent-world-studio-taskset` with an `env.taskset.world_path` setting for the published bundle. The checked-in example selects one scenario by its native Prime ID and runs a local `null` harness on the `subprocess` runtime. Relative bundle paths resolve from the evaluator's working directory. [Atlas TOML](../../configs/evaluation/atlas.toml) · [Local fixture and live settings](../../environments/agent_world_studio_taskset/README.md)
 
 ```bash
-uv run vf-eval @ configs/evaluation/model-a.toml --dry-run
-uv run vf-eval @ configs/evaluation/model-a.toml --no-push
-uv run vf-eval @ configs/evaluation/model-b.toml --no-push
+uv run --locked --package agent-world-studio-taskset vf-run @ configs/evaluation/atlas.toml --dry-run
+uv run --locked --package agent-world-studio-taskset vf-run @ configs/evaluation/atlas.toml
 ```
 
-Resolve `world_path` against a documented location at load time. Prefer a bundle path or content-addressed asset identifier that can be resolved in each trusted worker. Never rely on the generation working directory or blindly send a client-only local path to remote workers. Select tasks with Prime's native selection support; do not reimplement filtering when the pinned framework provides it. The two configs use identical bundle revision, scenario set, scoring and limits; only the intended comparison variable changes (model or harness). Store Prime-native traces and config plus recorded Agent World Studio bundle/provider versions. Keep credentials in environment variables and use local results by default.
+Resolve `world_path` against a documented location at load time. Prefer a bundle path or content-addressed asset identifier that can be resolved in each trusted worker. Never rely on the generation working directory or blindly send a client-only local path to remote workers. Select tasks with Prime's native selection support; do not reimplement filtering when the pinned framework provides it. For P3, hold the bundle revision, scenario set, scoring and limits fixed across the two evaluation configs. Store Prime-native traces and config plus recorded Agent World Studio bundle/provider versions. Keep credentials in environment variables and use local results by default.
 
 ## 6. Prime-RL rollout compatibility
 

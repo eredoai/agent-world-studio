@@ -129,6 +129,16 @@ def _validate_bundle(args: argparse.Namespace) -> JsonValue:
     }
 
 
+def _evaluate(args: argparse.Namespace) -> JsonValue:
+    from .evaluation.config import EvaluationConfig
+    from .evaluation.run import evaluate
+
+    overrides = {
+        k: v for k in ("backend", "model") if (v := getattr(args, k)) is not None
+    }
+    return evaluate(EvaluationConfig.load(args.config, overrides))
+
+
 def _revalidate_scenarios(args: argparse.Namespace) -> JsonValue:
     from .runtime.revalidation import revalidate_scenarios
 
@@ -149,6 +159,14 @@ def _approve_permissions(args: argparse.Namespace) -> JsonValue:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="agws", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+
+    evaluate = commands.add_parser(
+        "evaluate", help="Score a published bundle with a pilot evaluation backend"
+    )
+    evaluate.add_argument("--config", required=True, type=Path)
+    evaluate.add_argument("--backend", choices=["verifiers-v1", "inspect-ai", "halo"])
+    evaluate.add_argument("--model", help="Override the endpoint's served model ID")
+    evaluate.set_defaults(run=_evaluate)
 
     providers = commands.add_parser("providers", help="Discover registered providers")
     provider_commands = providers.add_subparsers(required=True)

@@ -58,7 +58,10 @@ uv run agws generate --world world.yaml \
   --output outputs/bundles/atlas-logistics
 uv run agws validate --bundle outputs/bundles/atlas-logistics
 uv run agws inspect --bundle outputs/bundles/atlas-logistics
-uv run vf-eval @ configs/evaluation/atlas-logistics.toml --no-push
+uv run --locked --package agent-world-studio-taskset vf-run @ configs/evaluation/atlas.toml \
+  --env.taskset.world_path outputs/bundles/atlas-logistics \
+  --select.include.ids '["<published-scenario-id>"]' \
+  -m "$EVAL_MODEL" --client.base_url "$EVAL_BASE_URL"
 ```
 
 ```python
@@ -71,7 +74,9 @@ path = generate(
 bundle = load_bundle(path)
 ```
 
-Keep the earlier commands (`generate-world`, `generate-tasks`, `generate-scenarios`) as independent steps. `generate` calls those same functions. Keep `vf-eval` and Prime-RL as evaluation and training entry points. An optional `agws serve` wrapper can launch the shared MCP implementation.
+Keep the earlier commands (`generate-world`, `generate-tasks`, `generate-scenarios`) as independent steps. `generate` calls those same functions. Before implementing E0, specify how the CLI and SDK obtain the operator’s review of the exact generated tool permissions before calling `generate_tasks`. [Stage 02 input contract](02-task-generation.md#2-input-and-output-contracts)
+
+Use a scenario ID from the published manifest and a streaming, tool-capable evaluation endpoint. Prime-RL rollout compatibility has its own gate. An optional `agws serve` wrapper can launch the shared MCP implementation. [Standalone taskset quickstart](../../environments/agent_world_studio_taskset/README.md) · [Tested Prime interfaces](../prime_integration.md)
 
 ## 3. Artifact organization and pipeline ownership
 
@@ -85,6 +90,8 @@ outputs/bundles/atlas-logistics/      # user-configurable destination
 ```
 
 The Stage 05 orchestrator persists intermediate stage artifacts for inspection. Stage-level provenance records input and output hashes, pinned versions, generation models, any sampling seeds used by the stage, stage status and errors. Write artifacts atomically and publish the final manifest only after all required checks pass. Keep diagnostics for failed runs. Require a new output directory for each run, including retries.
+
+The existing scenario publisher creates its destination and copies the validated world and task plans into it. For E0–E1, generate those two inputs in a separate run directory, then pass their paths and the fresh bundle destination to the publisher. This preserves the independent CLI contracts and leaves the inputs available if publication fails. [Bundle assembly](../../src/agent_world_studio/runtime/bundle.py) · [Output checks](../../src/agent_world_studio/artifacts.py)
 
 The independent stage commands accept validated inputs from earlier stages. Check dependency hashes before using those inputs. Loaders reject incomplete or incompatible bundles and run without an LLM.
 
@@ -155,6 +162,12 @@ Record the attempted/accepted scenario counts, failure causes, family and capabi
 | E3 | Live end-to-end demonstration | Business YAML to validated bundle; run Prime evaluation on saved artifacts and preserve trace evidence. |
 | E4 | Comparison and compatibility demonstration | Two agent/model configs against same revision; reproduce Stage 04 Prime-RL smoke; record actual support. |
 | E5 | Documentation and release gate | README quickstart, examples, troubleshooting, pinned versions, test commands, capability matrix and limitations. |
+
+### Readiness as of December 7, 2026
+
+The workspace suite passed all 118 tests. A Studio 0.1.0 wheel contained the four system prompts and all eight Jinja templates. From outside the checkout, an isolated installation with the generation extra rendered every template using the packaged resources. An installation with the runtime and AutomationBench extras replayed all 17 scenarios from a relocated Atlas bundle with generation credentials removed. The installed Studio and taskset wheels also scored the relocated Atlas threaded reply 1 using standalone Verifiers on Python 3.13. [Prompt renderer](../../src/agent_world_studio/llm/rendering.py) · [Atlas bundle](../stage-03-report.md) · [Wheel-install trace](../../outputs/evaluations/atlas/relocated-wheels/traces.jsonl)
+
+The independent generation commands ran from a fresh Luna 6 world through revision-specific permission review, plan validation, scenario publication and offline replay. Prime Verifiers V1, Inspect AI and White Circle Halo evaluated Luna 5.6 on all six new scenarios. Each native score and every assertion matched a fresh replay of the agent’s own tool calls. The dashboard shows the results by bundle revision. The one-command generation entry point, its interruption handling and the Prime-RL trainer-side result remain open. [Live end-to-end report](../stage-05-report.md) · [Pilot controls](../evaluation-pilot.md) · [Trainer compatibility](../prime_integration.md)
 
 ## 7. Final acceptance gate
 

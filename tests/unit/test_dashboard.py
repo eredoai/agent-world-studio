@@ -13,7 +13,7 @@ from agent_world_studio.chronology import (
     ChronologyRule,
     DateWhen,
 )
-from agent_world_studio.dashboard.artifacts import list_artifacts, read_jsonl_page
+from agent_world_studio.dashboard.artifacts import read_jsonl_page
 from agent_world_studio.dashboard.loaders import (
     BundleError,
     discover_worlds,
@@ -89,13 +89,6 @@ def test_world_discovery_excludes_stage_outputs_and_private_seed_manifests(
     (plans / "manifest.json").write_text("{")
     (plans / "tasks.json").touch()
     assert discover_worlds(tmp_path) == [world]
-
-
-def test_inventory_only_lists_published_workspace_files(tmp_path: Path) -> None:
-    (tmp_path / "tasks.json.tmp").touch()
-    (tmp_path / ".pending-stage").touch()
-    (tmp_path / "tasks.json").touch()
-    assert [item.name for item in list_artifacts(tmp_path)] == ["tasks.json"]
 
 
 def test_cached_seed_preview_refreshes_after_atomic_replacement(tmp_path: Path) -> None:
@@ -393,13 +386,66 @@ def test_artifact_preview_and_download_are_scoped(tmp_path: Path) -> None:
     root.mkdir()
     content = '<script>alert("record")</script>'
     (root / "log.txt").write_text(content)
+    (root / "log.txt.tmp").touch()
+    (root / ".pending-stage").touch()
     (tmp_path / "outside.txt").write_text("outside")
     (root / "outside-link.txt").symlink_to(tmp_path / "outside.txt")
     client = dashboard(root)
     response = client.get("/files", params={"file": "log.txt"})
     assert content not in response.text and content in unescape(response.text)
+    assert "log.txt.tmp" not in response.text and ".pending-stage" not in response.text
     assert client.get("/download", params={"file": "log.txt"}).text == content
     assert client.get("/download", params={"file": "../outside.txt"}).status_code == 404
     assert (
         client.get("/download", params={"file": "outside-link.txt"}).status_code == 404
+    )
+
+
+def test_dashboard_distinguishes_scored_and_failed_runs(tmp_path: Path) -> None:
+    config = {
+        "backend": "inspect-ai",
+        "bundle": str(tmp_path / "bundle"),
+        "scenario_ids": ["reply"],
+        "model": "luna",
+        "base_url": "http://localhost/v1",
+        "output_dir": str(tmp_path / "runs"),
+    }
+    for name in ["finished", "interrupted", "incomplete"]:
+        run = tmp_path / "runs" / name
+        run.mkdir(parents=True)
+        write_json(run / "config.json", config)
+    rev = "a" * 64
+    passed = tmp_path / "runs/finished"
+    write_json(
+        passed / "results.json",
+        {
+            "backend": "inspect-ai",
+            "model": "luna",
+            "harness": "generate",
+            "directory": str(passed),
+            "bundle_revision": rev,
+            "episodes": [
+                {
+                    "scenario_id": "reply",
+                    "bundle_revision": rev,
+                    "score": 0,
+                    "assertions": {"sent_email": False},
+                    "runtime_version": "0.1",
+                    "provider_versions": {},
+                }
+            ],
+        },
+    )
+    write_json(tmp_path / "runs/interrupted/failure.json", {"error": "ModelTimeout"})
+    client = dashboard(tmp_path)
+    listing = client.get("/evaluations").text
+    assert "0 / 1" in listing and "Failed" in listing and "No result" in listing
+    details = client.get("/evaluations", params={"run": "runs/finished"}).text
+    assert "reply · Score 0" in details and "sent_email" in details and rev in details
+    assert (
+        "ModelTimeout"
+        in client.get("/evaluations", params={"run": "runs/interrupted"}).text
+    )
+    assert (
+        "unavailable" in client.get("/evaluations", params={"run": "../elsewhere"}).text
     )

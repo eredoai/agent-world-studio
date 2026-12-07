@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agent-world-studio-taskset"
+version = "0.1.0"
+description = "Evaluate a published Agent World Studio bundle with Prime Verifiers."
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "agent-world-studio[automationbench,runtime]==0.1.0",
+    "mcp==2.2.0",
+    "starlette>=1.0,<2",
+    "uvicorn>=0.52,<1",
+    "verifiers==0.5.0",
+]
+
+[tool.uv.sources]
+agent-world-studio = { workspace = true }

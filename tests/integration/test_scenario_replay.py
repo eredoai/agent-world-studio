@@ -1,12 +1,15 @@
 import asyncio
 from pathlib import Path
+from shutil import copytree
 
 import pytest
+from scenario_fixtures import FixtureGenerator
 
 from agent_world_studio.app_providers import list_providers
 from agent_world_studio.config import parse_world_config
-from agent_world_studio.generation.state import NegativeCase, _scenario
+from agent_world_studio.generation.state import _scenario
 from agent_world_studio.generation.state.records import ScenarioContent
+from agent_world_studio.runtime.bundle import load_bundle
 from agent_world_studio.runtime.world import load_world
 from agent_world_studio.scenarios import BundleValidationReport, EmailSent, FieldEquals
 from agent_world_studio.task_plans import TaskPlans
@@ -16,77 +19,36 @@ pytestmark = pytest.mark.provider
 FIXTURES = Path(__file__).parents[1] / "fixtures"
 
 
-class FixtureGenerator:
-    async def generate(self, *, response_model, validation_context, **settings):
-        if response_model is ScenarioContent:
-            _, layout, evidence = validation_context
-            records = {
-                role: {"status": "paid", "note": "Awaiting instructions"}
-                if entity == "orders"
-                else {"name": "Nora Campos"}
-                for role, entity in layout.entities.items()
-            }
-            if layout.branch and layout.branch.value_is_fixed:
-                records[layout.branch.role][layout.branch.field] = (
-                    layout.branch.current_value
-                )
-            data = {
-                "records": records,
-                "evidence": {role: f"Use {role} entrance" for role in evidence},
-            }
-        elif response_model is NegativeCase:
-            data = {"wrong_value": "Use the loading ramp"}
-        else:
-            raise AssertionError(f"Unexpected generation request {response_model}")
-        return response_model.model_validate(data, context=validation_context)
-
-
-@pytest.mark.parametrize(("family_index", "variant"), [(0, 1), (0, 2), (1, 1)])
-def test_scenario_binds_readable_facts_and_replays_in_isolated_sessions(
-    atlas_world_dir: Path, family_index: int, variant: int
+@pytest.mark.parametrize(
+    ("family_id", "variant"),
+    [("dispatch_notes", 1), ("dispatch_notes", 2), ("dispatch_status", 1)],
+)
+def test_scenario_binds_readable_facts_and_scores_replay_controls(
+    generated_bundle: Path, reviewed_task_plans: Path, family_id: str, variant: int
 ):
-    if not any(p.available and p.id == "automationbench" for p in list_providers()):
-        pytest.skip("Install automationbench for real scenario replay")
-    world = load_world(atlas_world_dir)
-    config = parse_world_config(
-        (FIXTURES.parents[1] / "configs/examples/logistics.yaml").read_bytes()
+    plans = TaskPlans.model_validate_json(
+        (reviewed_task_plans / "tasks.json").read_bytes()
     )
-    family = TaskPlans.model_validate_json(
-        (FIXTURES / "task_plans/atlas_logistics/tasks.json").read_bytes()
-    ).families[family_index]
-    report = BundleValidationReport(
-        status="unverified",
-        attempted=0,
-        accepted=0,
-        rejected=0,
-        families=[],
-        rejections={},
-        model_versions={},
-        prompt_versions={},
-        seed=13,
-    )
-    item = asyncio.run(
-        _scenario(
-            world, family, family.plans[0], variant, config, FixtureGenerator(), report
-        )
-    )
-    result = validate_replays(world, item)
+    plan = next(f for f in plans.families if f.id == family_id).plans[0]
+    item = load_bundle(generated_bundle).scenario(f"{plan.id}-v{variant:03}")
+    result = item.validation_report
     assert {r.case: r.score for r in result.replays} == {
         "reference": 1,
         "wrong_outcome": 0,
         "no_op": 0,
         "unrelated_mutation": 0,
     }
-    assert result.replays[-1].assertions[-1].passed is False
-    expected_instruction = family.plans[0].instruction_template
+    side_effect = next(r for r in result.replays if r.case == "unrelated_mutation")
+    assert {a.id for a in side_effect.assertions if not a.passed} == {"unrelated_state"}
+    expected_instruction = plan.instruction_template
     for role, locator in item.references["roles"].items():
         expected_instruction = expected_instruction.replace(
             "{{ " + role + "_id }}", locator
         )
     assert item.task.instruction == expected_instruction
-    if family_index == 0:
+    if family_id == "dispatch_notes":
         branch = item.scenario.branch
-        condition = family.plans[0].outcome_intents[0].condition
+        condition = plan.outcome_intents[0].condition
         assert branch.source == condition.source and branch.equals == condition.equals
         record = item.references["records"][branch.source.role]
         row = next(
@@ -95,7 +57,7 @@ def test_scenario_binds_readable_facts_and_replays_in_isolated_sessions(
         assert branch.observed == row[branch.source.field]
         assert branch.matches is (variant == 1)
         assert branch.selected_source == (
-            family.plans[0].outcome_intents[0].value_from
+            plan.outcome_intents[0].value_from
             if branch.matches
             else condition.otherwise
         )
@@ -248,7 +210,6 @@ def test_generate_relocate_and_replay_a_reply_only_bundle(
     from agent_world_studio.artifacts import hash_file
     from agent_world_studio.cli import main
     from agent_world_studio.generation.state import generate_scenarios
-    from agent_world_studio.runtime.bundle import load_bundle
     from agent_world_studio.verification import verify
     from agent_world_studio.verification.replay import call
 
@@ -292,7 +253,7 @@ def test_generate_relocate_and_replay_a_reply_only_bundle(
     )
     assert policy.text in item.task.instruction
     assert item.verifier.policy_assertions == {policy.id: "sent_email"}
-    assert {r.case: r.score for r in validate_replays(bundle.world, item).replays} == {
+    assert {r.case: r.score for r in item.validation_report.replays} == {
         "reference": 1,
         "no_op": 0,
         "wrong_outcome": 0,
@@ -306,7 +267,10 @@ def test_generate_relocate_and_replay_a_reply_only_bundle(
             assert set(t.id for t in session.tools()) == set(
                 reply_plan["allowed_tool_ids"]
             )
-            assert isinstance(session.execute("company_email.send", {}), ToolFailure)
+            denied = session.execute("company_email.send", {})
+            assert (
+                isinstance(denied, ToolFailure) and denied.error.code == "unknown_tool"
+            )
             if mutate:
                 for action in item.reference_solution.actions:
                     call(session, action)
@@ -365,7 +329,6 @@ def test_declared_chronology_generation_and_offline_republication(
     from agent_world_studio.llm.client import InvalidModelResponse
     from agent_world_studio.runtime.bundle import (
         begin_bundle,
-        load_bundle,
         publish_bundle,
         write_scenario,
     )
@@ -591,43 +554,18 @@ def test_invalid_scenario_does_not_hide_provider_outage(
 
 
 def test_scenario_mcp_displays_saved_thread_policy_and_only_public_tools(
-    reviewed_task_world: Path,
-    reviewed_task_plans: Path,
+    generated_bundle: Path,
 ):
     sdk = pytest.importorskip("mcp")
     from agent_world_studio.runtime.server import create_server
-    from agent_world_studio.task_plans import TaskPlans
-
-    world = load_world(reviewed_task_world)
-    families = TaskPlans.model_validate_json(
-        (reviewed_task_plans / "tasks.json").read_bytes()
-    ).families
-    family = next(family for family in families if family.id == "dispatch_thread_reply")
-    config = parse_world_config(
-        (FIXTURES.parents[1] / "configs/examples/logistics.yaml").read_bytes()
-    )
-    report = BundleValidationReport(
-        status="unverified",
-        attempted=0,
-        accepted=0,
-        rejected=0,
-        families=[],
-        rejections={},
-        seed=42,
-        model_versions={},
-        prompt_versions={},
-    )
 
     async def inspect():
-        item = await _scenario(
-            world, family, family.plans[0], 1, config, FixtureGenerator(), report
+        bundle = load_bundle(generated_bundle)
+        item = bundle.scenario("dispatch_thread_reply_001-v001")
+        policy = next(
+            p for p in bundle.world.company.policies if p.id == "thread_continuity"
         )
-        policy = next(p for p in world.company.policies if p.id == "thread_continuity")
-        with world.open_session(
-            domain_seed=item.domain_rows,
-            provider_seed=item.provider_seed,
-            allowed_tool_ids=item.task.allowed_tool_ids,
-        ) as session:
+        with bundle.open_session(item.scenario.id) as session:
             async with sdk.Client(
                 create_server(session, instruction=item.task.instruction),
                 read_timeout_seconds=5,
@@ -642,7 +580,7 @@ def test_scenario_mcp_displays_saved_thread_policy_and_only_public_tools(
                 )
                 exposed = client.instructions + listing.model_dump_json()
                 for private in (
-                    str(reviewed_task_world.parent),
+                    str(generated_bundle.parent),
                     "verifier.json",
                     "reference_solution.json",
                     "seed_data/",
@@ -669,47 +607,26 @@ def test_scenario_mcp_displays_saved_thread_policy_and_only_public_tools(
     ],
 )
 def test_bundle_loader_checks_policy_and_branch_semantics_after_valid_rehash(
-    reviewed_task_world: Path,
-    reviewed_task_plans: Path,
+    generated_bundle: Path,
     tmp_path: Path,
     modified: str,
     reason: str,
 ):
-    import yaml
     from agent_world_studio.artifacts import (
         artifact_revision,
         digest_json,
         hash_file,
         write_json,
     )
-    from agent_world_studio.generation.state import generate_scenarios
-    from agent_world_studio.runtime.bundle import load_bundle
 
-    config = yaml.safe_load(
-        (FIXTURES.parents[1] / "configs/examples/logistics.yaml").read_bytes()
-    )
-    config["scenarios"] = {"variants_per_plan": 1}
-    path = tmp_path / "world.yaml"
-    path.write_text(yaml.safe_dump(config))
-    root = asyncio.run(
-        generate_scenarios(
-            world_path=reviewed_task_world,
-            plans_path=reviewed_task_plans,
-            config=path,
-            generator=FixtureGenerator(),
-            output_dir=tmp_path / "bundle",
-        )
-    )
+    root = copytree(generated_bundle, tmp_path / "bundle")
     bundle = load_bundle(root)
-    item = next(
-        bundle.scenario(i)
-        for i in bundle.manifest.scenario_ids
-        if (
-            bundle.scenario(i).scenario.branch
-            if modified in {"observed_branch", "selected_source"}
-            else bundle.scenario(i).verifier.policy_assertions
-        )
+    scenario_id = (
+        "dispatch_note_001-v001"
+        if modified in {"observed_branch", "selected_source"}
+        else "dispatch_thread_reply_001-v001"
     )
+    item = bundle.scenario(scenario_id)
     folder = root / "scenarios" / item.scenario.id
     if modified == "public_rule":
         item.task.instruction = "Respond to the customer."

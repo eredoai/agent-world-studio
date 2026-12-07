@@ -2,9 +2,11 @@
 
 Keep `scenarios.backend: python`. NVIDIA Data Designer 1.1.0 produced valid content for the dispatch-note family and generated two rows concurrently. Its engine requires `mcp>=1.30.0,<2`, while Agent World Studio's runtime requires `mcp==2.2.0`. Supporting both would require a separate generation environment and a data exchange boundary. The Python materializer already supplies the IDs, relationships, provider seeds and verification needed by this family. [Pinned Data Designer release](https://pypi.org/project/data-designer/1.1.0/) · [Engine dependency metadata](https://pypi.org/pypi/data-designer-engine/1.1.0/json) · [Runtime dependencies](../pyproject.toml)
 
-## Comparison
+## Generating dispatch text for two scenarios
 
 The probe used the Atlas Logistics fixture, the `dispatch_notes` family and the same local OpenAI-compatible endpoint (`gpt-5.6-luna`, temperature setting 0.2). Each generator received the same instructions and produced a customer name, an initial request, and a revised dispatch confirmation. The Python loop and Data Designer's ordered seed dataset used the same two statuses, shipped and paid. Data Designer validated a structured column against a Pydantic schema. Both sets of rows then went through the project's materializer, real AutomationBench Gmail evidence, SQLite business store and verifier. [Probe](../examples/data_designer_spike.py) · [Task family](../tests/fixtures/task_plans/atlas_logistics/tasks.json)
+
+Each row in this comparison represents one scenario. The three generated text fields were bundled into one model request per row. Data Designer’s `EnvironmentResolver` read `GENERATION_API_KEY` from the environment. The local HTTP server accepts any nonempty placeholder from the client and runs the machine’s authenticated Codex CLI for the actual inference. Replaying the saved rows requires no model credentials.
 
 | Measured on December 7, 2026 | Python structured client | Data Designer 1.1.0 |
 |---|---:|---:|
@@ -25,6 +27,19 @@ The timing table records the paired live comparison. A separate offline replay o
 |---|---|---|
 | Shipped | `cfbe450b901c` | `473b526dab47` |
 | Paid | `d337d9758e91` | `9790ea38c73f` |
+
+## Generating orders within one scenario
+
+A separate offline check exercised ordinary business records at two sizes. Plain Python used a seeded random generator. Data Designer 1.1.0 used a UUID sampler for the order ID and category samplers for the customer ID and order status, with an empty model configuration. Both drew customer IDs from the same six fictional customers and statuses from `paid` and `shipped`. Outbound connections were blocked during generation.
+
+| Orders requested per scenario | Plain Python | Data Designer samplers | LLM requests |
+|---|---|---|---:|
+| 1 | 1 order, 1 linked customer | 1 order, 1 linked customer | 0 each |
+| 50 | 50 orders, 6 linked customers | 50 orders, 6 linked customers | 0 each |
+
+All four datasets loaded into the Atlas fixture’s SQLite schema. Order IDs were unique, every customer reference resolved, and the 50-order samples contained both statuses. This check covers row generation and relational integrity. It did not measure agent performance on a 50-order search or replay a new task.
+
+For a reply task, seed the target thread and the customer or order the agent must consult. A search task can add 49 plausible alternatives if identifying the target is part of the assignment. Both sizes can use code for IDs, names, statuses, dates and relationships. A model call is useful when the task benefits from original correspondence. The production materializer currently asks the model for descriptive fields and evidence, then builds the typed records and native app seeds in Python. The 50-order check is a standalone experiment.
 
 ## Reproduce
 

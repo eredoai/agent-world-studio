@@ -1,3 +1,4 @@
+import asyncio
 import json
 import shutil
 from pathlib import Path
@@ -9,7 +10,7 @@ from agent_world_studio.models import JsonObject
 FIXTURES = Path(__file__).with_name("fixtures")
 
 
-@pytest.fixture
+@pytest.fixture(scope="session")
 def atlas_world_dir() -> Path:
     return FIXTURES / "worlds" / "atlas_logistics"
 
@@ -24,8 +25,10 @@ def automationbench_seed() -> JsonObject:
     return json.loads((FIXTURES / "automationbench_seed.json").read_bytes())
 
 
-@pytest.fixture
-def reviewed_task_world(atlas_bundle: Path) -> Path:
+@pytest.fixture(scope="session")
+def reviewed_task_world(
+    atlas_world_dir: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
     """Small hand-authored world with a real native seed contract and reply tool."""
     pytest.importorskip("automationbench")
     from agent_world_studio.app_providers import get_provider
@@ -36,6 +39,9 @@ def reviewed_task_world(atlas_bundle: Path) -> Path:
         world_revision,
     )
 
+    atlas_bundle = shutil.copytree(
+        atlas_world_dir, tmp_path_factory.mktemp("worlds") / "atlas"
+    )
     provider = get_provider("automationbench")
     company_file = atlas_bundle / "company.json"
     company = json.loads(company_file.read_bytes())
@@ -90,8 +96,10 @@ def reviewed_task_world(atlas_bundle: Path) -> Path:
     return atlas_bundle
 
 
-@pytest.fixture
-def reviewed_task_plans(tmp_path: Path, reviewed_task_world: Path) -> Path:
+@pytest.fixture(scope="session")
+def reviewed_task_plans(
+    tmp_path_factory: pytest.TempPathFactory, reviewed_task_world: Path
+) -> Path:
     from agent_world_studio.artifacts import artifact_revision, hash_file, write_json
     from agent_world_studio.generation.tasks.validation import summarize, validate_tasks
     from agent_world_studio.runtime.world import load_world
@@ -116,8 +124,7 @@ def reviewed_task_plans(tmp_path: Path, reviewed_task_world: Path) -> Path:
     case.outcome_intents[0].reply_to_role = "request"
     case.policy_ids = ["thread_continuity"]
     plans.families.append(reply)
-    directory = tmp_path / "hand_authored_plans"
-    directory.mkdir()
+    directory = tmp_path_factory.mktemp("hand_authored_plans")
     signatures, near, coverage = summarize(plans)
     report = TaskPlanReport(
         world_id=world.manifest.world_id,
@@ -148,3 +155,33 @@ def reviewed_task_plans(tmp_path: Path, reviewed_task_world: Path) -> Path:
     write_json(directory / "manifest.json", manifest)
     validate_tasks(world_path=reviewed_task_world, plans_path=directory)
     return directory
+
+
+@pytest.fixture(scope="session")
+def generated_bundle(
+    reviewed_task_world: Path,
+    reviewed_task_plans: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Path:
+    """Published scenarios shared by readers. Copy before changing bundle files."""
+    import yaml
+    from scenario_fixtures import FixtureGenerator
+    from agent_world_studio.generation.state import generate_scenarios
+
+    root = tmp_path_factory.mktemp("scenario_generation")
+    config = yaml.safe_load(
+        (FIXTURES.parents[1] / "configs/examples/logistics.yaml").read_bytes()
+    )
+    config["scenarios"] = {"variants_per_plan": 2}
+    config_path = root / "world.yaml"
+    config_path.write_text(yaml.safe_dump(config))
+    published = asyncio.run(
+        generate_scenarios(
+            world_path=reviewed_task_world,
+            plans_path=reviewed_task_plans,
+            config=config_path,
+            generator=FixtureGenerator(),
+            output_dir=root / "bundle",
+        )
+    )
+    return published.rename(root / "published")
