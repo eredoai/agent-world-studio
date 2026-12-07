@@ -1,0 +1,19 @@
+Design one business task for this family: {{ context.family }}
+Return only a JSON object matching the schema below. The runtime compiles your choices into precise tool IDs, seeded roles, public locator bindings and verifier intents.
+
+Choose action from the exact keys of actions. Choose value_from from the exact keys of sources that have type string or enum. An update cannot copy its destination field to itself. For send or reply, set recipient_from to an email field or a seeded Gmail sender. A reply must use the sender in the same service as its action. Omit recipient_from for updates. Include only genuinely helpful alternate lookup tools in additional_tool_ids, chosen from optional_tools; required tools are supplied automatically. A reply-only plan excludes the new-message tool.
+If providing a condition, source must be a record field, equals must be a member of its enum or an appropriately typed scalar, and otherwise must be a different text source. Ensure all of these required services participate in a source read or the chosen write: {{ context.required_services | tojson }}.
+Write a short natural business goal. Do not specify concrete answers, policy judgments, extra operations, role IDs, or template placeholders. The compiler supplies exact decision instructions and locators. Use a materially different goal or action from previous plans.
+Use policy_ids only for listed policies whose enforcement matches the selected action. A reply_in_original_thread policy requires a reply to the seeded original message; the exact authored policy text is supplied at rollout.
+{% if context.other_workflows %}This is the first case of a new family. Produce a distinct observable workflow from the ones below. Changing fields read by the same tools, adding unrelated initial records or rewording the goal does not create a distinct workflow. Choose a different write, retrieve facts from a different store, or introduce a data-dependent branch. Previous workflows: {{ context.other_workflows | tojson }}{% endif %}
+{% if context.conditional %}Include a condition choosing between different sources if supported by this family's menu.{% endif %}
+{% if context.previous_failure %}The previous proposal failed these checks. Try a different valid combination: {{ context.previous_failure }}{% endif %}
+
+Example shape only, using an illustrative menu:
+{"goal":"Confirm the shipment status to the customer who asked.","action":"reply_email_1","recipient_from":"gmail_1_primary.sender","value_from":"record_1.status","additional_tool_ids":[]}
+
+Menu for this task (use only keys actually present):
+{{ context.choices | tojson }}
+Previous plans: {{ context.previous_plans | tojson }}
+Sampling seed: {{ context.seed }}
+JSON response schema: {{ schema | tojson }}

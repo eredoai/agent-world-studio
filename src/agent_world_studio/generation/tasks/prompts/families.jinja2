@@ -1,0 +1,10 @@
+Propose exactly {{ context.settings.families }} distinct task families. Each family must support at least {{ context.settings.plans_per_family }} cases. Return a JSON object with a families array. Use business_process_id from processes; use exact keys from the provided services and entities. Use the configured target workflows and capabilities when present. Required entities and services must actually participate in every case.
+
+Supported goals are to copy a discovered text value to an explicitly writable business field, or to send a Gmail message whose entire body is a discovered text value. The recipient may be a customer email field or the sender of seeded Gmail evidence. Facts can come from business get tools, Gmail messages or Slack channel history. Both goals can branch on a business record field. At least one family should choose between two different readable text values using such a branch. Use meaningful differences in required sources, tools, relations and decisions. Choose only evidence capabilities that exist in this world. Avoid workflows requiring free-form reasoning about policy, an arbitrary composed message, arithmetic, or unsupported write operations.
+When reply_email is available, design a reply-only workflow that reads a seeded message and responds within its existing thread. Such a workflow excludes new-message composition from its tool scope.
+
+World and available operations
+{{ context | tojson(indent=2) }}
+
+JSON response schema
+{{ schema | tojson(indent=2) }}

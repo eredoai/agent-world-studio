@@ -155,3 +155,31 @@ def test_provider_only_exposes_selected_apps(provider: AppProvider) -> None:
             isinstance(unselected, ToolFailure)
             and unselected.error.code == "unknown_tool"
         )
+
+
+@pytest.mark.parametrize("failure", ["timeout", "server", "rejected"])
+def test_env0_distinguishes_infrastructure_from_native_rejections(failure: str) -> None:
+    from contextlib import ExitStack
+    import httpx
+    from agent_world_studio.app_providers.contracts import ProviderInfrastructureError
+    from agent_world_studio.app_providers.env0 import _Env0Session
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if failure == "timeout":
+            raise httpx.ReadTimeout("simulator unavailable", request=request)
+        return httpx.Response(
+            503 if failure == "server" else 400, json={"error": "rejected"}
+        )
+
+    with ExitStack() as resources:
+        client = resources.enter_context(
+            httpx.Client(base_url="http://env0", transport=httpx.MockTransport(respond))
+        )
+        session = _Env0Session({"gmail": client}, resources)
+        if failure == "rejected":
+            result = session.execute("gmail_list_emails", {})
+            assert isinstance(result, ToolFailure)
+            assert result.error.code == "native_error"
+        else:
+            with pytest.raises(ProviderInfrastructureError):
+                session.execute("gmail_list_emails", {})

@@ -1,0 +1,18 @@
+[
+  {
+    "status": "shipped",
+    "content": {
+      "customer_name": "Elena Marlowe",
+      "request": "Leave the freight at the rear loading dock and call on arrival.",
+      "confirmation": "Leave the freight at the front loading dock and call on arrival."
+    }
+  },
+  {
+    "status": "paid",
+    "content": {
+      "customer_name": "Mira Ellison",
+      "request": "Leave the freight at the rear loading dock and call on arrival.",
+      "confirmation": "Leave the freight at the front receiving bay and call on arrival."
+    }
+  }
+]

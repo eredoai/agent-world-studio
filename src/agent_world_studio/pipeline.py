@@ -1,6 +1,8 @@
 """Orchestrate world generation through runtime catalog verification."""
 
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
 from importlib.metadata import version
@@ -8,6 +10,7 @@ from pathlib import Path
 
 import httpx
 
+from .artifacts import write_text
 from .config import WorldConfig, parse_world_config
 from .generation.world.company import company_id, generate_company
 from .generation.world.domain_model import generate_domain_model
@@ -65,7 +68,7 @@ async def generate_world(
                 await _generate(
                     world, OpenAICompatibleGenerator(http), output, input_hashes, run
                 )
-    except Exception as error:
+    except (Exception, asyncio.CancelledError) as error:
         messages = _failure_messages(error)
         run.fail(messages)
         _write_json(
@@ -110,29 +113,31 @@ async def _generate(
         return company, prompt_revision
 
     async def build_domain(settings: ModelSettings) -> tuple[DomainModel, str]:
-        domain, prompt_revision = await generate_domain_model(
-            business=business, settings=settings, generator=generator
-        )
-        create_domain_store(domain).close()
-        _write_json(output / "domain_model.json", domain)
-        return domain, prompt_revision
+        with run.operation("domain_model"):
+            domain, prompt_revision = await generate_domain_model(
+                business=business, settings=settings, generator=generator
+            )
+            create_domain_store(domain).close()
+            _write_json(output / "domain_model.json", domain)
+            return domain, prompt_revision
 
     async def build_tools(
         domain_task: asyncio.Task[tuple[DomainModel, str]], settings: ModelSettings
     ) -> str:
         domain, _ = await domain_task
-        definitions, prompt_revision = await generate_domain_tools(
-            domain=domain, settings=settings, generator=generator
-        )
-        DomainToolRegistry(domain, definitions)
-        _write_text(
-            output / "domain_tools.jsonl",
-            "".join(
-                definition.model_dump_json(exclude_defaults=True) + "\n"
-                for definition in definitions
-            ),
-        )
-        return prompt_revision
+        with run.operation("domain_tools"):
+            definitions, prompt_revision = await generate_domain_tools(
+                domain=domain, settings=settings, generator=generator
+            )
+            DomainToolRegistry(domain, definitions)
+            write_text(
+                output / "domain_tools.jsonl",
+                "".join(
+                    definition.model_dump_json(exclude_defaults=True) + "\n"
+                    for definition in definitions
+                ),
+            )
+            return prompt_revision
 
     async with asyncio.TaskGroup() as tasks:
         company_task = tasks.create_task(build_company())
@@ -260,7 +265,18 @@ class _RunRecorder:
         self._output = output
         self._started_at = datetime.now(UTC)
         self._stage = stage
+        self._failed_stage: GenerationStage | None = None
         self._write("running")
+
+    @contextmanager
+    def operation(self, stage: GenerationStage) -> Iterator[None]:
+        try:
+            yield
+        except Exception:
+            # Concurrent branches can fail while the main coroutine is planning services.
+            if self._failed_stage is None:
+                self._failed_stage = stage
+            raise
 
     def enter(self, stage: GenerationStage) -> None:
         self._stage = stage
@@ -270,6 +286,8 @@ class _RunRecorder:
         self._write("succeeded")
 
     def fail(self, errors: list[str]) -> None:
+        if self._failed_stage is not None:
+            self._stage = self._failed_stage
         self._write("failed", errors)
 
     def _write(self, state: RunState, errors: list[str] | None = None) -> None:
@@ -286,19 +304,12 @@ class _RunRecorder:
 
 
 def _write_json(path: Path, model: ContractModel) -> None:
-    _write_text(path, model.model_dump_json(indent=2, exclude_none=True) + "\n")
+    write_text(path, model.model_dump_json(indent=2, exclude_none=True) + "\n")
 
 
-def _write_text(path: Path, content: str) -> None:
-    temporary = path.with_name(path.name + ".tmp")
-    try:
-        temporary.write_text(content, encoding="utf-8")
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def _failure_messages(error: Exception) -> list[str]:
+def _failure_messages(error: BaseException) -> list[str]:
+    if isinstance(error, asyncio.CancelledError):
+        return ["World generation was cancelled"]
     if isinstance(error, ExceptionGroup):
         return [
             message

@@ -16,6 +16,7 @@ from agent_world_studio.models import (
     WorldManifest,
 )
 from agent_world_studio.runtime.domain_tools import load_domain_tool_definitions
+from agent_world_studio.runtime.world import load_world
 
 
 def test_world_fixture_matches_artifact_contracts(atlas_world_dir: Path) -> None:
@@ -48,6 +49,16 @@ def test_manifest_rejects_future_version(atlas_world_dir: Path) -> None:
     manifest["format_version"] = 3
     with pytest.raises(ValidationError, match="unsupported world format version"):
         WorldManifest.model_validate_json(json.dumps(manifest))
+
+
+def test_loader_rejects_incompatible_runtime_before_opening_stores(
+    atlas_world_dir: Path, tmp_path: Path
+) -> None:
+    manifest = json.loads((atlas_world_dir / "manifest.json").read_bytes())
+    manifest["runtime_version"] = "99.0.0"
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="World requires runtime '99.0.0'"):
+        load_world(tmp_path)
 
 
 def test_manifest_rejects_path_outside_bundle(atlas_world_dir: Path) -> None:

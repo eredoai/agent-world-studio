@@ -22,3 +22,129 @@ def atlas_bundle(tmp_path: Path, atlas_world_dir: Path) -> Path:
 @pytest.fixture
 def automationbench_seed() -> JsonObject:
     return json.loads((FIXTURES / "automationbench_seed.json").read_bytes())
+
+
+@pytest.fixture
+def reviewed_task_world(atlas_bundle: Path) -> Path:
+    """Small hand-authored world with a real native seed contract and reply tool."""
+    pytest.importorskip("automationbench")
+    from agent_world_studio.app_providers import get_provider
+    from agent_world_studio.artifacts import hash_file, write_json
+    from agent_world_studio.models import ProviderToolSpec
+    from agent_world_studio.runtime.world import (
+        approve_world_permissions,
+        world_revision,
+    )
+
+    provider = get_provider("automationbench")
+    company_file = atlas_bundle / "company.json"
+    company = json.loads(company_file.read_bytes())
+    company["policies"].append(
+        {
+            "id": "thread_continuity",
+            "text": "Reply to a customer's inquiry in its original email thread.",
+            "enforcement": "reply_in_original_thread",
+        }
+    )
+    write_json(company_file, company)
+    native = next(
+        t
+        for app in provider.list_apps()
+        if app.app_id == "gmail"
+        for t in app.tools
+        if t.name == "gmail_reply_to_email"
+    )
+    tool_file = atlas_bundle / "tools.json"
+    catalog = json.loads(tool_file.read_bytes())
+    catalog["tools"].append(
+        ProviderToolSpec(
+            id="company_email.reply",
+            native_name=native.name,
+            source="provider",
+            service_id="company_email",
+            description=native.description,
+            parameters=native.parameters,
+            returns=native.returns,
+        ).model_dump(mode="json", exclude_none=True)
+    )
+    write_json(tool_file, catalog)
+    services_file = atlas_bundle / "services.json"
+    services = json.loads(services_file.read_bytes())
+    services["provider_seed_schema"] = provider.seed_schema(["gmail", "slack"])
+    write_json(services_file, services)
+    manifest_file = atlas_bundle / "manifest.json"
+    manifest = json.loads(manifest_file.read_bytes())
+    report = json.loads((atlas_bundle / "validation_report.json").read_bytes())
+    report["status"] = manifest["status"] = "passed"
+    write_json(atlas_bundle / "validation_report.json", report)
+    for name in (
+        "company.json",
+        "services.json",
+        "tools.json",
+        "validation_report.json",
+    ):
+        manifest["artifact_hashes"][name] = hash_file(atlas_bundle / name)
+    manifest["world_revision"] = world_revision(manifest["artifact_hashes"])
+    write_json(manifest_file, manifest)
+    approve_world_permissions(atlas_bundle, manifest["world_revision"])
+    return atlas_bundle
+
+
+@pytest.fixture
+def reviewed_task_plans(tmp_path: Path, reviewed_task_world: Path) -> Path:
+    from agent_world_studio.artifacts import artifact_revision, hash_file, write_json
+    from agent_world_studio.generation.tasks.validation import summarize, validate_tasks
+    from agent_world_studio.runtime.world import load_world
+    from agent_world_studio.task_plans import (
+        TaskPlanManifest,
+        TaskPlanReport,
+        TaskPlans,
+    )
+
+    world = load_world(reviewed_task_world)
+    plans = TaskPlans.model_validate_json(
+        (FIXTURES / "task_plans/atlas_logistics/tasks.json").read_bytes()
+    )
+    reply = plans.families[1].model_copy(deep=True)
+    reply.id = "dispatch_thread_reply"
+    reply.description = "Return shipment status in the original request thread."
+    case = reply.plans[0]
+    case.id = "dispatch_thread_reply_001"
+    case.instruction_template = "Reply in the original thread of {{ request_id }} with the status of order {{ order_id }} as the entire body."
+    case.required_tool_ids = ["orders.get", "company_email.get", "company_email.reply"]
+    case.allowed_tool_ids = case.required_tool_ids.copy()
+    case.outcome_intents[0].reply_to_role = "request"
+    case.policy_ids = ["thread_continuity"]
+    plans.families.append(reply)
+    directory = tmp_path / "hand_authored_plans"
+    directory.mkdir()
+    signatures, near, coverage = summarize(plans)
+    report = TaskPlanReport(
+        world_id=world.manifest.world_id,
+        world_revision=world.manifest.world_revision,
+        status="passed",
+        attempted=3,
+        accepted=3,
+        signatures=signatures,
+        near_duplicates=near,
+        coverage=coverage,
+    )
+    write_json(directory / "tasks.json", plans)
+    write_json(directory / "validation_report.json", report)
+    hashes = {
+        name: hash_file(directory / name)
+        for name in ("tasks.json", "validation_report.json")
+    }
+    manifest = TaskPlanManifest(
+        world_id=report.world_id,
+        world_revision=report.world_revision,
+        task_plans_revision=artifact_revision(hashes),
+        artifact_hashes=hashes,
+        status="passed",
+        model_versions={},
+        prompt_versions={},
+        generation={"source": "hand_authored"},
+    )
+    write_json(directory / "manifest.json", manifest)
+    validate_tasks(world_path=reviewed_task_world, plans_path=directory)
+    return directory

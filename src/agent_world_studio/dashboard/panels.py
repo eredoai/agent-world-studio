@@ -325,7 +325,7 @@ def checks_page(world: WorldView) -> None:
         )
         if validation.status == "unverified":
             st.caption(
-                "Unverified means no validation checks have run on this world yet."
+                "This checkpoint has no passed runtime validation. Its recorded checks are listed below."
             )
         for item in validation.evidence:
             st.markdown(f":green[✔] {item}")

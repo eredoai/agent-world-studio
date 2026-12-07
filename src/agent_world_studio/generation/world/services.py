@@ -138,6 +138,9 @@ def discover_services(
         )
 
     selected = winners[0]
+    selected.provider.validate_settings(
+        providers.providers[selected.provider.id].config
+    )
     ambiguous = sorted(
         category
         for category in preferred

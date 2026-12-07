@@ -14,7 +14,7 @@ from .session import WorldSession
 from .world import WorldDefinition, load_world
 
 
-def create_server(session: WorldSession) -> Server:
+def create_server(session: WorldSession, *, instruction: str | None = None) -> Server:
     async def list_tools(
         _, _params: types.PaginatedRequestParams | None
     ) -> types.ListToolsResult:
@@ -53,24 +53,45 @@ def create_server(session: WorldSession) -> Server:
         )
 
     return Server(
-        "agent-world-studio", on_list_tools=list_tools, on_call_tool=call_tool
+        "agent-world-studio",
+        instructions=instruction,
+        on_list_tools=list_tools,
+        on_call_tool=call_tool,
     )
 
 
 async def serve_stdio(world: WorldDefinition) -> None:
     with world.open_session() as session:
-        server = create_server(session)
-        async with stdio_server() as (reader, writer):
-            await server.run(reader, writer, server.create_initialization_options())
+        await _serve(session)
+
+
+async def _serve(session: WorldSession, instruction: str | None = None) -> None:
+    server = create_server(session, instruction=instruction)
+    async with stdio_server() as (reader, writer):
+        await server.run(reader, writer, server.create_initialization_options())
+
+
+async def serve_scenario(path: Path, scenario_id: str) -> None:
+    from .bundle import load_bundle
+
+    bundle = load_bundle(path)
+    with bundle.open_session(scenario_id) as session:
+        await _serve(session, bundle.scenario(scenario_id).task.instruction)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--world", required=True, type=Path, help="Path to the world bundle"
-    )
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--world", type=Path, help="Path to a standalone world")
+    source.add_argument("--bundle", type=Path, help="Path to an evaluation bundle")
+    parser.add_argument("--scenario", help="Scenario to serve from the bundle")
     args = parser.parse_args()
-    asyncio.run(serve_stdio(load_world(args.world)))
+    if (args.bundle is None) != (args.scenario is None):
+        parser.error("--bundle and --scenario must be supplied together")
+    if args.bundle:
+        asyncio.run(serve_scenario(args.bundle, args.scenario))
+    else:
+        asyncio.run(serve_stdio(load_world(args.world)))
 
 
 if __name__ == "__main__":

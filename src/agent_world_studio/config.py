@@ -1,7 +1,7 @@
 """Parse the YAML configuration for world generation."""
 
 from collections.abc import Hashable
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 import yaml
 from pydantic import (
@@ -9,12 +9,15 @@ from pydantic import (
     Field,
     PlainSerializer,
     StrictBool,
+    StrictInt,
     StringConstraints,
     field_validator,
     model_validator,
 )
 from yaml.constructor import ConstructorError
 from yaml.nodes import MappingNode, Node
+
+from .chronology import ChronologyRule
 
 from .models import (
     ContractModel,
@@ -129,10 +132,35 @@ class WorldRunConfig(ContractModel):
     output: NonBlankText | None = None
 
 
+PositiveCount = Annotated[int, Field(strict=True, gt=0)]
+
+
+class TaskSettings(ContractModel):
+    families: PositiveCount = 5
+    plans_per_family: PositiveCount = 2
+    seed: StrictInt | None = None
+    target_workflows: list[NonBlankText] = Field(default_factory=list)
+    target_capabilities: list[NonBlankText] = Field(default_factory=list)
+
+
+class ScenarioSettings(ContractModel):
+    variants_per_plan: PositiveCount = 2
+    seed: StrictInt | None = None
+    backend: Literal["python"] = "python"
+    chronology: list[ChronologyRule] = Field(default_factory=list)
+
+
+class GenerationSettings(GenerationConfig):
+    # Task sampling and scenario materialization consume this seed.
+    seed: StrictInt = 42
+
+
 class WorldConfig(ProvidersConfig):
     business: BusinessSpec
-    generation: GenerationConfig
+    generation: GenerationSettings
     run: WorldRunConfig
+    tasks: TaskSettings = Field(default_factory=TaskSettings)
+    scenarios: ScenarioSettings = Field(default_factory=ScenarioSettings)
 
 
 class _UniqueKeySafeLoader(yaml.SafeLoader):

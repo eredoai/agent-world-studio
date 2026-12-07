@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 
 import streamlit as st
 
-from agent_world_studio.dashboard import inspectors, panels, theme
+from agent_world_studio.dashboard import inspectors, panels, stages, theme
 from agent_world_studio.dashboard.artifacts import list_artifacts
 from agent_world_studio.dashboard.loaders import Fleet, WorldView, load_fleet
 from agent_world_studio.dashboard.summary import (
@@ -75,25 +75,37 @@ def _render(root: Path, page: str) -> None:
         st.title(page)
         st.info(f"Workspace directory does not exist yet. {root}")
         return
-    fleet = load_fleet(root)
-    artifacts = list_artifacts(root)
     now = datetime.now(UTC)
     if page == "Worlds":
+        selected = st.query_params.get("world")
+        fleet = load_fleet(
+            root, selected=(root / selected).resolve() if selected is not None else None
+        )
         _worlds_page(fleet, root)
-    elif page in inspectors.STAGE_DESCRIPTIONS:
-        inspectors.stage_page(page, artifacts, root)
+    elif page in {"Tasks", "Environment data", "Verifiers"}:
+        stages.stage_page(page, root)
+    elif page == "Evaluations":
+        inspectors.evaluations_page(list_artifacts(root), root)
     elif page == "Activity":
         st.title("Activity")
         st.caption("Generation progress, timing, and failures")
-        panels.runs_page(fleet, root, now)
+        stage = st.radio(
+            "Generation stage", ["Worlds", "Task plans", "Scenarios"], horizontal=True
+        )
+        if stage == "Worlds":
+            panels.runs_page(load_fleet(root), root, now)
+        else:
+            stages.runs_page(
+                root, "task_plans" if stage == "Task plans" else "evaluation_bundle"
+            )
     elif page == "Compare":
-        panels.compare_page(fleet, root)
+        panels.compare_page(load_fleet(root), root)
     else:
         st.title("Artifacts")
         st.caption(
             "Every saved file in this workspace, including manifests, schemas, seeds, and diagnostics"
         )
-        inspectors.artifact_browser(artifacts, root, key="workspace")
+        inspectors.artifact_browser(list_artifacts(root), root, key="workspace")
     st.caption(f"Updated {now.astimezone():%H:%M:%S} · {root.name}")
 
 
@@ -120,16 +132,14 @@ def _worlds_page(fleet: Fleet, root: Path) -> None:
     query = search.text_input(
         "Find a world", value=filters["q"], placeholder="Search world name or directory"
     )
-    statuses = ["All", "passed", "unverified", "failed", "Needs inspection"]
+    statuses = ["All", "passed", "unverified", "failed", "skipped", "Needs inspection"]
     initial = filters["validation"] if filters["validation"] in statuses else "All"
     status = validation.selectbox("Validation", statuses, index=statuses.index(initial))
     filters = {"q": query, "validation": status}
     shown = []
     for path in paths:
         world = by_path.get(path)
-        state = "Needs inspection" if path in fleet.unreadable else "unverified"
-        if world and world.manifest:
-            state = world.manifest.status
+        state = world.validation_status if world else "Needs inspection"
         name = display_name(world) if world else path.name
         if (
             query.casefold() in f"{name} {path.relative_to(root)}".casefold()

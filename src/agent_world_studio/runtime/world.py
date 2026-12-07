@@ -2,6 +2,7 @@
 
 import json
 from hashlib import sha256
+from importlib.metadata import version
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -19,15 +20,17 @@ from .domain_store import DomainRows
 from .domain_tools import parse_domain_tool_definitions
 from .session import WorldRuntime, WorldSession
 
-_REQUIRED_ARTIFACTS = {
-    "company.json",
-    "domain_model.json",
-    "domain_tools.jsonl",
-    "services.json",
-    "provider_config.json",
-    "tools.json",
-    "validation_report.json",
-}
+REQUIRED_RUNTIME_ARTIFACTS = frozenset(
+    {
+        "company.json",
+        "domain_model.json",
+        "domain_tools.jsonl",
+        "services.json",
+        "provider_config.json",
+        "tools.json",
+        "validation_report.json",
+    }
+)
 
 
 def world_revision(hashes: dict[str, str]) -> str:
@@ -63,14 +66,40 @@ class WorldDefinition:
     def company(self) -> CompanySpec:
         return self._company.model_copy(deep=True)
 
+    @property
+    def domain(self) -> DomainModel:
+        return self._runtime.domain
+
+    @property
+    def services(self) -> ServicesSpec:
+        return self._runtime.services
+
+    @property
+    def catalog(self) -> ToolCatalog:
+        return self._catalog.model_copy(deep=True)
+
     def open_session(
         self,
         *,
         domain_seed: DomainRows | None = None,
         provider_seed: JsonObject | None = None,
+        allowed_tool_ids: list[str] | None = None,
     ) -> WorldSession:
+        catalog = self._catalog
+        if allowed_tool_ids is not None:
+            selected = set(allowed_tool_ids)
+            if len(selected) != len(allowed_tool_ids):
+                raise ValueError("Duplicate tool IDs in task allowlist")
+            unknown = selected.difference(tool.id for tool in catalog.tools)
+            if unknown:
+                raise ValueError(
+                    f"Task requests tools outside the world catalog: {sorted(unknown)}"
+                )
+            catalog = ToolCatalog(
+                tools=[tool for tool in catalog.tools if tool.id in selected]
+            )
         return self._runtime.open_session(
-            self._catalog, domain_seed=domain_seed, provider_seed=provider_seed
+            catalog, domain_seed=domain_seed, provider_seed=provider_seed
         )
 
 
@@ -78,7 +107,12 @@ def load_world(path: str | Path) -> WorldDefinition:
     """Read a world bundle and validate its manifest, file hashes, and provider revision."""
     root = Path(path).resolve()
     manifest = WorldManifest.model_validate_json((root / "manifest.json").read_bytes())
-    missing = _REQUIRED_ARTIFACTS - manifest.artifact_hashes.keys()
+    installed_version = version("agent-world-studio")
+    if manifest.runtime_version != installed_version:
+        raise ValueError(
+            f"World requires runtime {manifest.runtime_version!r}, installed {installed_version!r}"
+        )
+    missing = REQUIRED_RUNTIME_ARTIFACTS - manifest.artifact_hashes.keys()
     if missing:
         raise ValueError(f"World bundle is missing runtime artifacts {sorted(missing)}")
     if manifest.status in ("failed", "skipped"):

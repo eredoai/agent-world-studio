@@ -65,3 +65,24 @@ def test_sqlite_types_and_enum_text_are_preserved() -> None:
         assert db.execute(
             'SELECT "select", active, amount, quantity FROM "group"'
         ).fetchall() == [(enum_value, 1, 2.5, 3)]
+
+
+@pytest.mark.parametrize(
+    ("kind", "value"),
+    [
+        ("string", 42),
+        ("integer", "007"),
+        ("integer", True),
+        ("boolean", "1"),
+        ("boolean", 1),
+        ("number", float("inf")),
+        ("number", 2**53 + 1),
+        ("integer", 2**63),
+    ],
+)
+def test_rejects_lossy_or_coercive_seed_values(kind, value):
+    domain = DomainModel.model_validate(
+        {"entities": {"items": {"fields": {"value": {"type": kind, "required": True}}}}}
+    )
+    with pytest.raises(ValueError, match="value"):
+        create_domain_store(domain, {"items": [{"id": "a", "value": value}]})

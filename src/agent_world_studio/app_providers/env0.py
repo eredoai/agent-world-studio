@@ -28,6 +28,7 @@ from .contracts import (
     AppSpec,
     AppToolSpec,
     ProviderCapabilities,
+    ProviderInfrastructureError,
     ProviderSession,
     ProviderSessionClosed,
     ToolError,
@@ -159,6 +160,10 @@ class Env0Provider:
     id = "env0"
     version = "a292cc5aae29b12a0779da895616175485a526af"
 
+    def validate_settings(self, settings: JsonObject) -> None:
+        if settings:
+            raise ValueError("env0 config must be empty")
+
     def list_apps(self) -> list[AppSpec]:
         return [
             AppSpec(
@@ -185,8 +190,7 @@ class Env0Provider:
     ) -> ProviderSession:
         if config.provider != self.id or config.version != self.version:
             raise ValueError(f"Expected config for env0 revision {self.version}")
-        if config.config:
-            raise ValueError("env0 config must be empty")
+        self.validate_settings(config.config)
         if any(service.provider != self.id for service in services):
             raise ValueError("All env0 services must use the env0 provider")
         app_ids = [service.app for service in services]
@@ -316,10 +320,12 @@ class _Env0Session:
             try:
                 response = _request(self._clients[action.app], action, arguments)
             except httpx.TransportError as error:
-                return ToolFailure(
-                    error=ToolError(
-                        code="native_error", message=f"env0 request failed: {error!s}"
-                    )
+                raise ProviderInfrastructureError(
+                    f"env0 request failed for {tool}"
+                ) from error
+            if response.is_server_error:
+                raise ProviderInfrastructureError(
+                    f"env0 {tool} returned HTTP {response.status_code}"
                 )
             if not response.is_success:
                 return ToolFailure(

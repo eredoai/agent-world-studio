@@ -1,6 +1,7 @@
 """Create SQLite business tables from a validated domain model."""
 
 import sqlite3
+from math import isfinite
 from collections.abc import Collection, Iterator, Sequence
 from contextlib import ExitStack, closing
 
@@ -76,22 +77,43 @@ def _insert_rows(db: sqlite3.Connection, domain: DomainModel, rows: DomainRows) 
             placeholders = ", ".join("?" for _ in fields)
             db.executemany(
                 f'INSERT INTO "{name}" ({columns}) VALUES ({placeholders})',
-                _row_values(name, fields, records),
+                _row_values(name, entity.fields, records),
             )
 
 
+def valid_seed_value(spec: DomainField, value: JsonValue) -> bool:
+    if value is None:
+        return not spec.required
+    if spec.type == "boolean":
+        return isinstance(value, bool)
+    if spec.type == "integer":
+        return type(value) is int and -(2**63) <= value < 2**63
+    if spec.type == "number":
+        if type(value) is int:
+            return -(2**63) <= value < 2**63 and int(float(value)) == value
+        return isinstance(value, float) and isfinite(value)
+    if isinstance(spec, EnumField):
+        return value in spec.values
+    return isinstance(value, str)
+
+
 def _row_values(
-    entity: str, fields: list[str], records: list[JsonObject]
+    entity: str, fields: dict[str, DomainField], records: list[JsonObject]
 ) -> Iterator[tuple[JsonValue, ...]]:
     for index, record in enumerate(records, start=1):
         if not isinstance(record.get("id"), str):
             raise ValueError(f"Seed row {entity}[{index}] requires a string id")
-        unknown = record.keys() - fields
+        unknown = record.keys() - fields.keys() - {"id"}
         if unknown:
             raise ValueError(
                 f"Seed row {entity}[{index}] contains unknown fields {sorted(unknown)}"
             )
-        yield tuple(record.get(field) for field in fields)
+        for field, spec in fields.items():
+            if not valid_seed_value(spec, record.get(field)):
+                raise ValueError(
+                    f"Invalid {spec.type} in {entity}[{record['id']!r}].{field}"
+                )
+        yield (record["id"], *(record.get(field) for field in fields))
 
 
 def record_from_row(

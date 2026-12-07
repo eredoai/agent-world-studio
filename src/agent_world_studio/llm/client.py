@@ -17,6 +17,10 @@ class GenerationError(ValueError):
     """A model request could not produce a valid structured response."""
 
 
+class InvalidModelResponse(GenerationError):
+    """The endpoint returned content that failed validation after bounded repair."""
+
+
 class StructuredGenerator(Protocol):
     async def generate(
         self,
@@ -68,7 +72,7 @@ class OpenAICompatibleGenerator:
                     for item in issues
                 )
                 if repairs_remaining == 0:
-                    raise GenerationError(
+                    raise InvalidModelResponse(
                         f"Model {settings.model!r} returned invalid {response_model.__name__} "
                         f"after {_MAX_REPAIRS + 1} attempts.\n{repair_details}"
                     ) from None

@@ -121,6 +121,10 @@ class AutomationBenchProvider:
     id = "automationbench"
     version = "4a8e1061254004d9dac807054eed33fad7d1ff14"
 
+    def validate_settings(self, settings: JsonObject) -> None:
+        if settings:
+            raise ValueError("AutomationBench config must be empty")
+
     def list_apps(self) -> list[AppSpec]:
         apps = []
         for app_id in sorted(_native_actions()):
@@ -164,8 +168,7 @@ class AutomationBenchProvider:
             raise ValueError(
                 f"Expected {self.id} revision {self.version}, got {config.version!r}"
             )
-        if config.config:
-            raise ValueError("AutomationBench config must be empty")
+        self.validate_settings(config.config)
         for service in services:
             if service.provider != self.id:
                 raise ValueError(

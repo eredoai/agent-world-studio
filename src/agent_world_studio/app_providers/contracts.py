@@ -63,6 +63,10 @@ class ProviderSessionClosed(RuntimeError):
     """Raised when using a closed session."""
 
 
+class ProviderInfrastructureError(RuntimeError):
+    """The simulator could not reliably execute or report the requested operation."""
+
+
 class ProviderSession(Protocol):
     """Owns the observable state of one simulator session."""
 
@@ -91,6 +95,8 @@ class AppProvider(Protocol):
     def version(self) -> str: ...
 
     def list_apps(self) -> list[AppSpec]: ...
+
+    def validate_settings(self, settings: JsonObject) -> None: ...
 
     def seed_schema(self, app_ids: list[str]) -> JsonObject:
         """Describe the shared native seed for the selected apps."""

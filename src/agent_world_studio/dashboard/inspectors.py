@@ -14,35 +14,6 @@ from .loaders import WorldView
 _PREVIEW_BYTES = 8 * 1024 * 1024
 _PAGE_SIZE = 50
 
-STAGE_DESCRIPTIONS = {
-    "Tasks": (
-        "Task families, plans, and rendered scenario instructions",
-        "Stage 02 saves families and their plans together in tasks.json. "
-        "Stage 03 adds scenario.json and the concrete task.json instruction.",
-        "tasks.json, task.json, scenario.json",
-    ),
-    "Environment data": (
-        "The saved initial state used to populate each scenario",
-        "Stage 03 saves business records under seed_data/domain, native application payloads "
-        "under seed_data/applications, and identity mappings in seed_data/references.json. "
-        "A world defines the schema and seed contracts. Concrete scenario rows arrive during materialization.",
-        "scenarios/<scenario_id>/seed_data/",
-    ),
-    "Verifiers": (
-        "Scoring assertions and evidence for each scenario",
-        "Stage 03 saves private verifier assertions, reference solutions, and negative replay "
-        "evidence. Required assertions determine the score. Inspection failures and agent "
-        "failures have separate outcomes.",
-        "verifier.json, reference_solution.json, negative_tests/",
-    ),
-    "Evaluations": (
-        "Saved scores, traces, and model comparisons",
-        "Stage 04 consumes validated scenarios through Prime Verifiers V1. Evaluation "
-        "artifacts belong under evaluations/. Prime-RL rollout compatibility has its own evidence.",
-        "evaluations/<run_id>/",
-    ),
-}
-
 
 def tools_page(world: WorldView) -> None:
     catalog = world.tools
@@ -129,26 +100,14 @@ def tools_page(world: WorldView) -> None:
             st.json(tool.returns, expanded=2)
 
 
-def stage_page(section: str, artifacts: list[Artifact], root: Path) -> None:
-    subtitle, description, expected = STAGE_DESCRIPTIONS[section]
-    st.title(section)
-    st.caption(subtitle)
-    files = [artifact for artifact in artifacts if artifact.section == section]
-    if section == "Verifiers":
-        st.caption("Author inspection · Evaluator-only assertions and solution data")
+def evaluations_page(artifacts: list[Artifact], root: Path) -> None:
+    st.title("Evaluations")
+    st.caption("Saved evaluation scores and traces")
+    files = [artifact for artifact in artifacts if artifact.section == "Evaluations"]
     if not files:
-        theme.pill("Awaiting artifacts", "amber")
-        st.write(description)
-        st.code(expected, language=None)
-        st.caption(
-            f"Scanning {root}. Use --root outputs to include all generated stages."
-        )
+        st.info(f"No saved evaluation artifacts under {root}.")
         return
-    st.caption(
-        "Saved artifact inspection. Later-stage generation and semantic validation are owned "
-        "by their stage implementations. Source paths and manifest revisions remain visible here."
-    )
-    artifact_browser(files, root, key=section)
+    artifact_browser(files, root, key="Evaluations")
 
 
 def artifact_browser(artifacts: list[Artifact], root: Path, *, key: str) -> None:
@@ -202,19 +161,23 @@ def artifact_browser(artifacts: list[Artifact], root: Path, *, key: str) -> None
 
 
 def _provenance(path: Path, root: Path) -> None:
-    manifests: dict[str, JsonValue] = {}
+    manifests: list[Path] = []
     for parent in path.parents:
         if not parent.is_relative_to(root):
             break
         manifest = parent / "manifest.json"
         if manifest.is_file() and manifest.resolve().is_relative_to(root):
+            manifests.append(manifest)
+    if not manifests:
+        return
+    details = st.expander("Source manifests and revisions", on_change="rerun")
+    if details.open:
+        for manifest in manifests:
             try:
-                manifests[manifest.relative_to(root).as_posix()] = read_json(manifest)
+                details.caption(manifest.relative_to(root).as_posix())
+                details.json(read_json(manifest), expanded=2)
             except (OSError, UnicodeDecodeError, ValueError) as error:
-                st.warning(f"Cannot read provenance from {manifest.name}. {error}")
-    if manifests:
-        with st.expander("Source manifests and revisions"):
-            st.json(manifests, expanded=2)
+                details.warning(f"Cannot read provenance from {manifest.name}. {error}")
 
 
 def _file_preview(artifact: Artifact, *, key: str) -> None:

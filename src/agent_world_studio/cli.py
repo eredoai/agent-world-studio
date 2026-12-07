@@ -1,4 +1,4 @@
-"""Discover providers and generate worlds."""
+"""Generate, validate, and inspect worlds, task plans, and evaluation scenarios."""
 
 import argparse
 import asyncio
@@ -12,6 +12,7 @@ import yaml
 from pydantic import JsonValue
 
 from .app_providers import ProviderUnavailable, get_provider, list_providers
+from .app_providers.contracts import ProviderInfrastructureError
 from .runtime.world import approve_world_permissions
 
 
@@ -94,6 +95,67 @@ def _dashboard(args: argparse.Namespace) -> JsonValue:
     )
 
 
+def _generate_tasks(args: argparse.Namespace) -> JsonValue:
+    from .generation.tasks import generate_tasks
+
+    path = asyncio.run(
+        generate_tasks(
+            world_path=args.world, config=args.config, output_dir=args.output
+        )
+    )
+    return {"output": str(path)}
+
+
+def _validate_tasks(args: argparse.Namespace) -> JsonValue:
+    from .generation.tasks import validate_tasks
+
+    plans = validate_tasks(world_path=args.world, plans_path=args.plans)
+    return {
+        "status": "passed",
+        "families": len(plans.families),
+        "plans": sum(len(family.plans) for family in plans.families),
+    }
+
+
+def _generate_scenarios(args: argparse.Namespace) -> JsonValue:
+    from .generation.state import generate_scenarios
+
+    path = asyncio.run(
+        generate_scenarios(
+            world_path=args.world,
+            plans_path=args.plans,
+            config=args.config,
+            output_dir=args.output,
+        )
+    )
+    return {"output": str(path)}
+
+
+def _validate_bundle(args: argparse.Namespace) -> JsonValue:
+    from .runtime.bundle import load_bundle
+    from .verification import validate_replays
+
+    bundle = load_bundle(args.bundle)
+    for scenario_id in bundle.manifest.scenario_ids:
+        report = validate_replays(bundle.world, bundle.scenario(scenario_id))
+        if report.status != "passed":
+            raise ValueError(f"Scenario {scenario_id!r} failed replay: {report.errors}")
+    return {
+        "status": "passed",
+        "bundle_revision": bundle.manifest.bundle_revision,
+        "replayed": len(bundle.manifest.scenario_ids),
+    }
+
+
+def _revalidate_scenarios(args: argparse.Namespace) -> JsonValue:
+    from .runtime.revalidation import revalidate_scenarios
+
+    path = revalidate_scenarios(
+        bundle_path=args.bundle, config=args.config, output_dir=args.output
+    )
+    return {"output": str(path)}
+
+
 def _approve_permissions(args: argparse.Namespace) -> JsonValue:
     manifest = approve_world_permissions(args.world, args.revision)
     return {
@@ -147,6 +209,52 @@ def main(argv: list[str] | None = None) -> None:
     )
     approve.set_defaults(run=_approve_permissions)
 
+    tasks = commands.add_parser(
+        "generate-tasks", help="Generate plans against a reviewed world"
+    )
+    tasks.add_argument("--world", required=True, type=Path)
+    tasks.add_argument("--config", required=True, type=Path)
+    tasks.add_argument("--output", required=True, type=Path)
+    tasks.set_defaults(run=_generate_tasks)
+
+    validate_plans = commands.add_parser(
+        "validate-tasks", help="Validate saved plans against their world"
+    )
+    validate_plans.add_argument("--world", required=True, type=Path)
+    validate_plans.add_argument("--plans", required=True, type=Path)
+    validate_plans.set_defaults(run=_validate_tasks)
+
+    scenarios = commands.add_parser(
+        "generate-scenarios",
+        help="Generate seeded scenarios and replay their verifiers",
+    )
+    scenarios.add_argument("--world", required=True, type=Path)
+    scenarios.add_argument("--plans", required=True, type=Path)
+    scenarios.add_argument("--config", required=True, type=Path)
+    scenarios.add_argument("--output", required=True, type=Path)
+    scenarios.set_defaults(run=_generate_scenarios)
+
+    revalidate = commands.add_parser(
+        "revalidate-scenarios",
+        help="Revalidate saved scenarios and publish a new bundle offline",
+    )
+    revalidate.add_argument(
+        "--bundle", required=True, type=Path, help="Source evaluation bundle"
+    )
+    revalidate.add_argument(
+        "--config", required=True, type=Path, help="World YAML with scenario settings"
+    )
+    revalidate.add_argument(
+        "--output", required=True, type=Path, help="Fresh output directory"
+    )
+    revalidate.set_defaults(run=_revalidate_scenarios)
+
+    validate = commands.add_parser(
+        "validate", help="Check bundle integrity and replay every scenario offline"
+    )
+    validate.add_argument("--bundle", required=True, type=Path)
+    validate.set_defaults(run=_validate_bundle)
+
     dashboard = commands.add_parser(
         "dashboard", help="Open the read-only world and evaluation workspace"
     )
@@ -161,6 +269,18 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     try:
         output = args.run(args)
-    except (ProviderUnavailable, ValueError, OSError, yaml.YAMLError) as exc:
+    except KeyboardInterrupt:
+        parser.exit(130, "agws: interrupted\n")
+    except ModuleNotFoundError as exc:
+        if args.command.startswith("generate-") and exc.name in {"httpx", "jinja2"}:
+            parser.exit(1, "agws: install the generation extra to generate artifacts\n")
+        raise
+    except (
+        ProviderUnavailable,
+        ProviderInfrastructureError,
+        ValueError,
+        OSError,
+        yaml.YAMLError,
+    ) as exc:
         parser.exit(1, f"{parser.prog}: {exc}\n")
     print(json.dumps(output, indent=2))

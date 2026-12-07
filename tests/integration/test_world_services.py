@@ -512,3 +512,32 @@ def test_tools_checkpoint_writes_loadable_definitions(
             assert session.state()["domain"]["returns"] == [
                 {"id": "R1", "handling_note": "Package checked", "status": "received"}
             ]
+
+
+def test_cancelled_world_generation_records_terminal_state(tmp_path: Path) -> None:
+    config = write_world_config(tmp_path / "world.yaml", "logistics", "services")
+    output = tmp_path / "cancelled"
+
+    async def run() -> None:
+        entered = asyncio.Event()
+
+        class PausedGenerator:
+            async def generate(self, **kwargs):
+                entered.set()
+                await asyncio.Event().wait()
+
+        task = asyncio.create_task(
+            generate_world(
+                config=config, output_dir=output, generator=PausedGenerator()
+            )
+        )
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    status = RunStatus.model_validate_json((output / "run_status.json").read_bytes())
+    assert status.state == "failed"
+    assert status.errors == ["World generation was cancelled"]
+    assert not (output / "manifest.json").exists()

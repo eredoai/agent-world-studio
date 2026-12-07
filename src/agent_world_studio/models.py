@@ -62,6 +62,9 @@ class ContractModel(BaseModel):
 class PolicySpec(ContractModel):
     id: NonBlankText
     text: NonBlankText
+    enforcement: Literal["reply_in_original_thread"] | None = Field(
+        default=None, exclude_if=lambda rule: rule is None
+    )
 
 
 class ScaleSpec(ContractModel):
@@ -92,8 +95,8 @@ class ModelSettings(ContractModel):
         return url
 
 
-WorldGenerationOperation = Literal[
-    "company", "services", "domain_model", "domain_tools"
+GenerationOperation = Literal[
+    "company", "services", "domain_model", "domain_tools", "tasks", "state", "verifiers"
 ]
 
 
@@ -103,12 +106,15 @@ class ModelOverrides(ContractModel):
     services: ModelSettings | None = None
     domain_model: ModelSettings | None = None
     domain_tools: ModelSettings | None = None
+    tasks: ModelSettings | None = None
+    state: ModelSettings | None = None
+    verifiers: ModelSettings | None = None
 
 
 class GenerationConfig(ContractModel):
     models: ModelOverrides = Field(default_factory=ModelOverrides)
 
-    def model_for(self, operation: WorldGenerationOperation) -> ModelSettings:
+    def model_for(self, operation: GenerationOperation) -> ModelSettings:
         settings = getattr(self.models, operation) or self.models.default
         if settings is None:
             raise ValueError(
@@ -389,9 +395,7 @@ class WorldManifest(ContractModel):
     @classmethod
     def drop_legacy_generation_seed(cls, value: object) -> object:
         if isinstance(value, dict) and "seed" in value:
-            settings = value.copy()
-            del settings["seed"]
-            return settings
+            return {key: item for key, item in value.items() if key != "seed"}
         return value
 
     @field_validator("format_version")

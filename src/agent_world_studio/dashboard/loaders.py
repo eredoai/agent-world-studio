@@ -1,13 +1,13 @@
 """Read generated world bundles without modifying them."""
 
-import json
 from dataclasses import dataclass
-from hashlib import sha256
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
 from pydantic import ValidationError
 
+from ..artifacts import hash_file
 from ..models import (
     CompanySpec,
     ContractModel,
@@ -19,6 +19,8 @@ from ..models import (
     ValidationReport,
     WorldManifest,
 )
+from ..runtime.world import REQUIRED_RUNTIME_ARTIFACTS, world_revision
+from .artifacts import FileSignature, file_signature, output_folders
 
 ArtifactState = Literal["ok", "changed", "missing"]
 
@@ -44,6 +46,12 @@ class WorldView:
     tools: ToolCatalog | None = None
 
     @property
+    def validation_status(self) -> str:
+        if self.validation is not None:
+            return self.validation.status
+        return self.manifest.status if self.manifest is not None else "unverified"
+
+    @property
     def changed_artifacts(self) -> tuple[str, ...]:
         """Artifacts listed in the manifest that are missing or no longer match their hash."""
         return tuple(
@@ -61,28 +69,32 @@ class Fleet:
 
 def discover_worlds(root: Path) -> list[Path]:
     """Find worlds while leaving downstream manifests to their own inspectors."""
-    candidates = {path.parent for path in root.rglob("run_status.json")}
-    for path in root.rglob("manifest.json"):
-        if not path.resolve().is_relative_to(root.resolve()):
-            continue
-        try:
-            manifest = json.loads(path.read_bytes())
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-            candidates.add(path.parent)
-            continue
-        if isinstance(manifest, dict) and manifest.get("kind") == "world":
-            candidates.add(path.parent)
-        else:
-            candidates.discard(path.parent)
     return sorted(
-        path for path in candidates if path.resolve().is_relative_to(root.resolve())
+        folder
+        for folder, files, kind, has_scenarios in output_folders(root)
+        if kind == "world"
+        or (
+            kind is None
+            and not has_scenarios
+            and "tasks.json" not in files
+            and ("run_status.json" in files or "manifest.json" in files)
+        )
     )
 
 
-def load_fleet(root: Path) -> Fleet:
+def load_fleet(root: Path, *, selected: Path | None = None) -> Fleet:
     worlds: list[WorldView] = []
     unreadable: dict[Path, str] = {}
-    for path in discover_worlds(root):
+    if selected is None:
+        paths = discover_worlds(root)
+    elif selected.is_relative_to(root) and (
+        (selected / "run_status.json").is_file()
+        or (selected / "manifest.json").is_file()
+    ):
+        paths = [selected]
+    else:
+        paths = []
+    for path in paths:
         try:
             worlds.append(load_world(path))
         except (BundleError, OSError) as error:
@@ -91,31 +103,53 @@ def load_fleet(root: Path) -> Fleet:
 
 
 def load_world(path: Path) -> WorldView:
-    manifest = _read_model(path / "manifest.json", WorldManifest)
+    manifest = read_model(path / "manifest.json", WorldManifest)
+    validation = read_model(path / "validation_report.json", ValidationReport)
+    company = read_model(path / "company.json", CompanySpec)
+    provider_config = read_model(path / "provider_config.json", ResolvedProviderConfig)
+    if manifest is not None:
+        if manifest.status == "passed" and (
+            missing := REQUIRED_RUNTIME_ARTIFACTS - manifest.artifact_hashes.keys()
+        ):
+            raise BundleError(
+                f"Runtime manifest omits required hashes: {', '.join(sorted(missing))}"
+            )
+        if world_revision(manifest.artifact_hashes) != manifest.world_revision:
+            raise BundleError("World revision does not match its artifact hashes")
+        if validation is not None and validation.status != manifest.status:
+            raise BundleError("Manifest status does not match validation_report.json")
+        if company is not None and company.company_id != manifest.world_id:
+            raise BundleError("World ID does not match the saved company")
+        if provider_config is not None and manifest.provider_versions != {
+            provider_config.provider: provider_config.version
+        }:
+            raise BundleError(
+                "Manifest provider revision does not match provider_config.json"
+            )
     return WorldView(
         path=path,
-        run=_read_model(path / "run_status.json", RunStatus),
+        run=read_model(path / "run_status.json", RunStatus),
         manifest=manifest,
-        company=_read_model(path / "company.json", CompanySpec),
-        services=_read_model(path / "services.json", ServicesSpec),
-        domain=_read_model(path / "domain_model.json", DomainModel),
-        provider_config=_read_model(
-            path / "provider_config.json", ResolvedProviderConfig
-        ),
-        validation=_read_model(path / "validation_report.json", ValidationReport),
+        company=company,
+        services=read_model(path / "services.json", ServicesSpec),
+        domain=read_model(path / "domain_model.json", DomainModel),
+        provider_config=provider_config,
+        validation=validation,
         files=tuple(sorted(item.name for item in path.iterdir() if item.is_file())),
-        artifact_states=_artifact_states(path, manifest),
-        tools=_read_model(path / "tools.json", ToolCatalog),
+        artifact_states=artifact_states(
+            path, manifest.artifact_hashes if manifest else {}
+        ),
+        tools=read_model(path / "tools.json", ToolCatalog),
     )
 
 
-def _read_model[Model: ContractModel](path: Path, model: type[Model]) -> Model | None:
+def read_model[Model: ContractModel](path: Path, model: type[Model]) -> Model | None:
     if not path.resolve().is_relative_to(path.parent.resolve()):
         raise BundleError(f"{path.name}: artifact resolves outside the bundle")
-    if not path.exists():
-        return None
     try:
-        return model.model_validate_json(path.read_bytes())
+        return _parse_model(path, model, file_signature(path))
+    except FileNotFoundError:
+        return None
     except ValidationError as error:
         first = error.errors()[0]
         location = ".".join(str(part) for part in first["loc"])
@@ -126,19 +160,27 @@ def _read_model[Model: ContractModel](path: Path, model: type[Model]) -> Model |
         raise BundleError(f"{path.name}: {error.strerror}") from error
 
 
-def _artifact_states(
-    path: Path, manifest: WorldManifest | None
-) -> dict[str, ArtifactState]:
-    if manifest is None:
-        return {}
+@lru_cache(maxsize=128)
+def _parse_model[Model: ContractModel](
+    path: Path, model: type[Model], signature: FileSignature
+) -> Model:
+    return model.model_validate_json(path.read_bytes())
+
+
+@lru_cache(maxsize=1024)
+def _digest(path: Path, signature: FileSignature) -> str:
+    return hash_file(path)
+
+
+def artifact_states(path: Path, hashes: dict[str, str]) -> dict[str, ArtifactState]:
     states: dict[str, ArtifactState] = {}
-    for name, expected in manifest.artifact_hashes.items():
+    for name, expected in hashes.items():
         artifact = path / name
         if not artifact.resolve().is_relative_to(path.resolve()):
             raise BundleError(f"{name}: artifact resolves outside the bundle")
         if not artifact.exists():
             states[name] = "missing"
-        elif sha256(artifact.read_bytes()).hexdigest() != expected:
+        elif _digest(artifact, file_signature(artifact)) != expected:
             states[name] = "changed"
         else:
             states[name] = "ok"

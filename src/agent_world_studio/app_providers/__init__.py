@@ -1,6 +1,8 @@
 """Explicit registry for installed application providers."""
 
+import json
 from collections.abc import Callable
+from importlib.metadata import distribution
 from importlib.util import find_spec
 
 from ..models import ContractModel
@@ -37,13 +39,28 @@ class ProviderInfo(ContractModel):
 def _load_automationbench() -> AppProvider:
     from .automationbench import AutomationBenchProvider
 
+    _check_revision("automation-bench", AutomationBenchProvider.version)
     return AutomationBenchProvider()
 
 
 def _load_env0() -> AppProvider:
     from .env0 import Env0Provider
 
+    for package in ("mock-gmail", "mock-slack"):
+        _check_revision(package, Env0Provider.version)
     return Env0Provider()
+
+
+def _check_revision(package: str, expected: str) -> None:
+    source = distribution(package).read_text("direct_url.json")
+    installed = (
+        json.loads(source).get("vcs_info", {}).get("commit_id") if source else None
+    )
+    if installed != expected:
+        raise ProviderUnavailable(
+            f"{package} needs Git revision {expected}; installed revision: "
+            f"{installed or 'unverified'}. Install the pinned provider extra."
+        )
 
 
 _PROVIDERS: dict[str, tuple[tuple[str, ...], Callable[[], AppProvider]]] = {

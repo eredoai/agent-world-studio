@@ -35,7 +35,7 @@ jobs:
         with:
           version: "0.13.7"
       - name: Run tests without providers
-        run: uv run --locked --extra generation pytest -m "not provider"
+        run: uv run --locked --extra generation --extra dashboard pytest -m "not provider"
 
   providers:
     name: Provider tests

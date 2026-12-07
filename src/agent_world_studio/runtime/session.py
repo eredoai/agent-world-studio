@@ -55,23 +55,33 @@ class WorldRuntime:
         self._business = DomainToolRegistry(
             domain, definitions, paginate_search=paginate_search
         )
-        self._services = services.services
+        self._services = services
         self._config = config
         self._provider = get_provider(config.provider)
         if self._provider.version != config.version:
             raise ValueError(
                 f"Provider {config.provider!r} requires revision {config.version!r}"
             )
-        if any(service.provider != config.provider for service in self._services):
+        if any(service.provider != config.provider for service in services.services):
             raise ValueError(
                 "World services must use the provider in provider_config.json"
             )
+
+    @property
+    def domain(self) -> DomainModel:
+        return self._domain.model_copy(deep=True)
+
+    @property
+    def services(self) -> ServicesSpec:
+        return self._services.model_copy(deep=True)
 
     def discover_catalog(self) -> ToolCatalog:
         """Derive the catalog from an initialized world with empty state."""
         with (
             closing(create_domain_store(self._domain)),
-            closing(self._provider.create(self._config, self._services, {})) as apps,
+            closing(
+                self._provider.create(self._config, self._services.services, {})
+            ) as apps,
         ):
             return self._active_catalog(apps)
 
@@ -89,7 +99,7 @@ class WorldRuntime:
         if len({tool.name for tool in native}) != len(native):
             raise ValueError("Provider returned duplicate native tool names")
         tools: list[ToolSpec] = list(self._business.tools())
-        for service in self._services:
+        for service in self._services.services:
             tools.extend(
                 ProviderToolSpec(
                     id=f"{service.id}.{tool.name}",
@@ -158,7 +168,7 @@ class WorldSession:
                 closing(
                     runtime._provider.create(
                         runtime._config,
-                        runtime._services,
+                        runtime._services.services,
                         deepcopy(provider_seed) if provider_seed is not None else {},
                     )
                 )

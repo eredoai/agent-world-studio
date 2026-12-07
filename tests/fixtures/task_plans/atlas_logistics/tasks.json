@@ -1,0 +1,71 @@
+{
+  "families": [
+    {
+      "id": "dispatch_notes",
+      "description": "Copy the applicable delivery instructions to a dispatch note.",
+      "business_process_id": "shipment_coordination",
+      "required_services": ["company_email"],
+      "required_entities": ["orders"],
+      "required_capabilities": ["read order", "read email", "update note"],
+      "reasoning_dimensions": ["cross_service_retrieval", "conditional_reasoning"],
+      "parameter_definitions": [{"name":"shipping_status","type":"category","values":["paid","shipped"]}],
+      "state_requirement_templates": ["order", "request", "confirmation"],
+      "outcome_intents": ["applicable dispatch note"],
+      "plans": [
+        {
+          "id": "dispatch_note_001",
+          "instruction_template": "Check the status of order {{ order_id }}. If it has shipped, copy the full body of the confirmation email {{ confirmation_id }} into the order note. Otherwise use the full body of the request {{ request_id }}. Leave unrelated records alone.",
+          "bindings_required": ["order_id","request_id","confirmation_id"],
+          "policy_ids": [],
+          "target_capabilities": ["conditional_reasoning","cross_service_retrieval"],
+          "difficulty_target": "medium",
+          "initial_conditions": [
+            {"type":"record_present","role":"order","entity":"orders"},
+            {"type":"evidence_present","role":"request","service_id":"company_email","subject_role":"order","description":"Customer instructions before shipping."},
+            {"type":"evidence_present","role":"confirmation","service_id":"company_email","subject_role":"order","description":"Confirmed instructions after shipping."}
+          ],
+          "required_tool_ids": ["orders.get","orders.update_note","company_email.get"],
+          "allowed_tool_ids": ["orders.get","orders.update_note","company_email.get"],
+          "outcome_intents": [
+            {"type":"field_changed","role":"order","field":"note","value_from":{"role":"confirmation","field":"content"},"condition":{"source":{"role":"order","field":"status"},"equals":"shipped","otherwise":{"role":"request","field":"content"}}},
+            {"type":"unchanged","scope":"unrelated_records"}
+          ],
+          "status": "planned"
+        }
+      ]
+    },
+    {
+      "id": "dispatch_status",
+      "description": "Return the current shipment status to the requester.",
+      "business_process_id": "shipment_coordination",
+      "required_services": ["company_email"],
+      "required_entities": ["orders"],
+      "required_capabilities": ["read order","read email","send email"],
+      "reasoning_dimensions": ["cross_service_retrieval"],
+      "parameter_definitions": [],
+      "state_requirement_templates": ["order","request"],
+      "outcome_intents": ["status sent to requesting customer"],
+      "plans": [
+        {
+          "id": "dispatch_status_001",
+          "instruction_template": "Find the sender of request {{ request_id }}. Send them one email whose entire body is the current status of order {{ order_id }}.",
+          "bindings_required": ["request_id","order_id"],
+          "policy_ids": [],
+          "target_capabilities": ["cross_service_retrieval"],
+          "difficulty_target": "easy",
+          "initial_conditions": [
+            {"type":"record_present","role":"order","entity":"orders"},
+            {"type":"evidence_present","role":"request","service_id":"company_email","subject_role":"order","description":"A customer's request for shipment status."}
+          ],
+          "required_tool_ids": ["orders.get","company_email.get","company_email.send"],
+          "allowed_tool_ids": ["orders.get","company_email.get","company_email.send"],
+          "outcome_intents": [
+            {"type":"response_sent","service_id":"company_email","recipient":{"role":"request","field":"sender"},"value_from":{"role":"order","field":"status"}},
+            {"type":"unchanged","scope":"unrelated_records"}
+          ],
+          "status": "planned"
+        }
+      ]
+    }
+  ]
+}
