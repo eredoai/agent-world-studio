@@ -3,9 +3,6 @@
 import argparse
 import asyncio
 import json
-import os
-import sys
-from importlib.util import find_spec
 from pathlib import Path
 
 import yaml
@@ -67,32 +64,17 @@ def _generate_world(args: argparse.Namespace) -> JsonValue:
 
 
 def _dashboard(args: argparse.Namespace) -> JsonValue:
-    if find_spec("streamlit") is None:
-        raise ValueError("Install dashboard support with uv run --extra dashboard")
-    app = Path(__file__).parent / "dashboard" / "app.py"
-    root = args.root.resolve()
-    os.execv(
-        sys.executable,
-        [
-            sys.executable,
-            "-m",
-            "streamlit",
-            "run",
-            # Headless skips Streamlit's first-run email prompt. Bind locally only.
-            "--server.headless=true",
-            "--server.address=localhost",
-            "--browser.gatherUsageStats=false",
-            "--theme.base=dark",
-            "--theme.primaryColor=#38BDF8",
-            "--theme.backgroundColor=#0B1120",
-            "--theme.secondaryBackgroundColor=#141E30",
-            "--theme.textColor=#E2E8F0",
-            str(app),
-            "--",
-            "--root",
-            str(root),
-        ],
-    )
+    try:
+        import uvicorn
+        from .dashboard.app import create_app
+    except ModuleNotFoundError as error:
+        if error.name not in {"uvicorn", "jinja2", "starlette"}:
+            raise
+        raise ValueError(
+            "Install dashboard support with uv run --extra dashboard"
+        ) from error
+    uvicorn.run(create_app(args.root), host="127.0.0.1", port=args.port)
+    return None
 
 
 def _generate_tasks(args: argparse.Namespace) -> JsonValue:
@@ -263,6 +245,9 @@ def main(argv: list[str] | None = None) -> None:
         type=Path,
         default=Path("outputs"),
         help="Workspace containing worlds, task plans, bundles, and evaluation artifacts",
+    )
+    dashboard.add_argument(
+        "--port", type=int, default=8501, help="Local dashboard port (default: 8501)"
     )
     dashboard.set_defaults(run=_dashboard)
 

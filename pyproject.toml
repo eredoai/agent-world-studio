@@ -21,8 +21,8 @@ generation = [
 ]
 dashboard = [
     "jinja2>=3.1,<4",
-    "pandas>=2.2,<4",
-    "streamlit>=1.67.0",
+    "starlette>=1.0,<2",
+    "uvicorn>=0.27,<1",
 ]
 runtime = [
     "mcp==2.2.0",
@@ -39,6 +39,7 @@ agws = "agent_world_studio.cli:main"
 
 [dependency-groups]
 dev = [
+    "httpx2>=2,<3",
     "pre-commit>=4.5.1",
     "pytest>=9,<10",
     "ruff>=0.17.6",

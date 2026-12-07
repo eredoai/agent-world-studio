@@ -1,17 +1,12 @@
-"""Presentation logic for the dashboard. It does not import Streamlit, so it can be tested."""
+"""Derived labels, timing and integrity rows for world inspection."""
 
-from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
 from ..models import (
-    CompanySpec,
-    DomainModel,
     GenerationStage,
-    ReferenceField,
     RunStatus,
-    ServicesSpec,
 )
 from .loaders import WorldView
 
@@ -20,25 +15,6 @@ StepState = Literal["done", "active", "failed", "pending", "skipped"]
 ArtifactRowState = Literal[
     "ok", "changed", "missing", "not hashed", "not generated yet"
 ]
-
-VIOLET = "#8B5CF6"
-BLUE = "#3B82F6"
-GREEN = "#22C55E"
-RED = "#EF4444"
-AMBER = "#F59E0B"
-TEAL = "#14B8A6"
-SKY = "#0EA5E9"
-SLATE = "#94A3B8"
-
-# Streamlit badge color name and graph color, assigned to categories in sorted order.
-CATEGORY_PALETTE = (
-    ("blue", BLUE),
-    ("green", GREEN),
-    ("orange", AMBER),
-    ("violet", VIOLET),
-    ("red", RED),
-    ("gray", SLATE),
-)
 
 STEP_LABELS = (
     "Company",
@@ -75,15 +51,6 @@ EXPECTED_ARTIFACTS = (
 class StageStep:
     label: str
     state: StepState
-
-
-@dataclass(frozen=True)
-class FleetCounts:
-    total: int
-    running: int
-    succeeded: int
-    failed: int
-    integrity_issues: int
 
 
 @dataclass(frozen=True)
@@ -154,17 +121,6 @@ def format_duration(delta: timedelta) -> str:
     return f"{seconds}s"
 
 
-def fleet_counts(worlds: list[WorldView]) -> FleetCounts:
-    labels = [run_label(world) for world in worlds]
-    return FleetCounts(
-        total=len(worlds),
-        running=labels.count("running"),
-        succeeded=labels.count("succeeded"),
-        failed=labels.count("failed"),
-        integrity_issues=sum(1 for world in worlds if world.changed_artifacts),
-    )
-
-
 def artifact_rows(world: WorldView) -> list[ArtifactRow]:
     """List the specified artifacts, then any other files, with their integrity state."""
     rows = []
@@ -183,85 +139,3 @@ def artifact_rows(world: WorldView) -> list[ArtifactRow]:
         if name not in EXPECTED_ARTIFACTS
     )
     return rows
-
-
-def category_colors(categories: Iterable[str]) -> dict[str, tuple[str, str]]:
-    ordered = sorted(set(categories))
-    return {
-        category: CATEGORY_PALETTE[index % len(CATEGORY_PALETTE)]
-        for index, category in enumerate(ordered)
-    }
-
-
-def company_graph_dot(company: CompanySpec) -> str:
-    lines = [
-        *_graph_header(),
-        *_node_style(),
-        f'edge [color="{SLATE}" arrowhead=none];',
-    ]
-    for department in company.departments:
-        node = _quote(f"department:{department.id}")
-        lines.append(f'{node} [label={_quote(department.name)} fillcolor="{VIOLET}"];')
-    for process in company.business_processes:
-        node = _quote(f"process:{process.id}")
-        label = _quote(process.id.replace("_", " "))
-        lines.append(f'{node} [label={label} fillcolor="{TEAL}"];')
-        lines.extend(
-            f"{_quote(f'department:{department}')} -> {node};"
-            for department in process.departments
-        )
-    lines.append("}")
-    return "\n".join(lines)
-
-
-def services_graph_dot(services: ServicesSpec) -> str:
-    colors = category_colors(service.category for service in services.services)
-    lines = [*_graph_header(), *_node_style(), f'edge [color="{SLATE}"];']
-    for service in services.services:
-        label = f'"{_escape(service.id)}\\n{_escape(service.app)}"'
-        color = colors[service.category][1]
-        lines.append(f'{_quote(service.id)} [label={label} fillcolor="{color}"];')
-    lines.extend(
-        f"{_quote(relationship.source)} -> {_quote(relationship.target)} "
-        f"[tooltip={_quote(relationship.description)}];"
-        for relationship in services.relationships
-    )
-    lines.append("}")
-    return "\n".join(lines)
-
-
-def domain_graph_dot(domain: DomainModel) -> str:
-    lines = [
-        *_graph_header(),
-        *_node_style(),
-        f'edge [color="{SLATE}" fontcolor="{SLATE}"];',
-    ]
-    for name in domain.entities:
-        lines.append(f'{_quote(name)} [label={_quote(name)} fillcolor="{SKY}"];')
-    for name, entity in domain.entities.items():
-        lines.extend(
-            f"{_quote(name)} -> {_quote(field.target)} [label={_quote(field_name)}];"
-            for field_name, field in entity.fields.items()
-            if isinstance(field, ReferenceField)
-        )
-    lines.append("}")
-    return "\n".join(lines)
-
-
-def _graph_header() -> list[str]:
-    return ["digraph {", "rankdir=LR; bgcolor=transparent;"]
-
-
-def _node_style() -> list[str]:
-    return [
-        'node [shape=box style="filled,rounded" fontname="Helvetica" fontcolor=white '
-        'color=none margin="0.2,0.1"];'
-    ]
-
-
-def _escape(text: str) -> str:
-    return text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
-
-
-def _quote(text: str) -> str:
-    return f'"{_escape(text)}"'

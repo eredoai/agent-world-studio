@@ -1,4 +1,6 @@
 import json
+from html import unescape
+import re
 from datetime import UTC, date, datetime
 from pathlib import Path
 from shutil import copytree
@@ -31,7 +33,7 @@ from agent_world_studio.scenarios import (
     TaskSpec,
     VerifierSpec,
 )
-from agent_world_studio.task_plans import ValueSource
+from agent_world_studio.task_plans import TaskPlanReport, ValueSource
 
 
 def test_failed_run_without_manifest_preserves_validation_status(
@@ -106,15 +108,24 @@ def test_cached_seed_preview_refreshes_after_atomic_replacement(tmp_path: Path) 
     assert read_jsonl_page(rows) == ([{"id": "new"}], 1)
 
 
-def _open_stage(workspace: str, name: str) -> None:
-    from pathlib import Path
-    from agent_world_studio.dashboard.stages import stage_page
+def dashboard(root: Path):
+    from starlette.testclient import TestClient
+    from agent_world_studio.dashboard.app import create_app
 
-    stage_page(name, Path(workspace))
+    return TestClient(create_app(root))
+
+
+def table_rows(html: str) -> list[list[str]]:
+    return [
+        [
+            unescape(re.sub(r"<[^>]*>", "", cell))
+            for cell in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row, re.S)
+        ]
+        for row in re.findall(r"<tr>(.*?)</tr>", html, re.S)
+    ]
 
 
 def test_dashboard_shows_saved_instruction_state_and_replay(tmp_path: Path) -> None:
-    from streamlit.testing.v1 import AppTest
 
     scenario = ScenarioSpec(
         id="order_review",
@@ -216,56 +227,72 @@ def test_dashboard_shows_saved_instruction_state_and_replay(tmp_path: Path) -> N
             ],
         ),
     )
-    evidence = AppTest.from_function(
-        _open_stage, default_timeout=60, args=(str(tmp_path), "Verifiers")
-    ).run()
-    assert not evidence.exception
-    assert evidence.text[0].value == task.instruction
-    assert "no_op · Score 0" in [item.label for item in evidence.expander]
-    assert any(
-        "thread_continuity" in table.value.to_string() for table in evidence.dataframe
+    client = dashboard(tmp_path)
+    query = {"output": "bundle", "scenario": scenario.id}
+    response = client.get("/scenarios", params={**query, "tab": "verifier"})
+    assert response.status_code == 200
+    evidence = unescape(response.text)
+    assert task.instruction in evidence
+    assert "no_op · Score 0" in evidence
+    assert "thread_continuity" in evidence
+    assert "Status stayed pending" in evidence
+    assert "Expected" in evidence and '"processed"' in evidence
+    assert "Observed" in evidence and '"pending"' in evidence
+
+    data = client.get("/scenarios", params={**query, "tab": "state"})
+    assert data.status_code == 200
+    rows = table_rows(data.text)
+    assert [
+        "Rule",
+        "Entity",
+        "Record",
+        "Date field",
+        "Observed date",
+        "Simulated UTC date",
+    ] in rows
+    assert [
+        "pending_order_cutoff",
+        "orders",
+        "O81",
+        "due_date",
+        "2026-12-06",
+        "2026-12-07",
+    ] in rows
+    assert ["Source field", "Equals", "Observed", "Branch", "Selected source"] in rows
+    assert [
+        "order.status",
+        '"shipped"',
+        '"pending"',
+        "Otherwise",
+        "dispatch_request.content",
+    ] in rows
+    assert '"id": "O81"' in unescape(data.text)
+    for category, expected in [
+        ("Application payloads", "message_81"),
+        ("Identity mappings", "O81"),
+    ]:
+        response = client.get(
+            "/scenarios",
+            params={**query, "tab": "state", "category": category},
+            headers={"HX-Request": "true", "HX-Target": "inspection"},
+        )
+        assert response.status_code == 200
+        assert (
+            'id="inspection"' in response.text and 'id="workspace"' not in response.text
+        )
+        assert expected in unescape(response.text)
+    restored = client.get(
+        "/scenarios",
+        params={**query, "tab": "verifier", "replay": "no_op"},
+        headers={"HX-History-Restore-Request": "true", "HX-Request": "true"},
     )
-    assert any(
-        "Status stayed pending" in table.value.to_string()
-        for table in evidence.dataframe
+    assert (
+        "<!doctype html>" in restored.text.lower()
+        and "no_op · Score 0" in restored.text
     )
-    data = AppTest.from_function(
-        _open_stage, default_timeout=60, args=(str(tmp_path), "Environment data")
-    ).run()
-    assert not data.exception
-    assert any("O81" in table.value.to_string() for table in data.dataframe)
-    observations = next(
-        table.value for table in data.dataframe if "Observed date" in table.value
-    )
-    assert observations.iloc[0].to_dict() == {
-        "Rule": "pending_order_cutoff",
-        "Entity": "orders",
-        "Record": "O81",
-        "Date field": "due_date",
-        "Observed date": "2026-12-06",
-        "Simulated UTC date": "2026-12-07",
-    }
-    branch = next(
-        table.value for table in data.dataframe if "Selected source" in table.value
-    )
-    assert branch.iloc[0].to_dict() == {
-        "Source field": "order.status",
-        "Equals": '"shipped"',
-        "Observed": '"pending"',
-        "Branch": "Otherwise",
-        "Selected source": "dispatch_request.content",
-    }
-    data.radio[0].set_value("Application payloads").run()
-    assert not data.exception
-    assert any("message_81" in table.value.to_string() for table in data.dataframe)
-    data.radio[0].set_value("Identity mappings").run()
-    assert not data.exception
-    assert any("O81" in item.value for item in data.json)
 
 
 def test_dashboard_reports_failed_planning_attempt(tmp_path: Path) -> None:
-    from streamlit.testing.v1 import AppTest
-    from agent_world_studio.task_plans import TaskPlanReport
 
     failure = "Missing the required messaging tool"
     report = TaskPlanReport(
@@ -277,17 +304,14 @@ def test_dashboard_reports_failed_planning_attempt(tmp_path: Path) -> None:
         errors=[failure],
     )
     write_json(tmp_path / "validation_report.json", report)
-    screen = AppTest.from_function(
-        _open_stage, default_timeout=60, args=(str(tmp_path), "Tasks")
-    ).run()
-    assert not screen.exception
-    assert [item.value for item in screen.error] == [failure]
+    response = dashboard(tmp_path).get("/plans")
+    assert response.status_code == 200
+    assert re.findall(r'<p class="alert error">(.*?)</p>', response.text) == [failure]
 
 
 def test_reviewed_bundle_reports_source_revision_and_named_rejection(
     tmp_path: Path,
 ) -> None:
-    from streamlit.testing.v1 import AppTest
 
     source = "a" * 64
     reason = "Chronology rule 'overdue_cutoff' failed for invoice I81"
@@ -304,36 +328,26 @@ def test_reviewed_bundle_reports_source_revision_and_named_rejection(
         prompt_versions={},
     )
     write_json(tmp_path / "validation_report.json", report)
-    screen = AppTest.from_function(
-        _open_stage, default_timeout=60, args=(str(tmp_path), "Environment data")
-    ).run()
-    assert not screen.exception
-    assert any(source in item.value for item in screen.caption)
-    reasons = next(table.value for table in screen.dataframe if "Reason" in table.value)
-    assert reasons.iloc[0].to_dict() == {"Scenario": "invoice_001", "Reason": reason}
+    response = dashboard(tmp_path).get("/scenarios")
+    assert response.status_code == 200
+    assert source in response.text
+    assert "<h3>invoice_001</h3>" in response.text
+    assert reason in unescape(response.text) and "Rejection reason" in response.text
 
 
 def test_dashboard_opens_plans_in_the_selected_family() -> None:
-    from streamlit.testing.v1 import AppTest
 
     root = Path(__file__).parents[1] / "fixtures" / "task_plans"
-    screen = AppTest.from_function(
-        _open_stage, default_timeout=60, args=(str(root), "Tasks")
-    ).run()
-    assert not screen.exception
-    family = next(
-        widget for widget in screen.selectbox if widget.label == "Task family"
+    response = dashboard(root).get("/plans", params={"family": "dispatch_status"})
+    assert response.status_code == 200
+    assert re.search(
+        r'<a[^>]+aria-current="true"[^>]*>\s*dispatch_status_001\s*</a>', response.text
     )
-    family.select("dispatch_status").run()
-    assert not screen.exception
-    plan = next(widget for widget in screen.selectbox if widget.label == "Task plan")
-    assert plan.value == "dispatch_status_001"
 
 
 def test_published_plan_with_lost_assets_reports_integrity_error(
     tmp_path: Path,
 ) -> None:
-    from streamlit.testing.v1 import AppTest
     from agent_world_studio.task_plans import TaskPlanManifest
 
     hashes = {"tasks.json": "1" * 64, "validation_report.json": "2" * 64}
@@ -350,8 +364,42 @@ def test_published_plan_with_lost_assets_reports_integrity_error(
             status="passed",
         ),
     )
-    screen = AppTest.from_function(
-        _open_stage, default_timeout=60, args=(str(tmp_path), "Tasks")
-    ).run()
-    assert not screen.exception
-    assert "tasks.json is missing" in screen.error[0].value
+    response = dashboard(tmp_path).get("/plans")
+    assert response.status_code == 200
+    assert "tasks.json is missing" in response.text
+
+
+def test_world_route_preserves_search_and_excludes_other_revisions(
+    tmp_path: Path, atlas_world_dir: Path
+) -> None:
+    world = copytree(atlas_world_dir, tmp_path / "atlas")
+    report = TaskPlanReport(world_id="other", world_revision="f" * 64, status="failed")
+    (tmp_path / "other-plans").mkdir()
+    write_json(tmp_path / "other-plans" / "validation_report.json", report)
+    client = dashboard(tmp_path)
+    page = client.get(
+        "/", params={"world": world.name, "q": "Atlas", "validation": "passed"}
+    )
+    assert page.status_code == 200
+    assert 'href="/?q=Atlas&amp;validation=passed"' in page.text
+    assert "other-plans" not in page.text
+    scoped = client.get("/plans", params={"world": world.name})
+    assert "No matching outputs" in scoped.text
+    assert "other-plans" in client.get("/plans").text
+
+
+def test_artifact_preview_and_download_are_scoped(tmp_path: Path) -> None:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    content = '<script>alert("record")</script>'
+    (root / "log.txt").write_text(content)
+    (tmp_path / "outside.txt").write_text("outside")
+    (root / "outside-link.txt").symlink_to(tmp_path / "outside.txt")
+    client = dashboard(root)
+    response = client.get("/files", params={"file": "log.txt"})
+    assert content not in response.text and content in unescape(response.text)
+    assert client.get("/download", params={"file": "log.txt"}).text == content
+    assert client.get("/download", params={"file": "../outside.txt"}).status_code == 404
+    assert (
+        client.get("/download", params={"file": "outside-link.txt"}).status_code == 404
+    )

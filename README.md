@@ -23,7 +23,7 @@ uv run --locked --extra generation --extra automationbench agws generate-world \
   --world configs/examples/logistics.yaml
 ```
 
-The YAML sets the generation checkpoint in `run.until`. The Atlas Logistics example writes a runtime bundle to `outputs/worlds/atlas_logistics/`. Use `--output` with a fresh path to rerun generation. To inspect generated worlds, start the dashboard with `--root outputs`.
+The YAML sets the generation checkpoint in `run.until`. The Atlas Logistics example writes a runtime bundle to `outputs/worlds/atlas_logistics/`. Use `--output` with a fresh path to rerun generation. To inspect generated worlds, start the dashboard with `--root outputs` and open `http://127.0.0.1:8501`. Use `--port` to select a different local port. The dashboard serves its templates, stylesheet, and HTMX locally.
 
 Configure your MCP client to launch this stdio command with the repository root as its working directory.
 
@@ -94,7 +94,7 @@ uv run --locked --extra automationbench agws revalidate-scenarios \
   --bundle "$bundle" --config "$config" --output outputs/bundles/atlas-reviewed
 ```
 
-In the dashboard, open **Tasks** to inspect a plan’s required and allowed tools, **Environment data** to inspect scenario rows and app evidence, and **Verifiers** for assertion results and reference/negative replays. This local dashboard is a trusted author view. Give a solver the MCP stdio interface and rendered instruction. The bundle directory contains private scoring and solution data.
+Open **Worlds** and select a revision to see its related task plans and scenario bundles. Within **Scenarios**, switch between **Instruction**, **Initial state**, and **Verifier replays**. Copy the URL to reopen the selected scenario or replay. **Activity** shows generation progress, and **Artifacts** lets you search, preview, and download saved files. This local dashboard is a trusted author view. Give a solver the MCP stdio interface and rendered instruction. The bundle directory contains private scoring and solution data.
 
 The task compiler supports observable domain text updates, Gmail sends, and AutomationBench replies in their original thread, including conditional workflows that read Gmail, Slack, and business records. The planning validator reports a capability gap when a requested action lacks an approved handler or a deterministic scoring rule. [Planning and validation report](docs/stage-02-report.md)
 
