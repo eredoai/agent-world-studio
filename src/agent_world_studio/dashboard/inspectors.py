@@ -17,9 +17,9 @@ _PAGE_SIZE = 50
 STAGE_DESCRIPTIONS = {
     "Tasks": (
         "Task families, plans, and rendered scenario instructions",
-        "Stage 02 saves families.jsonl and plans.jsonl against an immutable world revision. "
+        "Stage 02 saves families and their plans together in tasks.json. "
         "Stage 03 adds scenario.json and the concrete task.json instruction.",
-        "families.jsonl, plans.jsonl, task.json, scenario.json",
+        "tasks.json, task.json, scenario.json",
     ),
     "Environment data": (
         "The saved initial state used to populate each scenario",

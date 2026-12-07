@@ -77,7 +77,7 @@ Reference: [Data Designer](https://github.com/NVIDIA-NeMo/DataDesigner), [docume
 
 ## 4. Concrete task and verifier contracts
 
-Stage 02 provides intent; this stage produces concrete scoring conditions. `ScenarioSpec` binds a task plan to a specific world hash, state revision and verifier revision. `TaskSpec` holds the rendered instruction, stable scenario/task ID, family ID, required tools, difficulty target and optional constraints. Its agent-facing projection contains only allowed instructions and context; the rest remains private.
+`ScenarioSpec` binds a task plan to a specific world hash, state revision, and verifier revision. `TaskSpec` holds the rendered instruction, stable scenario/task ID, required tools, difficulty target, and optional constraints. Take its family ID from the enclosing family in `tasks.json`. Its agent-facing projection contains only allowed instructions and context. Keep the remaining fields private.
 
 Resolve each referenced company policy from the pinned world revision. For each scored policy requirement, either include the saved rule in the task instruction or verify the agent can retrieve it using its exposed tools. A pending refund approval is scenario state. The rule requiring manager approval comes from the world.
 

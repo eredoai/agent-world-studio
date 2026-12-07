@@ -26,7 +26,13 @@ def artifact_section(path: Path) -> str:
         return "Verifiers"
     if "evaluations" in path.parts:
         return "Evaluations"
-    if path.name in {"families.jsonl", "plans.jsonl", "task.json", "scenario.json"}:
+    if path.name in {
+        "tasks.json",
+        "task.json",
+        "scenario.json",
+        "families.jsonl",
+        "plans.jsonl",
+    }:
         return "Tasks"
     return "World artifacts"
 
