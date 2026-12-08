@@ -39,6 +39,10 @@ Bind canonical records to provider IDs by service and resource type. If the prov
 
 ### 3.2 Scenario parameter and semantic plan
 
+The background roster and history derive from the saved world revision. Positive `scale.employees`, `scale.customers`, and `scale.events` set the number of background entries. Task-specific people, evidence and distractors are additional. Generated bundles save the canonical people, event times, participants and shared business rows in `background.json`. Required foreign keys have stable targets, including cycles. Historical messages precede the earliest possible scenario clock. Revalidation retains the original background.
+
+Use `population_role` to bind a custom table such as `clients` to the customer roster. Generated people supply their ID, name and email wherever the schema declares those fields. Use the entity's `population_defaults` for attributes that need a domain-specific value, such as `currency: USD`. Remaining required fields receive synthetic values of their declared types.
+
 Example private plan (illustrative; actual types are validated against available capabilities):
 
 ```json
@@ -128,15 +132,21 @@ Include all required assets or provide versioned, integrity-checked references. 
 ## 6. Runtime and proposed interfaces
 
 ```python
-bundle = load_bundle("outputs/bundles/atlas_logistics-v1")
-with bundle.open_session(scenario_id="billing_dispute_001-v002") as session:
-    initial = session.state()             # privileged
+scenario_id = "billing_dispute_001-v002"
+bundle = load_bundle("outputs/bundles/atlas_logistics-v1", scenario_id=scenario_id)
+with bundle.open_session(scenario_id) as session:
+    initial = session.state()  # privileged
     # Agent or reference driver calls session.execute(...) using advertised tools.
-    result = verify(scenario=bundle.scenario("billing_dispute_001-v002"),
-                    initial=initial, final=session.state())
+    result = verify(
+        scenario=bundle.scenario(scenario_id), initial=initial, final=session.state()
+    )
 ```
 
 The reference driver uses only the tool calls and observations available to the agent. A hand-written solution is acceptable for the first fixture. Replay every generated or derived action sequence in a fresh session and keep the reference privately. Each `open_session` creates a fresh SQLite database and isolated provider session and cleans up both on failure. Reset restores both from the same scenario seed.
+
+Record creation requires one newly inserted row with the requested fields. Slack assertions require one new message with the requested text, channel and thread. Scoring removes each permitted change before comparing the remaining state with the baseline. A Slack reply permits the associated increment to the parent reply count. Distinct offsets on comparable dates from the same sampling group produce ordering assertions for the preserved fields.
+
+For a Gmail reply task, the unrelated-mutation replay sends the required reply and then replies in a separate seeded thread. The thread check must still pass and the preservation check must fail.
 
 If a valid solution requires a missing tool, inaccessible field, or unsupported mutation, report the capability gap and exclude the scenario from publication. Report invalid seed data and runtime errors separately. Stage 02 can replan around the approved tools. If we choose to expose an existing handler, publish and validate a new Stage 01 world revision and regenerate the affected plans. If we choose to support new behavior, add a reviewed handler before publishing that revision. Stage 03 uses the fixed catalog throughout replay.
 

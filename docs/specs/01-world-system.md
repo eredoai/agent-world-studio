@@ -30,13 +30,13 @@ The adapter handles app startup when a session opens. W0 uses a small hand-writt
 
 ## Orchestration
 
-The Python pipeline starts provider discovery, company generation, and domain schema generation after the YAML inputs validate. Service planning starts when the company and provider catalog are ready. The runtime verifies both branches before publishing the world.
+After validating the YAML, the pipeline discovers a provider that can supply the required apps. It then starts company generation and any requested domain schema generation concurrently. Service planning uses the company and the discovered catalog. The runtime verifies both branches before publishing the world.
 
 ```mermaid
 flowchart LR
     A[Validate YAML] --> B[Discover apps and tool schemas]
-    A --> C[Generate company profile]
-    A --> D[Generate domain schema]
+    B --> C[Generate company profile]
+    B --> D[Generate domain schema]
     B --> E[Plan services and select apps]
     C --> E
     E --> F[Build seed schema and verify provider session]
@@ -69,7 +69,7 @@ Entities are read-only by default. Describe any permitted direct text edits in t
 
 List providers by ID under `providers`. Each entry defaults to `enabled: true` and an empty `config`. The adapter validates its own `config`. Under `application_mapping`, map a category to a `provider` and `app`.
 
-Register implemented adapters explicitly and discover their available apps before service planning. For selection, honor explicit mappings, then configured preferences. Fail on unresolved ambiguity or when no single enabled, available provider can supply all required capabilities. Warn about unavailable preferred capabilities.
+Register implemented adapters explicitly and discover their available apps before service planning. After resolving explicit mappings, each required category must have its own app on a single provider. Among eligible providers, select the one that can supply the most distinct requested apps. Multiple categories mapped to Gmail count once. Fail on unresolved ambiguity and warn about unavailable preferred capabilities.
 
 ### `generation`
 
@@ -162,6 +162,8 @@ The generation LLM proposes named tools by selecting an existing operation, enti
 The registry allows `get` and `search` on declared domain fields and reads the `id` primary key. It allows `update` on text fields listed in the saved domain model's `writable_fields`. The generated update tools together cover every approved field. Each tool definition can narrow that access. A status transition or refund requires a hand-written handler that enforces the business rules.
 
 The registry derives argument and result schemas from the operation and selected fields. A get takes `id` and returns a record. A search takes a `filters` object and returns matching `records` ordered by ID. Each supplied filter is an equality condition. An empty `filters` object matches every row. Format 2 searches return 25 records by default and accept `limit` from 1 to 100. Pass the returned `next_after_id` as `after_id` with the same filters to fetch the next page. A null `next_after_id` marks the end. Format 1 worlds use their saved search contracts. An update takes `id` and a `changes` object and returns the updated record. Reads return the selected projection, and the runtime binds call arguments as SQL parameters.
+
+A create operation takes a typed `values` object, assigns a new record ID and returns the selected fields. The operator's entity description must authorize creation. The saved model's `creatable_fields` allowlist must cover every required input field. SQLite checks field types and references before accepting the row. Creating a row and editing an existing row have separate permissions.
 
 ### `services.json`
 

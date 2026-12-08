@@ -7,12 +7,9 @@ name = "agent-world-studio-taskset"
 version = "0.1.0"
 description = "Evaluate a published Agent World Studio bundle with Prime Verifiers."
 readme = "README.md"
-requires-python = ">=3.13"
+requires-python = ">=3.12"
 dependencies = [
-    "agent-world-studio[automationbench,runtime]==0.1.0",
-    "mcp==2.2.0",
-    "starlette>=1.0,<2",
-    "uvicorn>=0.52,<1",
+    "agent-world-studio[automationbench,runtime]==0.1.0; python_version >= '3.13'",
     "verifiers==0.5.0",
 ]
 

@@ -94,6 +94,10 @@ List required policies in `policy_ids` and resolve them against the referenced w
 3. Record a readable task signature using the family, tools, goal structure, and conditions. Report exact duplicates and flag near-duplicates for review. Count a variant toward structural coverage only when it changes the reasoning or actions required. Let the world's capabilities determine the mix of tasks.
 4. Save the task-plan bundle.
 
+Each proposed family must be able to use every service it requires through the reviewed catalog. The validation report names configured services without supported task-generation operations and reports which available services appear in no accepted plan.
+
+The plan choice may include subsequent writes in `then`. The compiler binds each step to starting facts and includes the public instructions and locators for every destination. A record creation can copy typed fields and references. Gmail and Slack operations use the selected service's approved schema. Numeric sources support addition, subtraction and multiplication, with the result rendered as a plain decimal. A workflow may use one variant-dependent decision. The negative replay can perform the other required writes correctly and still fail the task.
+
 ## 4. Interface and ownership
 
 The proposed task generator reads model settings from the `generation` section of the world YAML.

@@ -20,4 +20,4 @@ uv run --locked --extra generation --extra automationbench --extra env0 --extra 
   pytest tests/providers tests/integration/test_world_runtime.py tests/integration/test_world_services.py
 ```
 
-That test selection passed all 30 cases in the review environment. Installable extras carry the upstream Git revisions. Provider loading checks installed VCS metadata against the saved adapter revision. [Capability matrix](provider_capabilities.md)
+The provider extras pin upstream Git revisions. When an installer records the Git commit, Studio checks it before loading the adapter. For a wheel installed from a file or an offline package index, Studio can also recognize the reference build by hashing the simulator's installed module files, package metadata and console entry points. This lets an offline worker run the same simulator after the installer discards the Git origin. A different recorded commit or a modified wheel fails verification. [Provider pins](../src/agent_world_studio/app_providers/revisions.py) · [Capability matrix](provider_capabilities.md)

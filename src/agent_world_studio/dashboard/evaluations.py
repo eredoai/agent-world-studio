@@ -6,14 +6,14 @@ from pathlib import Path
 
 from ..bundle_manifest import BundleManifest
 from ..evaluation.results import SavedConfig, SavedScores
-from .artifacts import list_artifacts, output_folders
+from .artifacts import is_evaluation_run, list_artifacts, output_folders
 from .loaders import BundleError, read_model
 
 
 @dataclass
 class Run:
     path: str
-    config: SavedConfig
+    config: SavedConfig | None
     status: str
     scores: SavedScores | None = None
     problem: str | None = None
@@ -24,7 +24,7 @@ class Run:
 
     @property
     def revision(self) -> str | None:
-        return self.config.bundle_revision or (
+        return (self.config and self.config.bundle_revision) or (
             self.scores.bundle_revision if self.scores else None
         )
 
@@ -39,8 +39,15 @@ def evaluation_view(root: Path, selected: str | None, revision: str | None) -> d
             continue
         try:
             config = read_model(path / "config.json", SavedConfig)
-        except BundleError:
-            # Other tools also use config.json for their own unrelated settings.
+        except BundleError as error:
+            if revision is None and is_evaluation_run(path, files):
+                run = Run(
+                    path.relative_to(root).as_posix(),
+                    None,
+                    "Unreadable",
+                    problem=str(error),
+                )
+                rows.append(((path / "config.json").lstat().st_mtime_ns, run))
             continue
         if config is None:
             continue

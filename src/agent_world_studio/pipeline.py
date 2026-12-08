@@ -140,10 +140,8 @@ async def _generate(
             return prompt_revision
 
     async with asyncio.TaskGroup() as tasks:
+        discovery = await asyncio.to_thread(discover_services, business, world)
         company_task = tasks.create_task(build_company())
-        discovery_task = tasks.create_task(
-            asyncio.to_thread(discover_services, business, world)
-        )
         domain_task = None
         tool_task = None
         if domain_settings is not None:
@@ -152,7 +150,6 @@ async def _generate(
                 tool_task = tasks.create_task(build_tools(domain_task, tool_settings))
 
         company, company_prompt = await company_task
-        discovery = await discovery_task
         run.enter("services")
         planned = await generate_services(
             business=business,

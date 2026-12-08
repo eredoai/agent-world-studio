@@ -1,5 +1,6 @@
 """Generate validated model output from an OpenAI-compatible endpoint."""
 
+import asyncio
 import os
 from typing import Protocol, TypeVar
 
@@ -10,7 +11,19 @@ from ..models import ModelSettings
 
 ResponseT = TypeVar("ResponseT", bound=BaseModel)
 _MAX_REPAIRS = 2
-_REQUEST_TIMEOUT = httpx.Timeout(60.0)
+_TRANSIENT_STATUS = {429, 502, 503, 504}
+_PUBLIC_ERROR_CODES = {
+    "authentication_error",
+    "context_length_exceeded",
+    "insufficient_quota",
+    "invalid_api_key",
+    "invalid_request_error",
+    "model_not_found",
+    "permission_denied",
+    "rate_limit_exceeded",
+    "server_error",
+    "unsupported_parameter",
+}
 
 
 class GenerationError(ValueError):
@@ -19,6 +32,21 @@ class GenerationError(ValueError):
 
 class InvalidModelResponse(GenerationError):
     """The endpoint returned content that failed validation after bounded repair."""
+
+
+def _status_detail(response: httpx.Response) -> str:
+    # Free-form upstream messages can echo prompts or credentials into saved reports.
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if isinstance(error, dict):
+        for field in ("code", "type"):
+            code = error.get(field)
+            if isinstance(code, str) and code in _PUBLIC_ERROR_CODES:
+                return code
+    return httpx.codes.get_reason_phrase(response.status_code)
 
 
 class StructuredGenerator(Protocol):
@@ -94,22 +122,37 @@ class OpenAICompatibleGenerator:
     ) -> str:
         endpoint = f"{str(settings.base_url).rstrip('/')}/chat/completions"
         try:
-            response = await self._client.post(
-                endpoint,
-                headers={"Authorization": f"Bearer {api_key}"},
-                json={
-                    "model": settings.model,
-                    "temperature": settings.temperature,
-                    "response_format": {"type": "json_object"},
-                    "messages": messages,
-                },
-                timeout=_REQUEST_TIMEOUT,
-                follow_redirects=False,
-            )
+            for attempt in range(3):
+                response = await self._client.post(
+                    endpoint,
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json={
+                        "model": settings.model,
+                        "temperature": settings.temperature,
+                        "response_format": {"type": "json_object"},
+                        "messages": messages,
+                    },
+                    timeout=settings.timeout_seconds,
+                    follow_redirects=False,
+                )
+                if response.status_code not in _TRANSIENT_STATUS or attempt == 2:
+                    break
+                retry_after = response.headers.get("Retry-After", "")
+                if (
+                    retry_after.isascii()
+                    and retry_after.isdecimal()
+                    and len(retry_after) <= 6
+                ):
+                    delay = int(retry_after)
+                    if delay > settings.timeout_seconds:
+                        break
+                else:
+                    delay = 2**attempt
+                await asyncio.sleep(delay)
             response.raise_for_status()
         except httpx.HTTPStatusError as error:
             raise GenerationError(
-                f"Model endpoint returned HTTP {error.response.status_code}"
+                f"Model endpoint returned HTTP {error.response.status_code} ({_status_detail(error.response)})"
             ) from None
         except httpx.RequestError as error:
             raise GenerationError(

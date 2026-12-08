@@ -1,4 +1,5 @@
 from copy import deepcopy
+import pytest
 
 from agent_world_studio.scenarios import (
     FieldEquals,
@@ -12,6 +13,69 @@ from agent_world_studio.scenarios import (
     VerifierSpec,
 )
 from agent_world_studio.verification import verify
+
+
+@pytest.mark.parametrize(
+    ("body", "passed"),
+    [
+        ("paid", True),
+        ("Hi Maya,\r\n\r\npaid\r\n\r\nBest regards,\r\nAlex Kim", True),
+        ("Hello team!\npaid", True),
+        ("paid\n\nThanks!", True),
+        ("paid\n— Maya", True),
+        ("paid. ", False),
+        ("The status is paid", False),
+        ("Hi Maya,\nunpaid\nRegards,", False),
+        ("paid\nActually, unpaid.", False),
+        ("paid\npaid", False),
+        ("Hi Maya,\npaid\nThanks,\nThis is not correct.", False),
+    ],
+)
+def test_standalone_email_accepts_only_the_answer_and_correspondence_lines(
+    body, passed
+):
+    from agent_world_studio.verification.email import email_body_matches
+
+    assert email_body_matches(body, "paid", "standalone") is passed
+    assert email_body_matches(body, "paid", "exact") is (body == "paid")
+
+
+def test_standalone_email_preserves_multiline_answer_and_salutation_as_fact():
+    from agent_world_studio.verification.email import email_body_matches
+
+    assert email_body_matches(
+        "Hi,\nDock 4\nGate A\nThanks,", "Dock 4\nGate A", "standalone"
+    )
+    assert email_body_matches("Hello\nThanks,", "Hello", "standalone")
+    assert not email_body_matches(
+        "Hi,\nDock 4 Gate A\nThanks,", "Dock 4\nGate A", "standalone"
+    )
+
+
+def test_number_field_accepts_equivalent_sqlite_real_and_rejects_bool():
+    verifier = VerifierSpec(
+        provider="automationbench",
+        assertions=[
+            FieldEquals(
+                id="value", entity="orders", record_id="17", field="amount", expected=1
+            ),
+            PreserveUnrelated(id="preserved"),
+        ],
+    )
+    initial = {"domain": {"orders": [{"id": "17", "amount": 0.0}]}, "provider": {}}
+    final = deepcopy(initial)
+    final["domain"]["orders"][0]["amount"] = 1.0
+    assert verify(verifier=verifier, initial=initial, final=final).score == 1
+    initial["provider"]["flag"] = True
+    final["provider"]["flag"] = 1
+    checked = verify(verifier=verifier, initial=initial, final=final)
+    assert {a.id for a in checked.assertions if not a.passed} == {"preserved"}
+    final["provider"]["flag"] = True
+    final["domain"]["orders"][0]["amount"] = True
+    assert verify(verifier=verifier, initial=initial, final=final).score == 0
+    del final["domain"]["orders"][0]["amount"]
+    with pytest.raises(ValueError, match="field orders.amount missing"):
+        verify(verifier=verifier, initial=initial, final=final)
 
 
 def test_verifier_checks_reference_count_order_changes_and_unrelated_records():

@@ -12,7 +12,7 @@ Begin with the manually authored scenario fixtures from Stage 03. Do not require
 
 Pin a compatible Verifiers V1 and Prime-RL revision in the development lockfile and record exact versions, installation commands and licenses. Inspect the pinned code, not only tutorials, because lifecycle, configuration and environment server interfaces evolve.
 
-The standalone Verifiers taskset scored reference actions 1 and no-op actions 0 on three published Atlas scenarios. Inspect AI and White Circle Halo reproduced all six scores and the assertion outcomes on the same revision. The three-runner pilot is available through `agws evaluate`. The P4 integration test now verifies resource release after a failed Gmail tool call and a deadline. The live Luna run exercised all three runners. The Python version requirement for the Prime-RL trainer remains open. [Live results](../stage-05-report.md) [Pilot configuration and results](../evaluation-pilot.md) · [Prime compatibility](../prime_integration.md)
+The standalone Verifiers taskset scored reference actions 1 and no-op actions 0 on three published Atlas scenarios. Inspect AI and White Circle Halo reproduced all six scores and the assertion outcomes on the same revision. The three-runner pilot is available through `agws evaluate`. The P4 integration test now verifies resource release after a failed Gmail tool call and a deadline. The live Luna run exercised all three runners. The local Python 3.12 Prime-RL training source and native worker scored three Atlas reference episodes and three no-ops using a Python 3.13 Studio subprocess. [Live results](../stage-05-report.md) [Pilot configuration and results](../evaluation-pilot.md) · [Prime compatibility](../prime_integration.md)
 
 References:
 - [V1 tasksets](https://github.com/PrimeIntellect-ai/verifiers/blob/5c808147cee124ef1b87dfe4b1b1985f1cff63fb/docs/tasksets.md), [local evaluation](https://github.com/PrimeIntellect-ai/verifiers/blob/5c808147cee124ef1b87dfe4b1b1985f1cff63fb/docs/getting_started.md).
@@ -85,18 +85,9 @@ Resolve `world_path` against a documented location at load time. Prefer a bundle
 
 ## 6. Prime-RL rollout compatibility
 
-Reuse the same taskset package. Do not implement a second Prime-RL-specific environment or a custom RL loop. Use the pinned Prime-RL source configuration and environment worker lifecycle. For current documented configuration, a training source conceptually looks like:
+The taskset wheel loads in the Python 3.12 orchestrator and environment worker. During discovery a separate Studio interpreter returns public task data. Each rollout opens a fresh Studio process, checks the revision and prompt, and exposes the scenario's tool set to the agent. The training source receives the reward and per-assertion diagnostics before teardown. Both processes resolve the configured local bundle and simulator paths on their host.
 
-```toml
-[[orchestrator.train.source]]
-name = "agent-world-studio-train-fixture"
-env.taskset.id = "agent-world-studio-taskset"
-env.taskset.world_path = "outputs/bundles/atlas_logistics-v1"
-env.agent.harness.id = "<verified-harness-id>"
-env.agent.runtime.type = "<verified-runtime-type>"
-```
-
-This is an illustrative fragment, not a complete runnable training configuration. Use actual pinned configuration fields and ensure a compatible environment worker can resolve the bundle. Select a tiny task subset and validate the complete Prime-RL config with its documented dry-run. Then exercise the actual trainer-side rollout/environment path (with a deterministic or real small-model fixture as supported) and obtain at least one completed episode with the expected scalar reward and trace/episode record. A config dry-run alone is not proof of rollout compatibility. Document the exact command and evidence. Keep optimization, checkpointing and GPU-scale training outside the required scope. If hardware or an upstream limitation prevents the smoke run, explicitly mark Prime-RL rollout compatibility unverified even if standalone eval passes.
+The pinned launcher's dry run validated the checked-in configuration. A native training source dispatched reference and no-op controls for three Atlas tasks through its environment worker. All six rewards matched the saved Studio replays. See the report for setup and reproduction. [Trainer smoke configuration](../../configs/evaluation/prime-rl-smoke.toml) · [Observed results and commands](../prime_integration.md#prime-rl-compatibility-decision)
 
 ## 7. Checkpoints and acceptance criteria
 

@@ -138,6 +138,7 @@ PositiveCount = Annotated[int, Field(strict=True, gt=0)]
 class TaskSettings(ContractModel):
     families: PositiveCount = 5
     plans_per_family: PositiveCount = 2
+    max_concurrency: PositiveCount = 1
     seed: StrictInt | None = None
     target_workflows: list[NonBlankText] = Field(default_factory=list)
     target_capabilities: list[NonBlankText] = Field(default_factory=list)
@@ -145,6 +146,7 @@ class TaskSettings(ContractModel):
 
 class ScenarioSettings(ContractModel):
     variants_per_plan: PositiveCount = 2
+    max_concurrency: PositiveCount = 1
     seed: StrictInt | None = None
     backend: Literal["python"] = "python"
     chronology: list[ChronologyRule] = Field(default_factory=list)

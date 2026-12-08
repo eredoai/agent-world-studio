@@ -20,6 +20,7 @@ from pydantic import (
 )
 
 from ..models import JsonObject, ResolvedProviderConfig, ServiceSpec
+from .revisions import AUTOMATIONBENCH
 from .contracts import (
     AppSpec,
     AppToolSpec,
@@ -119,7 +120,7 @@ def _app_actions(app_id: str) -> dict[str, _Action]:
 
 class AutomationBenchProvider:
     id = "automationbench"
-    version = "4a8e1061254004d9dac807054eed33fad7d1ff14"
+    version = AUTOMATIONBENCH.revision
 
     def validate_settings(self, settings: JsonObject) -> None:
         if settings:

@@ -1,0 +1,79 @@
+# Proposed combined Atlas config for review.
+# The current CLI reads generation from logistics.yaml and evaluation from ../evaluation/pilot.toml.
+
+business:
+  name: atlas_logistics
+  industry: logistics
+  description: A freight forwarder that handles shipments, billing, and support.
+  business_activities: [shipment management, invoice management]
+  entities:
+    - customers
+    - products
+    - orders: >-
+        Each order belongs to one customer. Dispatchers may directly edit only
+        the delivery notes on an order.
+    - order_lines: Each line links an order to a product.
+  policies:
+    - id: refund_approval
+      text: Obtain manager approval before promising a refund to a customer.
+  applications:
+    required: [email, team_messaging]
+    preferred: [crm, spreadsheets]
+  scale:
+    employees: 10
+    customers: 20
+    historical_days: 90
+    events: 20
+
+providers:
+  automationbench: {}
+
+application_mapping:
+  email: {provider: automationbench, app: gmail}
+  team_messaging: {provider: automationbench, app: slack}
+  crm: {provider: automationbench, app: hubspot}
+  spreadsheets: {provider: automationbench, app: google_sheets}
+
+generation:
+  seed: 42
+  models:
+    default:
+      model: gpt-5.6-luna
+      base_url: http://127.0.0.1:18001/v1
+      api_key_env: GENERATION_API_KEY
+      temperature: 0.2
+
+run:
+  # World generation can stop at services, domain-model, domain-tools, or runtime.
+  until: runtime
+
+tasks:
+  families: 5
+  plans_per_family: 2
+
+scenarios:
+  variants_per_plan: 2
+  # Scenario generation currently supports python.
+  backend: python
+
+evaluation:
+  # Choose verifiers-v1 (Prime Verifiers), inspect-ai (Inspect AI), or halo (Halo).
+  backend: halo
+  bundle: ../../outputs/stage-03-review/bundles/atlas_logistics
+  scenario_ids: [threaded_customer_status_reply_002-v001]
+  model: model-id
+  base_url: http://127.0.0.1:18731/v1
+  api_key_env: EVAL_API_KEY
+  max_turns: 6
+  timeout_seconds: 300
+  # Prime accepts a positive concurrency limit or null, while Inspect AI and Halo
+  # run scenarios one at a time.
+  max_concurrency: null
+  output_dir: ../../outputs/evaluations/pilot
+  halo_executable: ../../environments/agent_world_studio_halo/.venv/bin/agws-halo
+
+  # Studio uses the harness mapped to the selected backend.
+  harnesses:
+    verifiers-v1: "null" # Prime runs this harness in a local subprocess.
+    inspect-ai: generate
+    halo: native-tool-use

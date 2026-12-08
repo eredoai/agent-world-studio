@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path
 from random import Random
 from typing import Self
@@ -23,12 +24,10 @@ from ...llm.client import (
     StructuredGenerator,
 )
 from ...llm.rendering import render_prompt
-from ...models import ContractModel, DomainToolSpec, ModelSettings
-from ...runtime.world import WorldDefinition, load_world
+from ...models import ContractModel, DomainToolSpec, ModelSettings, ProviderToolSpec
+from ...runtime.world import load_world
 from ...task_plans import (
-    FieldChanged,
     PlanRejection,
-    ResponseSent,
     TaskFamilyDraft,
     TaskFamilySpec,
     TaskPlan,
@@ -36,9 +35,11 @@ from ...task_plans import (
     TaskPlanReport,
     TaskPlans,
 )
-from .capabilities import ToolCapabilities
+from .. import gather_batch
+from .capabilities import PlanningContracts, ToolCapabilities
 from .choices import FamilyMenu, PlanChoice
 from .validation import (
+    can_branch_on,
     check_family,
     check_plan,
     plan_structure,
@@ -49,12 +50,14 @@ from .validation import (
 
 @dataclass
 class FamilyRequest:
-    world: WorldDefinition
+    world: PlanningContracts
     count: int
+    available_services: set[str]
 
 
 class FamilyProposals(ContractModel):
     families: list[TaskFamilyDraft]
+    conditional_family_id: str | None = None
 
     @model_validator(mode="after")
     def check_proposals(self, info: ValidationInfo) -> Self:
@@ -68,19 +71,68 @@ class FamilyProposals(ContractModel):
             )
         for family in self.families:
             check_family(request.world, family)
-            FamilyMenu(request.world, family)
+            if (
+                unavailable := set(family.required_services)
+                - request.available_services
+            ):
+                raise ValueError(
+                    f"Family {family.id!r} requires services without supported "
+                    f"task-generation operations: {sorted(unavailable)}. "
+                    f"Available services: {sorted(request.available_services)}."
+                )
+            menu = FamilyMenu(request.world, family)
+            if family.id == self.conditional_family_id:
+                if (
+                    not any(
+                        r.domain_field is not None and can_branch_on(r.domain_field)
+                        for r in menu.reads.values()
+                    )
+                    or sum(r.kind in {"string", "enum"} for r in menu.reads.values())
+                    < 2
+                ):
+                    raise ValueError(
+                        "The conditional family needs a readable branch field and two text sources"
+                    )
+        family_ids = {f.id for f in self.families}
+        if (
+            request.count >= 5 or self.conditional_family_id is not None
+        ) and self.conditional_family_id not in family_ids:
+            raise ValueError("Choose conditional_family_id from the proposed families")
         return self
 
 
 @dataclass
 class PlanRequest:
-    world: WorldDefinition
+    world: PlanningContracts
     family: TaskFamilyDraft
     plans: list[TaskPlan]
     report: TaskPlanReport
     menu: FamilyMenu
     plan_id: str
     excluded_structures: set[str]
+    require_condition: bool
+    validation_attempts: int = 0
+    previous_failure: str | None = None
+
+    def reject(self, reason: str) -> None:
+        self.report.rejected += 1
+        self.report.rejections.append(
+            PlanRejection(family_id=self.family.id, plan_id=self.plan_id, reason=reason)
+        )
+
+
+def _check_new_workflow(
+    plan: TaskPlan, previous_plans: list[TaskPlan], excluded_structures: set[str]
+) -> None:
+    if plan_structure(plan) in excluded_structures:
+        raise ValueError(
+            "Another family already has this observable workflow. Select a different evidence source, write operation, or a real conditional branch with a different fallback. Changing field names, context records or recipients alone is insufficient."
+        )
+    for previous in previous_plans:
+        if previous.id == plan.id:
+            raise ValueError(f"Duplicate plan ID {plan.id!r}")
+        if previous.model_dump(exclude={"id"}) == plan.model_dump(exclude={"id"}):
+            raise ValueError(f"Exact duplicate of plan {previous.id!r}")
 
 
 class ProposedPlan(PlanChoice):
@@ -92,22 +144,19 @@ class ProposedPlan(PlanChoice):
         cls, raw: object, handler: ModelWrapValidatorHandler[Self], info: ValidationInfo
     ) -> Self:
         request: PlanRequest = info.context
+        request.validation_attempts += 1
         request.report.attempted += 1
         try:
             choice = handler(raw)
+            if request.require_condition and not any(
+                write.condition for write in (choice, *choice.then)
+            ):
+                raise ValueError(
+                    "The designated conditional plan must include a condition"
+                )
             plan = request.menu.compile(choice, request.plan_id)
             check_plan(request.world, request.family, plan)
-            if plan_structure(plan) in request.excluded_structures:
-                raise ValueError(
-                    "Another family already has this observable workflow. Select a different evidence source, write operation, or a real conditional branch with a different fallback. Changing field names, context records or recipients alone is insufficient."
-                )
-            for previous in request.plans:
-                if previous.id == plan.id:
-                    raise ValueError(f"Duplicate plan ID {plan.id!r}")
-                if previous.model_dump(exclude={"id"}) == plan.model_dump(
-                    exclude={"id"}
-                ):
-                    raise ValueError(f"Exact duplicate of plan {previous.id!r}")
+            _check_new_workflow(plan, request.plans, request.excluded_structures)
             choice._plan = plan
             return choice
         except ValueError as error:
@@ -118,19 +167,12 @@ class ProposedPlan(PlanChoice):
                 )
             else:
                 reason = str(error)
-            request.report.rejected += 1
-            request.report.rejections.append(
-                PlanRejection(
-                    family_id=request.family.id,
-                    plan_id=request.plan_id,
-                    reason=reason,
-                )
-            )
+            request.reject(reason)
             raise
 
 
 def _world_context(
-    world: WorldDefinition, family: TaskFamilyDraft | None = None
+    world: PlanningContracts, family: TaskFamilyDraft | None = None
 ) -> dict:
     domain = world.domain
     catalog = world.catalog
@@ -152,6 +194,7 @@ def _world_context(
                 n: f.model_dump(exclude_none=True) for n, f in entity.fields.items()
             },
             "get_tools": reads,
+            "creates": tools.creation_schemas(name),
             "updates": {
                 field: ids
                 for field in domain.writable_fields.get(name, [])
@@ -173,12 +216,14 @@ def _world_context(
                 "read_evidence": read,
                 "send_email": send,
                 "reply_email": reply,
+                "post_slack": tools.post_slack(service.id, threaded=False),
+                "reply_slack": tools.post_slack(service.id, threaded=True),
             }
     return {"entities": entities, "services": services}
 
 
 async def _generate(
-    world: WorldDefinition,
+    world: PlanningContracts,
     config: WorldConfig,
     output: Path,
     model: ModelSettings,
@@ -189,6 +234,11 @@ async def _generate(
     seed = options.seed if options.seed is not None else config.generation.seed
     company = world.company
     context = _world_context(world)
+    for service in world.services.services:
+        if service.id not in context["services"]:
+            report.warnings.append(
+                f"Service {service.id!r} ({service.app}) has no supported task-generation operations."
+            )
     family_prompt = render_prompt(
         __package__,
         "families.jinja2",
@@ -206,99 +256,140 @@ async def _generate(
         user_prompt=family_prompt.user,
         response_model=FamilyProposals,
         settings=model,
-        validation_context=FamilyRequest(world, options.families),
+        validation_context=FamilyRequest(
+            world, options.families, set(context["services"])
+        ),
     )
-    families = []
-    all_plans = []
     order = list(drafts.families)
     Random(seed).shuffle(order)
-    failed_slots = []
-    for family in order:
-        plans = []
-        menu = FamilyMenu(world, family)
-        for index in range(options.plans_per_family):
-            plan_id = f"{family.id}_{index + 1:03}"
-            context = {
+    by_family: dict[str, list[TaskPlan]] = {family.id: [] for family in order}
+    all_plans: list[TaskPlan] = []
+    failed_slots: list[str] = []
+    prompt_versions = {"families": family_prompt.revision}
+
+    def saved_plans() -> TaskPlans:
+        return TaskPlans(
+            families=[
+                TaskFamilySpec(**family.model_dump(), plans=by_family[family.id])
+                for family in order
+                if by_family[family.id]
+            ]
+        )
+
+    async def propose(request: PlanRequest) -> TaskPlan | str:
+        family = request.family
+        plans = by_family[family.id]
+        request.excluded_structures = (
+            set() if plans else {plan_structure(p) for p in all_plans}
+        )
+        prompt = render_prompt(
+            __package__,
+            "plans.jinja2",
+            response_model=ProposedPlan,
+            context={
                 "family": family.description,
                 "required_services": family.required_services,
-                "choices": menu.describe(),
+                "choices": request.menu.describe(),
                 "seed": seed,
                 "previous_plans": [
-                    p.instruction_template.splitlines()[0:2] for p in plans
+                    p.instruction_template.splitlines()[:2] for p in plans
                 ],
-                "conditional": options.families >= 5
-                and not any(
-                    isinstance(o, (FieldChanged, ResponseSent)) and o.condition
-                    for p in all_plans
-                    for o in p.outcome_intents
-                ),
-                "previous_failure": None,
-                "other_workflows": []
-                if plans
-                else sorted({plan_structure(p) for p in all_plans}),
-            }
-            for proposal_number in range(2):
-                prompt = render_prompt(
-                    __package__,
-                    "plans.jinja2",
-                    context=context,
-                    response_model=ProposedPlan,
+                "conditional": request.require_condition,
+                "previous_failure": request.previous_failure,
+                "other_workflows": sorted(request.excluded_structures),
+            },
+        )
+        prompt_versions["plans"] = prompt.revision
+        before = request.validation_attempts
+        try:
+            proposal = await generator.generate(
+                system_prompt=prompt.system,
+                user_prompt=prompt.user,
+                response_model=ProposedPlan,
+                settings=model,
+                validation_context=request,
+            )
+        except InvalidModelResponse as error:
+            if request.validation_attempts == before:
+                # Invalid JSON never reaches the model validator.
+                report.attempted += 1
+                request.reject(str(error))
+            return str(error)
+        return proposal._plan
+
+    for group in batched(order, options.max_concurrency):
+        menus = {family.id: FamilyMenu(world, family) for family in group}
+        for index in range(options.plans_per_family):
+            pending = [
+                PlanRequest(
+                    world,
+                    family,
+                    all_plans,
+                    report,
+                    menus[family.id],
+                    f"{family.id}_{index + 1:03}",
+                    set(),
+                    family.id == drafts.conditional_family_id and index == 0,
                 )
-                before = report.attempted
-                try:
-                    proposal = await generator.generate(
-                        system_prompt=prompt.system,
-                        user_prompt=prompt.user,
-                        response_model=ProposedPlan,
-                        settings=model,
-                        validation_context=PlanRequest(
-                            world,
-                            family,
-                            all_plans,
-                            report,
-                            menu,
-                            plan_id,
-                            set(context["other_workflows"]),
-                        ),
-                    )
-                except InvalidModelResponse as error:
-                    if report.attempted == before:
-                        # A response that never parsed as JSON does not enter the model validator.
-                        report.attempted += 1
-                        report.rejected += 1
-                        report.rejections.append(
-                            PlanRejection(
-                                family_id=family.id, plan_id=plan_id, reason=str(error)
+                for family in group
+            ]
+            for _ in range(2):
+                candidates = await gather_batch(
+                    [propose(request) for request in pending]
+                )
+                retry = []
+                accepted: list[TaskPlan] = []
+                for request, candidate in zip(pending, candidates, strict=True):
+                    plans = by_family[request.family.id]
+                    if accepted and isinstance(candidate, TaskPlan):
+                        # Sibling proposals saw the same snapshot. Resolve conflicts in
+                        # submission order before making either plan visible on disk.
+                        try:
+                            _check_new_workflow(
+                                candidate,
+                                accepted,
+                                set()
+                                if plans
+                                else {plan_structure(p) for p in accepted},
                             )
-                        )
-                    context["previous_failure"] = str(error)
-                    if proposal_number == 1:
-                        failed_slots.append(plan_id)
-                    continue
-                plan = proposal._plan
-                plans.append(plan)
-                all_plans.append(plan)
-                report.accepted += 1
-                partial = TaskPlans(
-                    families=[
-                        *families,
-                        TaskFamilySpec(**family.model_dump(), plans=plans),
-                    ]
-                )
-                report.signatures, report.near_duplicates, report.coverage = summarize(
-                    partial
-                )
-                write_json(output / "tasks.json", partial)
-                break
-            write_json(output / "validation_report.json", report)
-        if plans:
-            families.append(TaskFamilySpec(**family.model_dump(), plans=plans))
+                        except ValueError as error:
+                            candidate = str(error)
+                            request.reject(candidate)
+                    if isinstance(candidate, str):
+                        request.previous_failure = candidate
+                        retry.append(request)
+                    else:
+                        plans.append(candidate)
+                        accepted.append(candidate)
+                        report.accepted += 1
+                if accepted:
+                    all_plans.extend(accepted)
+                    partial = saved_plans()
+                    report.signatures, report.near_duplicates, report.coverage = (
+                        summarize(partial)
+                    )
+                    write_json(output / "tasks.json", partial)
+                write_json(output / "validation_report.json", report)
+                pending = retry
+                if not pending:
+                    break
+            failed_slots.extend(request.plan_id for request in pending)
     if failed_slots:
         raise ValueError(
             f"Plan slots exhausted their bounded proposals: {', '.join(failed_slots)}"
         )
-    bundle = TaskPlans(families=families)
+    bundle = saved_plans()
     report.signatures, report.near_duplicates, report.coverage = summarize(bundle)
+    used_services = {
+        tool.service_id
+        for tool in world.catalog.tools
+        if isinstance(tool, ProviderToolSpec) and tool.id in report.coverage["tools"]
+    }
+    for service_id, operations in context["services"].items():
+        if service_id not in used_services:
+            report.warnings.append(
+                f"No accepted task plan uses service {service_id!r} ({operations['app']})."
+            )
     if report.near_duplicates:
         report.warnings.append(
             "Review near-duplicate plans with matching tools, state and outcome structure."
@@ -323,7 +414,7 @@ async def _generate(
         task_plans_revision=artifact_revision(hashes),
         artifact_hashes=hashes,
         model_versions={"tasks": model.model},
-        prompt_versions={"families": family_prompt.revision, "plans": prompt.revision},
+        prompt_versions=prompt_versions,
         generation={
             "tasks": options.model_dump(mode="json", exclude_none=True),
             "model": model.model_dump(mode="json"),
@@ -356,10 +447,11 @@ async def generate_tasks(
     )
     try:
         write_json(output / "validation_report.json", report)
+        contracts = PlanningContracts.from_world(world)
         if generator is None:
             async with httpx.AsyncClient() as client:
                 await _generate(
-                    world,
+                    contracts,
                     settings,
                     output,
                     model,
@@ -367,7 +459,7 @@ async def generate_tasks(
                     report,
                 )
         else:
-            await _generate(world, settings, output, model, generator, report)
+            await _generate(contracts, settings, output, model, generator, report)
     except (Exception, asyncio.CancelledError) as error:
         report.status = "failed"
         report.errors.append(str(error) or type(error).__name__)

@@ -65,16 +65,26 @@ uv run --locked --package agent-world-studio-taskset vf-run @ configs/evaluation
 ```
 
 ```python
+from pathlib import Path
 from agent_world_studio import generate, load_bundle
+
+
+def review(world: Path, revision: str) -> str | None:
+    print(world / "domain_model.json", world / "tools.json", revision, sep="\n")
+    return (
+        input("Enter the reviewed revision, or leave blank to stop: ").strip() or None
+    )
+
 
 path = generate(
     config="world.yaml",
     output_dir="outputs/bundles/atlas-logistics",
+    review_permissions=review,
 )
 bundle = load_bundle(path)
 ```
 
-Keep the earlier commands (`generate-world`, `generate-tasks`, `generate-scenarios`) as independent steps. `generate` calls those same functions. Before implementing E0, specify how the CLI and SDK obtain the operator’s review of the exact generated tool permissions before calling `generate_tasks`. [Stage 02 input contract](02-task-generation.md#2-input-and-output-contracts)
+Keep the earlier commands (`generate-world`, `generate-tasks`, `generate-scenarios`) as independent steps. The unified command shows the generated world's revision and the locations of its domain permissions and tool catalog. The operator can enter that exact revision to continue or end input to review the saved world separately. In the SDK, the caller supplies a review function that receives the world directory and revision and returns the reviewed revision or `None`. Task planning starts only after the saved world passes the existing revision-specific approval check. [Stage 02 input contract](02-task-generation.md#2-input-and-output-contracts)
 
 Use a scenario ID from the published manifest and a streaming, tool-capable evaluation endpoint. Prime-RL rollout compatibility has its own gate. An optional `agws serve` wrapper can launch the shared MCP implementation. [Standalone taskset quickstart](../../environments/agent_world_studio_taskset/README.md) · [Tested Prime interfaces](../prime_integration.md)
 
@@ -167,7 +177,7 @@ Record the attempted/accepted scenario counts, failure causes, family and capabi
 
 The workspace suite passed all 118 tests. A Studio 0.1.0 wheel contained the four system prompts and all eight Jinja templates. From outside the checkout, an isolated installation with the generation extra rendered every template using the packaged resources. An installation with the runtime and AutomationBench extras replayed all 17 scenarios from a relocated Atlas bundle with generation credentials removed. The installed Studio and taskset wheels also scored the relocated Atlas threaded reply 1 using standalone Verifiers on Python 3.13. [Prompt renderer](../../src/agent_world_studio/llm/rendering.py) · [Atlas bundle](../stage-03-report.md) · [Wheel-install trace](../../outputs/evaluations/atlas/relocated-wheels/traces.jsonl)
 
-The independent generation commands ran from a fresh Luna 6 world through revision-specific permission review, plan validation, scenario publication and offline replay. Prime Verifiers V1, Inspect AI and White Circle Halo evaluated Luna 5.6 on all six new scenarios. Each native score and every assertion matched a fresh replay of the agent’s own tool calls. The dashboard shows the results by bundle revision. The one-command generation entry point, its interruption handling and the Prime-RL trainer-side result remain open. [Live end-to-end report](../stage-05-report.md) · [Pilot controls](../evaluation-pilot.md) · [Trainer compatibility](../prime_integration.md)
+The independent generation commands ran from a fresh Luna 6 world through revision-specific permission review, plan validation, scenario publication and offline replay. Prime Verifiers V1, Inspect AI and White Circle Halo evaluated Luna 5.6 on all six new scenarios. Each native score and every assertion matched a fresh replay of the agent’s own tool calls. The dashboard shows the results by bundle revision. The unified SDK produced the same bundle manifest as staged generation for a deterministic retail case. A loopback model fixture exercised the installed CLI through publication and through interruption in each of its four stages. The Prime-RL trainer-side result remains open. [Live end-to-end report](../stage-05-report.md) · [Pilot controls](../evaluation-pilot.md) · [Trainer compatibility](../prime_integration.md)
 
 ## 7. Final acceptance gate
 

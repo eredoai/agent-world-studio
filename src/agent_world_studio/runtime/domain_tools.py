@@ -74,6 +74,19 @@ def validate_tool_definitions(
                 raise ValueError(
                     f"Tool {name!r} has unauthorized write fields {sorted(unauthorized)}"
                 )
+        elif definition.operation == "create":
+            allowed = domain.creatable_fields.get(definition.entity, ())
+            if not definition.write_fields or not set(definition.write_fields) <= set(
+                allowed
+            ):
+                raise ValueError(
+                    f"Tool {name!r} needs explicitly approved creation fields"
+                )
+            if any(
+                field.required and key not in definition.write_fields
+                for key, field in entity.fields.items()
+            ):
+                raise ValueError(f"Tool {name!r} omits a required creation field")
         elif definition.write_fields:
             raise ValueError(f"Tool {name!r}: only update accepts write_fields")
         unknown = set(definition.read_fields + definition.filter_fields).difference(
@@ -144,6 +157,17 @@ def _register(
     else:
         result_type = row_type
         description = f"Get a record from {definition.entity} by ID."
+        if definition.operation == "create":
+            values = {
+                name: _field_type(fields[name])
+                if fields[name].required
+                else NotRequired[_field_type(fields[name])]
+                for name in definition.write_fields
+            }
+            args = {"values": _object_type("Values", values)}
+            description = (
+                f"Create a new record in {definition.entity} with the supplied values."
+            )
         if definition.operation == "update":
             changes = {
                 name: _field_type(fields[name]) for name in definition.write_fields
@@ -246,6 +270,28 @@ class DomainToolRegistry:
                 }
             )
 
+        if definition.operation == "create":
+            values = arguments["values"]
+            with db:
+                # Allocate a repeatable ID even when a seed includes a generated-looking ID.
+                serial = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] + 1
+                while db.execute(
+                    f'SELECT 1 FROM {table} WHERE "id" = ?', (f"new-{serial}",)
+                ).fetchone():
+                    serial += 1
+                params = {"id": f"new-{serial}", **values}
+                names = ", ".join(f'"{key}"' for key in params)
+                placeholders = ", ".join("?" for _ in params)
+                try:
+                    row = db.execute(
+                        f"INSERT INTO {table} ({names}) VALUES ({placeholders}) RETURNING {columns}",
+                        list(params.values()),
+                    ).fetchone()
+                except sqlite3.IntegrityError as error:
+                    return ToolFailure(
+                        error=ToolError(code="invalid_record", message=str(error))
+                    )
+            return ToolSuccess(payload=tool.record(row))
         record_id = arguments["id"]
         if definition.operation == "update":
             changes = arguments["changes"]

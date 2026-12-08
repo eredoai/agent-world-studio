@@ -1,6 +1,7 @@
 """Replay an existing bundle with additional author-specified chronology rules."""
 
 from pathlib import Path
+from shutil import copyfile
 
 from ..artifacts import write_json
 from ..chronology import ChronologyViolation, native_clock, validate_rules
@@ -45,6 +46,8 @@ def revalidate_scenarios(
         else 1
     )
     try:
+        if "background.json" in bundle.manifest.artifact_hashes:
+            copyfile(source / "background.json", root / "background.json")
         write_json(root / "validation_report.json", report)
         for key in bundle.manifest.scenario_ids:
             item = bundle.scenario(key)

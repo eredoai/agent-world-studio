@@ -4,7 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from agent_world_studio.app_providers import get_provider, list_providers
+from agent_world_studio.app_providers import (
+    ProviderUnavailable,
+    get_provider,
+    list_providers,
+)
 from agent_world_studio.app_providers.contracts import (
     AppProvider,
     ProviderSession,
@@ -22,6 +26,47 @@ EMAIL_ID = "aa00000000000001"
 CHANNEL_ID = "CATL00001"
 DELIVERY_SUBJECT = "Delivery window confirmed"
 DELIVERY_MESSAGE = "Shipment ATL-17 delivery confirmed."
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "package", "module"),
+    [
+        ("automationbench", "automation-bench", "automationbench"),
+        ("env0", "mock-gmail", "mock_gmail"),
+        ("env0", "mock-slack", "mock_slack"),
+    ],
+)
+def test_offline_distribution_matches_only_the_pinned_simulator(
+    provider_id, package, module, tmp_path, monkeypatch
+):
+    from importlib.metadata import distribution
+    from shutil import copytree, ignore_patterns
+
+    if not any(p.available and p.id == provider_id for p in list_providers()):
+        pytest.skip(f"Install the {provider_id} extra")
+    expected = get_provider(provider_id).version
+    installed = distribution(package)
+    copytree(
+        installed.locate_file(module),
+        tmp_path / module,
+        ignore=ignore_patterns("__pycache__"),
+    )
+    metadata = tmp_path / f"{package.replace('-', '_')}-{installed.version}.dist-info"
+    metadata.mkdir()
+    for name in ("METADATA", "WHEEL", "entry_points.txt"):
+        (metadata / name).write_text(installed.read_text(name))
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    assert get_provider(provider_id).version == expected
+    origin = metadata / "direct_url.json"
+    origin.write_text(json.dumps({"vcs_info": {"commit_id": "0" * 40}}))
+    with pytest.raises(ProviderUnavailable, match="installed Git revision"):
+        get_provider(provider_id)
+    origin.unlink()
+    with (tmp_path / module / "__init__.py").open("a") as source:
+        source.write("\n# changed distribution\n")
+    with pytest.raises(ProviderUnavailable, match="differ from the pinned wheel"):
+        get_provider(provider_id)
 
 
 @pytest.fixture(
@@ -183,3 +228,9 @@ def test_env0_distinguishes_infrastructure_from_native_rejections(failure: str) 
         else:
             with pytest.raises(ProviderInfrastructureError):
                 session.execute("gmail_list_emails", {})
+        with pytest.raises(ProviderInfrastructureError):
+            session.state()
+        with pytest.raises(ProviderInfrastructureError):
+            session.reset()
+        with pytest.raises(ProviderSessionClosed):
+            session.state()

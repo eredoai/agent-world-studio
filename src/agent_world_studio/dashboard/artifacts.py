@@ -68,6 +68,30 @@ def output_folders(
         yield folder, files, kind, has_scenarios
 
 
+def is_evaluation_run(folder: Path, files: list[str]) -> bool:
+    if "config.json" not in files:
+        return False
+    if folder.name.startswith(("inspect-ai-", "halo-", "verifiers-v1-")):
+        return True
+    for name, fields in (
+        ("config.json", {"scenario_ids", "bundle", "backend"}),
+        ("results.json", {"episodes", "bundle_revision", "backend", "harness"}),
+        ("failure.json", {"backend"}),
+    ):
+        path = folder / name
+        if name not in files or not path.resolve().is_relative_to(folder):
+            continue
+        try:
+            value = json.loads(path.read_bytes())
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            continue
+        if isinstance(value, dict) and (
+            value.get("kind") == "evaluation_run" or fields <= value.keys()
+        ):
+            return True
+    return False
+
+
 def artifact_section(path: Path, root: Path) -> str:
     """Classify the documented artifact paths without interpreting future schemas."""
     parts = (root.name, *path.relative_to(root).parts)
@@ -107,35 +131,74 @@ def artifact_section(path: Path, root: Path) -> str:
     return "World artifacts"
 
 
-def list_artifacts(root: Path) -> list[Artifact]:
+def visible_artifact(root: Path, name: str) -> Path | None:
+    relative = Path(name)
+    if (
+        relative.as_posix() != name
+        or relative.is_absolute()
+        or relative.suffix == ".tmp"
+        or any(part.startswith(".") for part in relative.parts)
+    ):
+        return None
+    path = root / relative
+    if (
+        path.parent.resolve() == path.parent
+        and path.resolve().is_relative_to(root)
+        and path.is_file()
+    ):
+        return path
+    return None
+
+
+def list_artifacts(root: Path, *, evaluations_only: bool = False) -> list[Artifact]:
     """Inventory regular files contained in the selected workspace."""
     root = root.resolve()
     if not root.is_dir():
         return []
     artifacts = []
-    for path in sorted(root.rglob("*")):
-        relative = path.relative_to(root)
-        if path.suffix == ".tmp" or any(
-            part.startswith(".") for part in relative.parts
+    run_folders: set[Path] = set()
+
+    def folders() -> Iterator[tuple[Path, list[str]]]:
+        if evaluations_only:
+            for folder, files, _, _ in output_folders(root):
+                yield folder, files
+        else:
+            for folder, children, files in root.walk():
+                children[:] = [name for name in children if not name.startswith(".")]
+                yield folder, files
+
+    for folder, files in folders():
+        if folder.parent in run_folders or is_evaluation_run(folder, files):
+            run_folders.add(folder)
+        if (
+            evaluations_only
+            and folder not in run_folders
+            and "evaluations" not in (root.name, *folder.relative_to(root).parts)
         ):
             continue
-        if not path.resolve().is_relative_to(root):
-            continue
-        try:
-            info = path.stat()
-        except FileNotFoundError:
-            # An active generator may have published or removed a file since discovery.
-            continue
-        if stat.S_ISREG(info.st_mode):
-            artifacts.append(
-                Artifact(
-                    path,
-                    relative.as_posix(),
-                    artifact_section(path, root),
-                    info.st_size,
-                )
+        for name in files:
+            relative = (folder / name).relative_to(root).as_posix()
+            if (path := visible_artifact(root, relative)) is None:
+                continue
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                continue
+            section = (
+                "Evaluations" if folder in run_folders else artifact_section(path, root)
             )
-    return artifacts
+            if stat.S_ISREG(info.st_mode) and (
+                not evaluations_only or section == "Evaluations"
+            ):
+                artifacts.append(
+                    Artifact(
+                        path,
+                        relative,
+                        section,
+                        info.st_size,
+                    )
+                )
+    return sorted(artifacts, key=lambda item: item.name)
 
 
 def read_json(path: Path) -> JsonValue:

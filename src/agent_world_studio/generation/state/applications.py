@@ -4,14 +4,31 @@ from base64 import urlsafe_b64decode
 from datetime import timedelta
 from email.errors import HeaderParseError
 from email.headerregistry import Address
+from typing import NamedTuple
 
 from ...models import DomainModel, JsonObject, ServicesSpec
 from ...runtime.session import WorldSession
-from ...scenarios import InfeasibleScenario, ToolCall
+from ...scenarios import InfeasibleScenario, ToolCall, WorldBackground
 from ...task_plans import EvidencePresent
 from ...verification.replay import call
 from ..tasks.capabilities import ToolCapabilities
 from ...runtime.seeds import scenario_time, stable_id
+
+
+class _Channel(NamedTuple):
+    id: str
+    name: str
+    created_at: str
+    members: list[str]
+
+
+class _Message(NamedTuple):
+    id: str
+    channel_id: str
+    ts: str
+    text: str
+    created_at: str
+    user_id: str
 
 
 def gmail_sender_bindings(
@@ -60,12 +77,18 @@ def build_evidence(
     historical_days: int = 1,
     *,
     sender_bindings: dict[str, str] | None = None,
+    unrelated_message_id: str | None = None,
+    unrelated_slack_channel: str | None = None,
+    background: WorldBackground | None = None,
 ) -> tuple[JsonObject, dict[str, JsonObject]]:
     apps = {s.id: s.app for s in services.services}
     gmail = []
     channels = []
     messages = []
     roles = {}
+    users = [
+        {"id": "UDISPATCH", "name": "Dispatcher", "email": "dispatch@example.test"}
+    ]
     anchor = scenario_time(seed, historical_days)
     start = anchor - timedelta(minutes=max(30, len(requirements) + 1))
     timestamp = start.replace(tzinfo=None).isoformat()
@@ -92,15 +115,21 @@ def build_evidence(
             channel_id = f"C{native_id[:10]}"
             ids[req.role] = channel_id
             channels.append(
-                (channel_id, f"case-{ids[req.subject_role]}-{native_id[:4]}")
+                _Channel(
+                    channel_id,
+                    f"case-{ids[req.subject_role]}-{native_id[:4]}",
+                    timestamp,
+                    ["UDISPATCH"],
+                )
             )
             messages.append(
-                (
+                _Message(
                     native_id,
                     channel_id,
                     f"{int(event_time.timestamp())}.{index:06}",
                     body,
                     event_time.replace(tzinfo=None).isoformat(),
+                    "UDISPATCH",
                 )
             )
         else:
@@ -109,7 +138,92 @@ def build_evidence(
         if app == "gmail":
             roles[req.role]["sender"] = sender
 
+    if unrelated_message_id is not None:
+        gmail.append(
+            (
+                unrelated_message_id,
+                f"contact-{unrelated_message_id[:8]}@example.test",
+                "Contact details",
+                "Please confirm the address for future correspondence.",
+                timestamp,
+            )
+        )
+    if unrelated_slack_channel is not None:
+        channels.append(
+            _Channel(
+                unrelated_slack_channel, "other-dispatch", timestamp, ["UDISPATCH"]
+            )
+        )
+        messages.append(
+            _Message(
+                stable_id(seed, "unrelated_slack"),
+                unrelated_slack_channel,
+                f"{int(start.timestamp())}.000001",
+                "Shift handover",
+                timestamp,
+                "UDISPATCH",
+            )
+        )
     result = {}
+    if background is not None:
+        if "slack" in apps.values():
+            users.extend(
+                {"id": p.id, "name": p.name, "email": p.email}
+                for p in background.employees
+            )
+        emails = {
+            p.id: p.email
+            for group in (background.customers, background.employees)
+            for p in group
+        }
+        history = "C" + stable_id(background.world_revision, "population/history")
+        first_slack = next((e for e in background.events if e.app == "slack"), None)
+        if first_slack is not None:
+            channels.append(
+                _Channel(
+                    history,
+                    "operations-history",
+                    first_slack.at.replace(tzinfo=None).isoformat(),
+                    [u["id"] for u in users],
+                )
+            )
+        for event in background.events:
+            at = event.at.replace(tzinfo=None).isoformat()
+            if event.app == "gmail":
+                sender = emails.get(
+                    event.customer_id or event.employee_id, "operations@example.test"
+                )
+                gmail.append((event.id, sender, event.subject, event.text, at))
+            elif event.app == "slack":
+                messages.append(
+                    _Message(
+                        event.id,
+                        history,
+                        f"{event.at.timestamp():.6f}",
+                        event.text,
+                        at,
+                        event.employee_id or "UDISPATCH",
+                    )
+                )
+        if (
+            provider == "automationbench"
+            and "hubspot" in apps.values()
+            and background.customers
+        ):
+            result["hubspot"] = {
+                "contacts": [
+                    {
+                        "id": p.id,
+                        "email": p.email,
+                        "firstname": p.first_name,
+                        "lastname": p.last_name,
+                        "lifecycle_stage": "customer",
+                        "created_at": background.as_of.isoformat(),
+                        "updated_at": background.as_of.isoformat(),
+                    }
+                    for p in background.customers
+                ]
+            }
     if provider == "automationbench":
         result["meta"] = {"current_time": anchor.isoformat()}
         if gmail:
@@ -127,22 +241,21 @@ def build_evidence(
                     for mid, sender, subject, body, date in gmail
                 ]
             }
-        if channels:
+        if channels or len(users) > 1:
             result["slack"] = {
-                "users": [
-                    {
-                        "id": "UDISPATCH",
-                        "name": "Dispatcher",
-                        "email": "dispatch@example.test",
-                    }
-                ],
+                "users": users,
                 "channels": [
-                    {"id": cid, "name": name, "member_ids": ["UDISPATCH"]}
-                    for cid, name in channels
+                    {"id": c.id, "name": c.name, "member_ids": c.members}
+                    for c in channels
                 ],
                 "messages": [
-                    {"ts": ts, "channel_id": cid, "user_id": "UDISPATCH", "text": body}
-                    for _, cid, ts, body, _ in messages
+                    {
+                        "ts": m.ts,
+                        "channel_id": m.channel_id,
+                        "user_id": m.user_id,
+                        "text": m.text,
+                    }
+                    for m in messages
                 ],
             }
     elif provider == "env0":
@@ -174,7 +287,7 @@ def build_evidence(
                     }
                 }
             }
-        if channels:
+        if channels or len(users) > 1:
             result["slack"] = {
                 "workspaces": {
                     "workspace_001": {
@@ -183,37 +296,22 @@ def build_evidence(
                             "team_id": "TDISPATCH",
                             "name": "Dispatch",
                         },
-                        "users": [
-                            {
-                                "id": "UDISPATCH",
-                                "name": "Dispatcher",
-                                "email": "dispatch@example.test",
-                            }
-                        ],
+                        "users": users,
                         "channels": [
                             {
-                                "id": cid,
-                                "name": name,
+                                "id": c.id,
+                                "name": c.name,
                                 "creator_id": "UDISPATCH",
-                                "created_at": timestamp,
+                                "created_at": c.created_at,
                             }
-                            for cid, name in channels
+                            for c in channels
                         ],
                         "channel_members": [
-                            {"channel_id": cid, "user_id": "UDISPATCH"}
-                            for cid, _ in channels
+                            {"channel_id": c.id, "user_id": member}
+                            for c in channels
+                            for member in c.members
                         ],
-                        "messages": [
-                            {
-                                "id": mid,
-                                "channel_id": cid,
-                                "user_id": "UDISPATCH",
-                                "ts": ts,
-                                "text": body,
-                                "created_at": date,
-                            }
-                            for mid, cid, ts, body, date in messages
-                        ],
+                        "messages": [m._asdict() for m in messages],
                     }
                 }
             }

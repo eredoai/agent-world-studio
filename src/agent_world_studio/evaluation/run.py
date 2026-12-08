@@ -160,6 +160,7 @@ def evaluate(config: EvaluationConfig) -> dict:
     print(f"Evaluation artifacts: {directory}", file=sys.stderr)
     try:
         summary = SavedScores.model_validate(_run(config, directory, bundle))
+        write_json(directory / "results.json", summary)
     except subprocess.CalledProcessError as error:
         write_json(
             directory / "failure.json",
@@ -168,11 +169,10 @@ def evaluate(config: EvaluationConfig) -> dict:
         raise ValueError(
             f"{config.backend} exited with code {error.returncode}. See {directory}"
         ) from error
-    except (ValueError, OSError) as error:
+    except Exception as error:
         write_json(
             directory / "failure.json",
             {"backend": config.backend, "error": type(error).__name__},
         )
         raise
-    write_json(directory / "results.json", summary)
     return summary.model_dump(mode="json")

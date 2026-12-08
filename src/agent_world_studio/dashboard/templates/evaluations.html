@@ -4,7 +4,7 @@
 </header>
 {% if current %}
   <section class="panel padded">
-    <h2>{{ current.config.model }} · {{ current.config.backend }}</h2>
+    <h2>{% if current.config %}{{ current.config.model }} · {{ current.config.backend }}{% else %}Unreadable evaluation{% endif %}</h2>
     <p><code>{{ current.path }}</code></p>
     {% if current.problem %}<p class="alert error">{{ current.problem }}</p>{% endif %}
     {% if current.scores %}
@@ -33,8 +33,8 @@
       <tbody>
         {% for row in runs %}
           <tr>
-            <td><a href="{{ link('evaluations', run=row.path, revision=query.get('revision')) }}">{{ row.config.model }}</a><small class="row-path">{{ row.path }}</small></td>
-            <td data-label="Backend / harness">{{ row.config.backend }}<small class="row-path">{{ row.config.harness }}</small></td>
+            <td><a href="{{ link('evaluations', run=row.path, revision=query.get('revision')) }}">{{ row.config.model if row.config else 'Inspect run' }}</a><small class="row-path">{{ row.path }}</small></td>
+            <td data-label="Backend / harness">{% if row.config %}{{ row.config.backend }}<small class="row-path">{{ row.config.harness }}</small>{% else %}—{% endif %}</td>
             <td data-label="Revision">{% if row.revision %}<a href="{{ link('evaluations', revision=row.revision) }}"><code>{{ row.revision[:8] }}</code></a>{% else %}—{% endif %}</td>
             <td data-label="Status">{{ badge(row.status) }}</td>
             <td data-label="Scenarios passed">{{ (row.passed|string ~ ' / ' ~ row.scores.episodes|length) if row.scores else '—' }}</td>

@@ -32,7 +32,7 @@ env -u PRIME_API_KEY -u GENERATION_API_KEY -u EVAL_API_KEY -u PYTHONPATH \
 | Component | Version and revision | Evidence |
 |---|---|---|
 | Verifiers V1 | 0.5.0, `5c808147cee124ef1b87dfe4b1b1985f1cff63fb`, MIT | Installed from the Verifiers submodule selected by Prime-RL, using its frozen lock on CPython 3.13.18. The standalone entry point is `vf-run`. [Packaging](https://github.com/PrimeIntellect-ai/verifiers/blob/5c808147cee124ef1b87dfe4b1b1985f1cff63fb/pyproject.toml) · [License](https://github.com/PrimeIntellect-ai/verifiers/blob/5c808147cee124ef1b87dfe4b1b1985f1cff63fb/LICENSE) |
-| Prime-RL | Development commit `1d67a81c959d197d376b9567b54de4ddc6288ac6` declares 0.12.0, Apache-2.0 | Inspected the launcher, orchestrator and worker source. The package requires Python 3.12.x. Trainer-side rollout compatibility remains unverified. [Packaging](https://github.com/PrimeIntellect-ai/prime-rl/blob/1d67a81c959d197d376b9567b54de4ddc6288ac6/pyproject.toml) · [License](https://github.com/PrimeIntellect-ai/prime-rl/blob/1d67a81c959d197d376b9567b54de4ddc6288ac6/LICENSE) |
+| Prime-RL | Development commit `1d67a81c959d197d376b9567b54de4ddc6288ac6` declares 0.12.0, Apache-2.0 | The Python 3.12.1 training source and worker returned six scored episodes through the local Studio bridge. The launcher also validated the full configuration with its dry run. [Packaging](https://github.com/PrimeIntellect-ai/prime-rl/blob/1d67a81c959d197d376b9567b54de4ddc6288ac6/pyproject.toml) · [License](https://github.com/PrimeIntellect-ai/prime-rl/blob/1d67a81c959d197d376b9567b54de4ddc6288ac6/LICENSE) |
 | Atlas Logistics | Studio 0.1.0, AutomationBench 1.0.6 at `4a8e1061254004d9dac807054eed33fad7d1ff14` | All 17 published scenarios replayed with the generation credential removed. Bundle revision `acc1dd83af6b97f38421e8ae848f58a6b66aca698ec7158ca260eef9143232db`. [Manifest](../outputs/stage-03-review/bundles/atlas_logistics/manifest.json) |
 
 The workspace lock resolves the Verifiers 0.5.0 release wheel. Its installed `verifiers/v1` source tree matched the inspected upstream revision. A separate clean Python 3.13 installation combined Studio 0.1.0 with its runtime and AutomationBench extras, the pinned Verifiers source and MCP 2.2.0. Running `agws validate` outside the checkout with model credentials removed replayed all 17 Atlas cases. [Studio lock](../uv.lock)
@@ -57,7 +57,28 @@ The upstream CLI runs used `null`, `subprocess` and loopback Chat Completions fi
 
 The orchestrator waits for its worker pool, **imports the taskset locally**, selects tasks, and dispatches each task’s JSON data. The worker independently resolves the environment, validates that data as the taskset’s declared type, rebuilds the task and runs an episode. The training request path handles the resulting trace and training samples. `serve.address` selects an external pool and still requires an importable taskset on the orchestrator. There is no implicit transfer of a local bundle directory in this request. [Orchestrator](https://github.com/PrimeIntellect-ai/prime-rl/blob/1d67a81c959d197d376b9567b54de4ddc6288ac6/src/prime_rl/orchestrator/envs.py) · [Dispatch](https://github.com/PrimeIntellect-ai/prime-rl/blob/1d67a81c959d197d376b9567b54de4ddc6288ac6/src/prime_rl/orchestrator/dispatcher.py) · [Worker](https://github.com/PrimeIntellect-ai/prime-rl/blob/1d67a81c959d197d376b9567b54de4ddc6288ac6/src/prime_rl/env/worker.py)
 
-Both Studio and the pinned AutomationBench distribution require Python 3.13 or newer. The installed taskset depends on both packages. Its wheel requires Python 3.13 or newer. The ten Prime-RL minor-release tags checked, v0.3.0 through v0.12.0 inclusive, all declare `~=3.12.0`. A compatible joint development lock and a scored trainer-side episode remain open. With these pins, a 3.12-compatible taskset that delegates trusted Studio session ownership to a 3.13 process would change the specified package boundary and needs a design decision. Standalone Atlas evaluation can proceed on 3.13. [Studio requirements](../pyproject.toml) · [AutomationBench requirements](https://github.com/zapier/AutomationBench/blob/4a8e1061254004d9dac807054eed33fad7d1ff14/pyproject.toml) · [Prime-RL v0.12.0](https://github.com/PrimeIntellect-ai/prime-rl/blob/v0.12.0/pyproject.toml) · [Inspected Prime-RL commit](https://github.com/PrimeIntellect-ai/prime-rl/blob/1d67a81c959d197d376b9567b54de4ddc6288ac6/pyproject.toml)
+The taskset wheel installs on Python 3.12 with Verifiers 0.5.0. Set `env.taskset.studio_python` to the interpreter of a Python 3.13+ environment with Studio and the bundle's provider installed. Each participating host must be able to open both that interpreter and the published bundle. On Python 3.13 the adapter defaults to its own interpreter. The simulator lists only public task data and checks the requested revision, scenario and prompt on every rollout. The solver can call the approved MCP tools. The trusted worker issues reset and grade requests over a private pipe.
+
+The pinned Prime-RL launcher accepted the full smoke configuration. Its Python 3.12.1 `TrainEnv` selected three Atlas tasks, dispatched them to the native `EnvWorker` and received six episode records from Studio running on Python 3.13.18. The Gmail delivery note, Slack shipment note and threaded customer reply each scored 1 for the scripted reference and 0 for the concurrent no-op. Each returned trace included the revision and assertion results. The exercise covered local rollout dispatch and rewards with a scripted Chat Completions endpoint. GPU optimization, token-level learning and remote worker placement are outside this test. [Smoke configuration](../configs/evaluation/prime-rl-smoke.toml) · [Trainer check](../tests/integration/prime/trainer_smoke.py)
+
+The final wheel check installed Studio in a fresh Python 3.13 environment and the taskset in the Python 3.12 trainer environment. Standalone `vf-run` also scored the threaded customer reply 1 in four turns and the no-op 0 in one turn. Generation and evaluation credential variables were unset in all eight episodes. [Six trainer rewards](../outputs/evaluations/prime-rl-bridge/packaged/results.json) · [Standalone reference](../outputs/evaluations/prime-rl-bridge/packaged/vf-reference.jsonl) · [Standalone no-op](../outputs/evaluations/prime-rl-bridge/packaged/vf-noop.jsonl)
+
+From the Studio root, set `PRIME_RL` to a temporary checkout of the pinned Prime-RL commit. Initialize its `deps/verifiers`, `deps/renderers`, `deps/pydantic-config` and `deps/prime-kernels` submodules at their pinned commits. Run the fixture in one terminal.
+
+```sh
+uv run --locked --package agent-world-studio-taskset python tests/integration/prime/scripted_model.py configs/evaluation/prime-rl-smoke.toml
+```
+
+In the second terminal, use a fresh directory for each check. The commands run from the Studio root so the configuration's relative paths resolve to its bundle and simulator interpreter.
+
+```sh
+scratch=$(mktemp -d)
+uv sync --project "$PRIME_RL" --frozen --no-default-groups --python 3.12
+uv build --package agent-world-studio-taskset --wheel --out-dir "$scratch"
+wheel="$scratch/agent_world_studio_taskset-0.1.0-py3-none-any.whl"
+uv run --project "$PRIME_RL" --no-sync --with "$wheel" rl @ configs/evaluation/prime-rl-smoke.toml --dry-run --output-dir "$scratch/config" --run.name studio
+uv run --project "$PRIME_RL" --no-sync --with "$wheel" python tests/integration/prime/trainer_smoke.py configs/evaluation/prime-rl-smoke.toml "$scratch/rollouts"
+```
 
 ## Reproduce the upstream runs
 

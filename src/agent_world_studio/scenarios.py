@@ -17,7 +17,72 @@ from .models import (
     ValidationReport,
 )
 from .runtime.domain_store import DomainRows
-from .task_plans import FieldChanged, ResponseSent, ValueSource
+from .task_plans import EmailBodyMatch, ValueSource, WriteIntent
+
+
+class BackgroundPerson(ContractModel):
+    id: NonBlankText
+    first_name: NonBlankText
+    last_name: NonBlankText
+    email: NonBlankText
+
+    @property
+    def name(self) -> str:
+        return f"{self.first_name} {self.last_name}"
+
+
+class HistoricalEvent(ContractModel):
+    id: NonBlankText
+    at: AwareDatetime
+    app: Literal["gmail", "slack"] | None
+    customer_id: str | None
+    employee_id: str | None
+    subject: NonBlankText
+    text: NonBlankText
+
+
+class WorldBackground(ContractModel):
+    kind: Literal["world_background"] = "world_background"
+    format_version: Literal[1] = 1
+    world_revision: Sha256Digest
+    as_of: AwareDatetime
+    customers: list[BackgroundPerson]
+    employees: list[BackgroundPerson]
+    events: list[HistoricalEvent]
+    domain_rows: DomainRows
+
+    @model_validator(mode="after")
+    def check_history(self) -> Self:
+        customers = {p.id for p in self.customers}
+        employees = {p.id for p in self.employees}
+        if len(customers | employees) != len(self.customers) + len(self.employees):
+            raise ValueError("Background people must have distinct IDs")
+        if len({event.id for event in self.events}) != len(self.events):
+            raise ValueError("Duplicate background event IDs")
+        for entity, rows in self.domain_rows.items():
+            ids = {
+                key
+                for row in rows
+                if isinstance(key := row.get("id"), str) and key.strip()
+            }
+            if len(ids) != len(rows):
+                raise ValueError(
+                    f"Background rows in {entity} require unique nonblank IDs"
+                )
+        for event in self.events:
+            if (
+                event.at > self.as_of
+                or (
+                    event.customer_id is not None and event.customer_id not in customers
+                )
+                or (
+                    event.employee_id is not None and event.employee_id not in employees
+                )
+            ):
+                raise ValueError(
+                    f"Invalid background event time or participant: {event.id}"
+                )
+        return self
 
 
 class RealizedBranch(ContractModel):
@@ -29,9 +94,7 @@ class RealizedBranch(ContractModel):
     selected_source: ValueSource
 
     @classmethod
-    def from_effect(
-        cls, effect: FieldChanged | ResponseSent, observed: JsonValue
-    ) -> Self:
+    def from_effect(cls, effect: WriteIntent, observed: JsonValue) -> Self:
         condition = effect.condition
         if condition is None:
             raise ValueError("A realized branch requires a conditional outcome")
@@ -134,6 +197,9 @@ class EmailSent(ContractModel):
     type: Literal["email_sent"] = "email_sent"
     recipient: NonBlankText
     body: NonBlankText
+    body_match: EmailBodyMatch = Field(
+        default="exact", exclude_if=lambda value: value == "exact"
+    )
     reply_to_message_id: NonBlankText | None = None
 
 
@@ -142,9 +208,26 @@ class PreserveUnrelated(ContractModel):
     type: Literal["unchanged"] = "unchanged"
 
 
+class SlackMessageAdded(ContractModel):
+    id: Slug
+    type: Literal["slack_message_added"] = "slack_message_added"
+    channel_id: NonBlankText
+    text: NonBlankText
+    parent_ts: NonBlankText | None = None
+
+
+class NewRecord(ContractModel):
+    id: Slug
+    type: Literal["new_record"] = "new_record"
+    entity: EntityName
+    values: JsonObject
+
+
 Assertion = Annotated[
     FieldEquals
     | EmailSent
+    | SlackMessageAdded
+    | NewRecord
     | PreserveUnrelated
     | RecordExists
     | RecordCount
@@ -168,7 +251,7 @@ class VerifierSpec(ContractModel):
         if len({item.id for item in self.assertions}) != len(self.assertions):
             raise ValueError("Duplicate verifier assertion ID")
         if not any(
-            isinstance(item, EmailSent)
+            isinstance(item, (EmailSent, SlackMessageAdded, NewRecord))
             or isinstance(item, FieldEquals)
             and item.require_change
             for item in self.assertions

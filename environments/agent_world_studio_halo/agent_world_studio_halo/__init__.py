@@ -120,11 +120,13 @@ async def evaluate(request: dict) -> None:
     rollout = RolloutConfig(
         model_name=config["model"], request_timeout=config["timeout_seconds"]
     )
-    results = []
+    results = {}
+    limit = asyncio.Semaphore(config.get("max_concurrency") or 1)
     async with build_openai_client(
         config["base_url"], os.environ.get(config["api_key_env"]) or "EMPTY"
     ) as client:
-        for task in request["tasks"]:
+
+        async def run_task(task: dict) -> None:
             command = [
                 request["studio_python"],
                 "-m",
@@ -152,15 +154,25 @@ async def evaluate(request: dict) -> None:
                         max_workers=1,
                         collect_trajectories=True,
                     )
-                results.append(row)
+                results[task["id"]] = row
                 write_trajectories_jsonl(
-                    str(directory / "halo.jsonl"), {"model": config["model"]}, results
+                    str(directory / "halo.jsonl"),
+                    {"model": config["model"]},
+                    [results[t["id"]] for t in request["tasks"] if t["id"] in results],
                 )
                 (sample,) = row["samples"]
                 if error := sample.get("error") or sample.get("generation_error"):
                     raise RuntimeError(f"Halo episode {task['id']} failed: {error}")
             finally:
                 env.close()
+
+        async def run_with_limit(task: dict) -> None:
+            async with limit:
+                await run_task(task)
+
+        async with asyncio.TaskGroup() as jobs:
+            for task in request["tasks"]:
+                jobs.create_task(run_with_limit(task))
 
 
 def main() -> None:

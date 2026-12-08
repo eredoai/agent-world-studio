@@ -9,6 +9,8 @@ from ..scenarios import (
     AssertionResult,
     EmailSent,
     FieldEquals,
+    NewRecord,
+    SlackMessageAdded,
     PreserveUnrelated,
     OrderedValues,
     RecordCount,
@@ -19,6 +21,8 @@ from ..scenarios import (
     VerifierSpec,
 )
 from .predicates import evaluate_invariant, record
+from .email import email_body_matches
+from .slack import check_slack, slack_messages
 
 
 def _mailbox(state: WorldState, provider: str) -> JsonObject:
@@ -30,6 +34,12 @@ def _mailbox(state: WorldState, provider: str) -> JsonObject:
     raise ValueError(f"No Gmail state inspector for {provider!r}")
 
 
+def _field_equal(actual: object, expected: object) -> bool:
+    if type(actual) in (int, float) and type(expected) in (int, float):
+        return actual == expected
+    return type(actual) is type(expected) and actual == expected
+
+
 def _matches(message: JsonObject, assertion: EmailSent, provider: str) -> bool:
     if message.get("cc") or message.get("bcc"):
         return False
@@ -37,12 +47,14 @@ def _matches(message: JsonObject, assertion: EmailSent, provider: str) -> bool:
         return (
             "SENT" in message["label_ids"]
             and message["to"] == [assertion.recipient]
-            and message["body_plain"] == assertion.body
+            and email_body_matches(
+                message["body_plain"], assertion.body, assertion.body_match
+            )
         )
     return (
         message["isSent"] is True
         and message["to"] == assertion.recipient
-        and message["body"].rstrip("\r\n") == assertion.body
+        and email_body_matches(message["body"], assertion.body, assertion.body_match)
     )
 
 
@@ -69,18 +81,53 @@ def verify(
                 raise ValueError(
                     f"Verifier target {assertion.record_id} missing from baseline"
                 )
+            if assertion.field not in old or (
+                new is not None and assertion.field not in new
+            ):
+                raise ValueError(
+                    f"Verifier field {assertion.entity}.{assertion.field} missing from snapshot"
+                )
             expected = assertion.expected
             observed = new[assertion.field] if new is not None else None
             passed = (
                 new is not None
-                and (not assertion.require_change or old[assertion.field] != expected)
-                and type(observed) is type(expected)
-                and observed == expected
+                and (
+                    not assertion.require_change
+                    or not _field_equal(old[assertion.field], expected)
+                )
+                and _field_equal(observed, expected)
             )
             scoped = record(remaining, assertion)
             if scoped is not None and assertion.require_change:
                 scoped[assertion.field] = old[assertion.field]
             evidence = f"{assertion.entity}.{assertion.field} on {assertion.record_id}"
+        elif isinstance(assertion, NewRecord):
+            baseline_ids = {row["id"] for row in initial["domain"][assertion.entity]}
+            rows = remaining["domain"][assertion.entity]
+            matches = [
+                row
+                for row in rows
+                if row["id"] not in baseline_ids
+                and assertion.values.keys() <= row.keys()
+                and all(
+                    _field_equal(value, assertion.values.get(key))
+                    for key, value in row.items()
+                    if key != "id"
+                )
+            ]
+            passed = len(matches) == 1
+            expected = assertion.values
+            observed = [row["id"] for row in matches]
+            evidence = f"{len(matches)} new {assertion.entity} records matched the requested fields."
+            if passed:
+                rows.remove(matches[0])
+        elif isinstance(assertion, SlackMessageAdded):
+            results[assertion.id] = check_slack(
+                assertion,
+                slack_messages(initial["provider"]["slack"], verifier.provider),
+                slack_messages(remaining["provider"]["slack"], verifier.provider),
+            )
+            continue
         elif isinstance(assertion, EmailSent):
             before = _mailbox(initial, verifier.provider)
             after = _mailbox(remaining, verifier.provider)
@@ -123,6 +170,8 @@ def verify(
                     m["id"] for m in after["messages"] if m["id"] not in existing
                 ],
             }
+            if assertion.body_match == "standalone":
+                expected["body_match"] = assertion.body_match
             evidence = f"{len(matches)} new sent messages match the required recipient and content."
             if matches:
                 message = matches[0]
@@ -153,12 +202,14 @@ def verify(
         )
     for assertion in verifier.assertions:
         if isinstance(assertion, PreserveUnrelated):
-            passed = remaining == initial
+            expected_state = digest_json(initial)
+            observed_state = digest_json(remaining)
+            passed = expected_state == observed_state
             results[assertion.id] = AssertionResult(
                 id=assertion.id,
                 passed=passed,
-                expected=digest_json(initial),
-                observed=digest_json(remaining),
+                expected=expected_state,
+                observed=observed_state,
                 evidence="All unrelated state matches baseline."
                 if passed
                 else "Unrelated business or application state changed.",

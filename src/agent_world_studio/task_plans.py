@@ -43,12 +43,26 @@ class ValueCondition(ContractModel):
     otherwise: ValueSource
 
 
+ArithmeticOperation = Literal["add", "subtract", "multiply"]
+
+
+class Calculation(ContractModel):
+    operation: ArithmeticOperation
+    operand: ValueSource
+
+
 class FieldChanged(ContractModel):
     type: Literal["field_changed"]
     role: FieldName
     field: FieldName
     value_from: ValueSource
+    calculation: Calculation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     condition: ValueCondition | None = None
+
+
+EmailBodyMatch = Literal["exact", "standalone"]
 
 
 class ResponseSent(ContractModel):
@@ -57,6 +71,12 @@ class ResponseSent(ContractModel):
     reply_to_role: FieldName | None = None
     recipient: ValueSource
     value_from: ValueSource
+    calculation: Calculation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    body_match: EmailBodyMatch = Field(
+        default="exact", exclude_if=lambda value: value == "exact"
+    )
     condition: ValueCondition | None = None
 
 
@@ -65,9 +85,34 @@ class Unchanged(ContractModel):
     scope: Literal["unrelated_records"]
 
 
-Outcome = Annotated[
-    FieldChanged | ResponseSent | Unchanged, Field(discriminator="type")
-]
+class SlackPosted(ContractModel):
+    type: Literal["slack_posted"]
+    service_id: NonBlankText
+    channel_role: FieldName
+    in_thread: bool
+    value_from: ValueSource
+    calculation: Calculation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    condition: ValueCondition | None = None
+
+
+class RecordCreated(ContractModel):
+    type: Literal["record_created"]
+    entity: EntityName
+    field: FieldName
+    value_from: ValueSource
+    fields_from: dict[FieldName, ValueSource] = Field(default_factory=dict)
+    calculation: Calculation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    condition: ValueCondition | None = None
+
+
+WriteIntent = FieldChanged | ResponseSent | SlackPosted | RecordCreated
+
+
+Outcome = Annotated[WriteIntent | Unchanged, Field(discriminator="type")]
 
 
 class TaskPlan(ContractModel):
@@ -82,6 +127,12 @@ class TaskPlan(ContractModel):
     allowed_tool_ids: Annotated[list[NonBlankText], Field(min_length=1)]
     outcome_intents: Annotated[list[Outcome], Field(min_length=1)]
     status: Literal["planned"] = "planned"
+
+    @property
+    def writes(self) -> list[WriteIntent]:
+        return [
+            item for item in self.outcome_intents if not isinstance(item, Unchanged)
+        ]
 
     @model_validator(mode="after")
     def check_ids(self) -> Self:
@@ -132,6 +183,13 @@ class TaskFamilyDraft(ContractModel):
     parameter_definitions: list[Parameter] = Field(default_factory=list)
     state_requirement_templates: list[NonBlankText]
     outcome_intents: list[NonBlankText]
+
+    @field_validator("required_entities", "required_services")
+    @classmethod
+    def unique_requirements(cls, values: list[str]) -> list[str]:
+        if len(values) != len(set(values)):
+            raise ValueError("Family requirements must be unique")
+        return values
 
     @field_validator("parameter_definitions")
     @classmethod

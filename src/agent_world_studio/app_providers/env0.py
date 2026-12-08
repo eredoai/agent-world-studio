@@ -1,7 +1,6 @@
 """Run env0 Gmail and Slack in isolated processes with private Unix sockets."""
 
 import json
-import os
 import subprocess
 import sys
 from base64 import urlsafe_b64encode
@@ -37,6 +36,7 @@ from .contracts import (
     ToolSuccess,
 )
 from .env0_seed import NativeId, SNAPSHOTS, seed_model
+from .revisions import ENV0_REVISION
 
 _APPS = {
     "gmail": ("Gmail", "email", "Read, search, and send email in a simulated mailbox."),
@@ -100,6 +100,10 @@ class _SlackPost(_SlackArguments):
     text: NonBlankText
 
 
+class _SlackReply(_SlackPost):
+    thread_ts: Annotated[str, StringConstraints(pattern=r"^[0-9]+\.[0-9]+$")]
+
+
 @dataclass(frozen=True)
 class _Action:
     app: str
@@ -140,6 +144,13 @@ _ACTIONS = {
         "/api/chat.postMessage",
         _SlackPost,
     ),
+    "slack_reply_to_channel_message": _Action(
+        "slack",
+        "Reply in an existing Slack thread.",
+        "POST",
+        "/api/chat.postMessage",
+        _SlackReply,
+    ),
 }
 
 
@@ -158,7 +169,7 @@ def _tools(app_ids: set[str]) -> list[AppToolSpec]:
 
 class Env0Provider:
     id = "env0"
-    version = "a292cc5aae29b12a0779da895616175485a526af"
+    version = ENV0_REVISION
 
     def validate_settings(self, settings: JsonObject) -> None:
         if settings:
@@ -232,7 +243,7 @@ def _start_app(
             stdin=subprocess.DEVNULL,
             stdout=output,
             stderr=subprocess.STDOUT,
-            env={**os.environ, "AUTH_ENABLED": "0", "TZ": "UTC"},
+            env={"AUTH_ENABLED": "0", "TZ": "UTC"},
         )
     ownership.callback(_stop, process)
     client = ownership.enter_context(
@@ -249,19 +260,31 @@ def _start_app(
             client.get("/health", timeout=0.5).raise_for_status()
         except httpx.TransportError:
             sleep(0.05)
+        except httpx.HTTPStatusError as error:
+            raise ProviderInfrastructureError(
+                f"env0 {app_id} health check returned HTTP {error.response.status_code}"
+            ) from error
         else:
             _reset(client)
             return client
     detail = log.read_text(encoding="utf-8", errors="replace")[-2000:]
-    raise RuntimeError(f"env0 {app_id} failed to start: {detail}")
+    raise ProviderInfrastructureError(f"env0 {app_id} failed to start: {detail}")
+
+
+def _admin_request(client: httpx.Client, method: str, path: str) -> JsonObject:
+    try:
+        result = client.request(method, path).raise_for_status().json()
+    except (httpx.HTTPError, ValueError) as error:
+        raise ProviderInfrastructureError(f"env0 {path} failed") from error
+    if not isinstance(result, dict):
+        raise ProviderInfrastructureError(f"env0 {path} returned an invalid response")
+    return result
 
 
 def _reset(client: httpx.Client) -> None:
-    response = client.post("/_admin/reset")
-    response.raise_for_status()
-    result = response.json()
-    if result["status"] != "ok":
-        raise RuntimeError(f"env0 reset failed: {result['message']}")
+    result = _admin_request(client, "POST", "/_admin/reset")
+    if result.get("status") != "ok":
+        raise ProviderInfrastructureError("env0 reset failed")
 
 
 def _request(client: httpx.Client, action: _Action, args: _Arguments) -> httpx.Response:
@@ -276,7 +299,13 @@ def _request(client: httpx.Client, action: _Action, args: _Arguments) -> httpx.R
         message = EmailMessage()
         message["To"] = args.to
         message["Subject"] = args.subject
-        message.set_content(args.body)
+        # Encode the exact UTF-8 bytes. The text MIME builder appends a line ending.
+        message.set_content(
+            args.body.encode(),
+            maintype="text",
+            subtype="plain",
+            params={"charset": "utf-8"},
+        )
         data = {"raw": urlsafe_b64encode(message.as_bytes()).decode("ascii")}
     if isinstance(args, _SlackArguments):
         headers["X-Mock-Slack-Workspace"] = data.pop("workspace_id")
@@ -343,7 +372,11 @@ class _Env0Session:
             self._require_open()
             state = {}
             for app_id, client in self._clients.items():
-                result = client.get("/_admin/state").raise_for_status().json()
+                result = _admin_request(client, "GET", "/_admin/state")
+                if "timestamp" not in result:
+                    raise ProviderInfrastructureError(
+                        "env0 state has no snapshot timestamp"
+                    )
                 del result["timestamp"]
                 state[app_id] = result
             return state

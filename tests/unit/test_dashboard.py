@@ -437,9 +437,27 @@ def test_dashboard_distinguishes_scored_and_failed_runs(tmp_path: Path) -> None:
         },
     )
     write_json(tmp_path / "runs/interrupted/failure.json", {"error": "ModelTimeout"})
+    broken = tmp_path / "runs/inspect-ai-broken"
+    broken.mkdir()
+    (broken / "config.json").write_text("{")
+    other = tmp_path / "unrelated"
+    other.mkdir()
+    write_json(other / "config.json", {"color": "blue"})
+    write_json(other / "results.json", {"colors": ["blue"]})
     client = dashboard(tmp_path)
     listing = client.get("/evaluations").text
     assert "0 / 1" in listing and "Failed" in listing and "No result" in listing
+    assert "Unreadable" in listing and "unrelated" not in listing
+    assert (
+        "config.json"
+        in client.get("/evaluations", params={"run": "runs/inspect-ai-broken"}).text
+    )
+    files = client.get("/evaluations", params={"artifacts": 1}).text
+    assert (
+        "runs/finished/results.json" in files
+        and "runs/interrupted/failure.json" in files
+    )
+    assert "unrelated/config.json" not in files
     details = client.get("/evaluations", params={"run": "runs/finished"}).text
     assert "reply · Score 0" in details and "sent_email" in details and rev in details
     assert (

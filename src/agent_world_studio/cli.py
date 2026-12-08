@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 import yaml
@@ -59,6 +60,26 @@ def _generate_world(args: argparse.Namespace) -> JsonValue:
             config=args.world,
             output_dir=args.output,
         )
+    )
+    return {"output": str(path)}
+
+
+def _generate_bundle(args: argparse.Namespace) -> JsonValue:
+    from .generation.run import generate
+
+    def review(world: Path, revision: str) -> str | None:
+        print(
+            f"Domain write permissions: {world / 'domain_model.json'}\n"
+            f"Tool catalog: {world / 'tools.json'}\n"
+            f"World revision: {revision}\n"
+            "Enter the reviewed revision to continue, or leave blank for separate review.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return sys.stdin.readline().strip() or None
+
+    path = generate(
+        config=args.world, output_dir=args.output, review_permissions=review
     )
     return {"output": str(path)}
 
@@ -129,6 +150,13 @@ def _validate_bundle(args: argparse.Namespace) -> JsonValue:
     }
 
 
+def _inspect_bundle(args: argparse.Namespace) -> JsonValue:
+    from .runtime.bundle import load_bundle
+
+    bundle = load_bundle(args.bundle)
+    return bundle.manifest.model_dump(mode="json", exclude={"artifact_hashes"})
+
+
 def _evaluate(args: argparse.Namespace) -> JsonValue:
     from .evaluation.config import EvaluationConfig
     from .evaluation.run import evaluate
@@ -196,6 +224,20 @@ def main(argv: list[str] | None = None) -> None:
     )
     generate.set_defaults(run=_generate_world)
 
+    bundle = commands.add_parser(
+        "generate",
+        help="Generate a world, review its permissions, and publish a scenario bundle",
+    )
+    bundle.add_argument(
+        "--world", required=True, type=Path, help="Runtime-checkpoint world YAML"
+    )
+    bundle.add_argument(
+        "--output",
+        type=Path,
+        help="Fresh bundle path (default: outputs/bundles/<company_id>)",
+    )
+    bundle.set_defaults(run=_generate_bundle)
+
     approve = commands.add_parser(
         "approve-permissions", help="Record permission review for a world revision"
     )
@@ -255,6 +297,13 @@ def main(argv: list[str] | None = None) -> None:
     validate.add_argument("--bundle", required=True, type=Path)
     validate.set_defaults(run=_validate_bundle)
 
+    inspect = commands.add_parser(
+        "inspect",
+        help="Show the revisions, providers and scenario IDs of a saved bundle",
+    )
+    inspect.add_argument("--bundle", required=True, type=Path)
+    inspect.set_defaults(run=_inspect_bundle)
+
     dashboard = commands.add_parser(
         "dashboard", help="Open the read-only world and evaluation workspace"
     )
@@ -275,7 +324,9 @@ def main(argv: list[str] | None = None) -> None:
     except KeyboardInterrupt:
         parser.exit(130, "agws: interrupted\n")
     except ModuleNotFoundError as exc:
-        if args.command.startswith("generate-") and exc.name in {"httpx", "jinja2"}:
+        if (
+            args.command == "generate" or args.command.startswith("generate-")
+        ) and exc.name in {"httpx", "jinja2"}:
             parser.exit(1, "agws: install the generation extra to generate artifacts\n")
         raise
     except (

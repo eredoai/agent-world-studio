@@ -2,9 +2,9 @@ import tomllib
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, PositiveInt, field_validator
+from pydantic import AnyHttpUrl, Field, PositiveInt, field_validator
 
-from ..models import ContractModel, NonBlankText
+from ..models import ContractModel, NonBlankText, check_endpoint
 
 Backend = Literal["verifiers-v1", "inspect-ai", "halo"]
 
@@ -28,6 +28,12 @@ class EvaluationConfig(ContractModel):
     max_concurrency: PositiveInt | None = None
     output_dir: Path
     halo_executable: Path | None = None
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_endpoint(cls, value: str) -> str:
+        check_endpoint(AnyHttpUrl(value))
+        return value
 
     @field_validator("scenario_ids")
     @classmethod

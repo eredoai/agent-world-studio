@@ -2,12 +2,15 @@
 
 import asyncio
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path
 from random import Random
 from typing import Self
 
 import httpx
-from pydantic import ValidationError, ValidationInfo, model_validator
+from pydantic import JsonValue, ValidationError, ValidationInfo, model_validator
 
 from ...artifacts import digest_json, write_json
 from ...chronology import ChronologyViolation, check_chronology, validate_rules
@@ -25,34 +28,49 @@ from ...scenarios import (
     BundleValidationReport,
     EmailSent,
     FieldEquals,
+    NewRecord,
+    SlackMessageAdded,
     InfeasibleScenario,
     RealizedBranch,
     ScenarioArtifacts,
     ScenarioSpec,
+    WorldBackground,
     ScenarioValidationReport,
 )
 from ...task_plans import (
+    EmailBodyMatch,
     EvidencePresent,
     CategoryParameter,
     FieldChanged,
     ResponseSent,
+    SlackPosted,
     TaskFamilySpec,
     TaskPlan,
 )
 from ...verification import validate_replays
-from ..tasks import validate_tasks
-from ..tasks.validation import resolve_policies
+from ...verification.email import email_body_matches
+from ...verification.slack import slack_messages
+from .. import gather_batch
+from ..tasks.validation import load_task_plans, resolve_policies
 from ..verifiers import compile_verifier
 from .applications import build_evidence, gmail_sender_bindings, validate_evidence
+from .background import build_background
 from .records import (
+    ContentRequest,
     ScenarioContent,
-    bind_evidence,
-    business_rows,
     layout_for,
     plan_branch,
 )
 from .instructions import render_task
 from .reference import build_solution
+from .sampling import date_ordering
+
+
+@dataclass(frozen=True)
+class NegativeRequest:
+    expected: str
+    current: JsonValue
+    body_match: EmailBodyMatch = "exact"
 
 
 class NegativeCase(ContractModel):
@@ -60,7 +78,10 @@ class NegativeCase(ContractModel):
 
     @model_validator(mode="after")
     def check_distinct(self, info: ValidationInfo) -> Self:
-        if self.wrong_value.strip() in info.context:
+        request: NegativeRequest = info.context
+        if self.wrong_value == request.current or email_body_matches(
+            self.wrong_value, request.expected, request.body_match
+        ):
             raise ValueError(
                 "Negative case must differ from the current and required values"
             )
@@ -75,19 +96,16 @@ async def _scenario(
     config: WorldConfig,
     generator: StructuredGenerator,
     report: BundleValidationReport,
+    replay_pool: ThreadPoolExecutor | None = None,
+    background: WorldBackground | None = None,
 ) -> ScenarioArtifacts:
     scenario_id = f"{plan.id}-v{variant:03}"
     policies = resolve_policies(world, plan)
-    effects = [
-        effect
-        for effect in plan.outcome_intents
-        if isinstance(effect, (ResponseSent, FieldChanged))
-    ]
-    if len(effects) != 1:
-        raise InfeasibleScenario(
-            "The verifier requires exactly one supported substantive outcome"
-        )
+    effects = plan.writes
+    if not effects:
+        raise InfeasibleScenario("The verifier needs a substantive write outcome")
     effect = effects[0]
+    decision = next((step for step in effects if step.condition is not None), None)
     seed = f"{report.seed}:{world.manifest.world_revision}:{scenario_id}"
     sample = Random(seed)
     parameters = {
@@ -102,7 +120,10 @@ async def _scenario(
     )
     clock = scenario_time(seed, historical_days)
     rules = config.scenarios.chronology
-    layout.branch = plan_branch(world.domain, layout.entities, effect, variant, seed)
+    if decision is not None:
+        layout.branch = plan_branch(
+            world.domain, layout.entities, decision, variant, seed
+        )
     evidence = [
         item for item in plan.initial_conditions if isinstance(item, EvidencePresent)
     ]
@@ -152,28 +173,57 @@ async def _scenario(
         user_prompt=prompt.user,
         response_model=ScenarioContent,
         settings=config.generation.model_for("state"),
-        validation_context=(world.domain, layout, {x.role for x in evidence}),
+        validation_context=ContentRequest(
+            world.domain,
+            layout,
+            {x.role for x in evidence},
+            plan,
+            seed,
+            variant,
+            historical_days,
+            tuple(rules),
+        ),
     )
-    rows, ids, facts = business_rows(
-        world.domain, plan, layout, content, seed, variant, historical_days
-    )
+    materialized = content._materialized
+    rows, ids, facts = materialized.rows, materialized.ids, materialized.facts
+    if background is not None:
+        for entity, records in background.domain_rows.items():
+            rows.setdefault(entity, []).extend(records)
     provider = next(iter(world.manifest.provider_versions))
     sender_bindings = gmail_sender_bindings(
         world.domain, layout.entities, facts, world.services, evidence
+    )
+    distractor_id = stable_id(seed, "_distractor")
+    other_channel = (
+        f"C{distractor_id[:10]}" if isinstance(effect, SlackPosted) else None
     )
     provider_seed, signals = build_evidence(
         provider,
         world.services,
         evidence,
-        bind_evidence(content.evidence, facts),
+        materialized.evidence,
         ids,
         seed,
         historical_days=historical_days,
         sender_bindings=sender_bindings,
+        background=background,
+        unrelated_slack_channel=other_channel,
+        unrelated_message_id=distractor_id
+        if isinstance(effect, ResponseSent) and effect.reply_to_role
+        else None,
     )
     check_chronology(rules, clock, rows, provider, provider_seed)
+    thread_timestamps = {}
+    if any(isinstance(step, SlackPosted) for step in effects):
+        thread_timestamps = {
+            m["channel_id"]: m["ts"]
+            for m in slack_messages(provider_seed["slack"], provider)
+        }
     verifier = compile_verifier(
         effect,
+        additional=tuple(effects[1:]),
+        thread_timestamps=thread_timestamps,
+        ordering=tuple(date_ordering(content.sampling, layout.entities, ids, effects)),
         provider=provider,
         entities=layout.entities,
         ids=ids,
@@ -183,8 +233,15 @@ async def _scenario(
         policies=policies,
     )
     target = verifier.assertions[0]
-    assert isinstance(target, (FieldEquals, EmailSent))
-    expected = target.expected if isinstance(target, FieldEquals) else target.body
+    assert isinstance(target, (FieldEquals, EmailSent, SlackMessageAdded, NewRecord))
+    if isinstance(target, FieldEquals):
+        expected = target.expected
+    elif isinstance(target, SlackMessageAdded):
+        expected = target.text
+    elif isinstance(target, NewRecord):
+        expected = target.values[effect.field]
+    else:
+        expected = target.body
     current = (
         facts[effect.role].get(effect.field)
         if isinstance(effect, FieldChanged)
@@ -207,7 +264,11 @@ async def _scenario(
         user_prompt=negative_prompt.user,
         settings=config.generation.model_for("verifiers"),
         response_model=NegativeCase,
-        validation_context=(expected, current),
+        validation_context=NegativeRequest(
+            expected,
+            current,
+            target.body_match if isinstance(target, EmailSent) else "exact",
+        ),
     )
     public_ids = {req.role: ids[req.role] for req in plan.initial_conditions}
     app_names = {svc.id: svc.app for svc in world.services.services}
@@ -261,9 +322,10 @@ async def _scenario(
         clock=clock if rules else None,
         chronology=rules,
         branch=RealizedBranch.from_effect(
-            effect, facts[effect.condition.source.role][effect.condition.source.field]
+            decision,
+            facts[decision.condition.source.role][decision.condition.source.field],
         )
-        if effect.condition
+        if decision is not None
         else None,
         sampling=[group.model_dump(mode="json") for group in content.sampling],
     )
@@ -279,10 +341,12 @@ async def _scenario(
             world=world,
             plan=plan,
             effect=effect,
+            additional=tuple(effects[1:]),
             ids=public_ids,
             session=session,
             wrong_value=negative.wrong_value,
-            distractor_id=stable_id(seed, "_distractor"),
+            distractor_id=distractor_id,
+            distractor_thread_ts=thread_timestamps.get(other_channel),
         )
     artifacts = ScenarioArtifacts(
         scenario=scenario,
@@ -294,7 +358,12 @@ async def _scenario(
         reference_solution=solution,
         validation_report=ScenarioValidationReport(status="unverified"),
     )
-    artifacts.validation_report = validate_replays(world, artifacts)
+    if replay_pool is None:
+        artifacts.validation_report = validate_replays(world, artifacts)
+    else:
+        artifacts.validation_report = await asyncio.get_running_loop().run_in_executor(
+            replay_pool, validate_replays, world, artifacts
+        )
     return artifacts
 
 
@@ -340,6 +409,7 @@ async def generate_scenarios(
         generation={
             "backend": settings.scenarios.backend,
             "variants_per_plan": settings.scenarios.variants_per_plan,
+            "max_concurrency": settings.scenarios.max_concurrency,
             "models": {
                 op: model.model_dump(mode="json")
                 for op, model in generation_models.items()
@@ -352,34 +422,59 @@ async def generate_scenarios(
     try:
         world = load_world(root / "world")
         validate_rules(report.chronology, world.domain)
-        plans = validate_tasks(
-            world_path=root / "world", plans_path=root / "task_plans"
+        plans, _ = load_task_plans(world, root / "task_plans")
+        background = build_background(
+            world.manifest.world_revision, world.company, world.domain, world.services
         )
+        if background is not None:
+            write_json(root / "background.json", background)
         write_json(root / "validation_report.json", report)
-        for family in plans.families:
-            for plan in family.plans:
-                for variant in range(1, settings.scenarios.variants_per_plan + 1):
-                    scenario_id = f"{plan.id}-v{variant:03}"
-                    report.attempted += 1
-                    try:
-                        artifacts = await _scenario(
-                            world, family, plan, variant, settings, generator, report
-                        )
-                    except (
-                        ChronologyViolation,
-                        InfeasibleScenario,
-                        InvalidModelResponse,
-                        sqlite3.IntegrityError,
-                        ValidationError,
-                    ) as error:
+        limit = settings.scenarios.max_concurrency
+
+        async def produce(
+            family: TaskFamilySpec, plan: TaskPlan, variant: int
+        ) -> ScenarioArtifacts | str:
+            try:
+                return await _scenario(
+                    world,
+                    family,
+                    plan,
+                    variant,
+                    settings,
+                    generator,
+                    report,
+                    pool if limit > 1 else None,
+                    background,
+                )
+            except (
+                ChronologyViolation,
+                InfeasibleScenario,
+                InvalidModelResponse,
+                sqlite3.IntegrityError,
+                ValidationError,
+            ) as error:
+                return str(error)
+
+        variants = (
+            (family, plan, variant)
+            for family in plans.families
+            for plan in family.plans
+            for variant in range(1, settings.scenarios.variants_per_plan + 1)
+        )
+        with ThreadPoolExecutor(max_workers=limit) as pool:
+            for batch in batched(variants, limit):
+                report.attempted += len(batch)
+                results = await gather_batch([produce(*entry) for entry in batch])
+                for (family, plan, variant), result in zip(batch, results, strict=True):
+                    if isinstance(result, str):
                         report.rejected += 1
-                        report.rejections[scenario_id] = str(error)
+                        report.rejections[f"{plan.id}-v{variant:03}"] = result
                     else:
-                        write_scenario(root, artifacts)
+                        write_scenario(root, result)
                         report.accepted += 1
                         if family.id not in report.families:
                             report.families.append(family.id)
-                    write_json(root / "validation_report.json", report)
+                write_json(root / "validation_report.json", report)
         if not report.accepted:
             first_reason = next(
                 iter(report.rejections.values()), "No task plans were supplied"

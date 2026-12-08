@@ -3,7 +3,7 @@
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 
-from pydantic import ConfigDict
+from pydantic import ConfigDict, Field
 
 from .models import (
     ContractModel,
@@ -28,7 +28,14 @@ class ChronologyRule(ContractModel):
     entity: EntityName
     when: DateWhen
     date_field: FieldName
+    format: Literal["date", "datetime"] = Field(
+        default="date", exclude_if=lambda value: value == "date"
+    )
     relation: Literal["before_clock_date"]
+
+    def applies_to(self, row: JsonObject) -> bool:
+        value = row.get(self.when.field)
+        return type(value) is type(self.when.equals) and value == self.when.equals
 
 
 class ChronologyObservation(ContractModel):
@@ -84,6 +91,18 @@ def native_clock(provider: str, seed: JsonObject) -> datetime | None:
     return moment.astimezone(UTC)
 
 
+def _calendar_date(value: str, rule: ChronologyRule) -> date:
+    if rule.format == "datetime":
+        moment = datetime.fromisoformat(value)
+        if moment.utcoffset() is None:
+            raise ValueError("Timestamp needs a timezone offset")
+        return moment.astimezone(UTC).date()
+    observed = date.fromisoformat(value)
+    if observed.isoformat() != value:
+        raise ValueError("Expected an ISO YYYY-MM-DD date")
+    return observed
+
+
 def check_chronology(
     rules: list[ChronologyRule],
     clock: datetime | None,
@@ -103,19 +122,23 @@ def check_chronology(
     today = clock.date()
     observations = []
     for rule in rules:
+        representation = (
+            "an ISO date"
+            if rule.format == "date"
+            else "a timezone-aware ISO timestamp with a UTC date"
+        )
         for row in sorted(rows.get(rule.entity, []), key=lambda record: record["id"]):
-            state = row.get(rule.when.field)
-            if type(state) is not type(rule.when.equals) or state != rule.when.equals:
+            if not rule.applies_to(row):
                 continue
             value = row.get(rule.date_field)
-            description = f"Chronology rule {rule.id!r}: {rule.entity}[{row['id']}].{rule.date_field} = {value!r}; expected an ISO date before {today.isoformat()} UTC"
+            description = f"Chronology rule {rule.id!r}: {rule.entity}[{row['id']}].{rule.date_field} = {value!r}; expected {representation} before {today.isoformat()} UTC"
             if not isinstance(value, str):
                 raise ChronologyViolation(description)
             try:
-                observed = date.fromisoformat(value)
-            except ValueError as error:
+                observed = _calendar_date(value, rule)
+            except (ValueError, OverflowError) as error:
                 raise ChronologyViolation(description) from error
-            if observed.isoformat() != value or observed >= today:
+            if observed >= today:
                 raise ChronologyViolation(description)
             observations.append(
                 ChronologyObservation(

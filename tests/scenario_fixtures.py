@@ -5,7 +5,10 @@ from agent_world_studio.generation.state.records import ScenarioContent
 class FixtureGenerator:
     async def generate(self, *, response_model, validation_context, **settings):
         if response_model is ScenarioContent:
-            _, layout, evidence = validation_context
+            layout, evidence = (
+                validation_context.layout,
+                validation_context.evidence_roles,
+            )
             records = {
                 role: {"status": "paid", "note": "Awaiting instructions"}
                 if entity == "orders"

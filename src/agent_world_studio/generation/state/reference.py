@@ -7,13 +7,17 @@ from ...runtime.session import WorldSession
 from ...runtime.world import WorldDefinition
 from ...scenarios import InfeasibleScenario, ReferenceSolution, ToolCall
 from ...task_plans import (
+    WriteIntent,
     FieldChanged,
     RecordPresent,
+    RecordCreated,
     ResponseSent,
+    SlackPosted,
     TaskPlan,
     ValueSource,
 )
 from ...verification.replay import call
+from ...verification.email import email_body_matches
 from ..tasks.capabilities import ToolCapabilities
 from ..verifiers import value_for
 from .applications import observed_evidence
@@ -23,11 +27,13 @@ def build_solution(
     *,
     world: WorldDefinition,
     plan: TaskPlan,
-    effect: FieldChanged | ResponseSent,
+    effect: WriteIntent,
     ids: dict[str, str],
     session: WorldSession,
     wrong_value: str,
     distractor_id: str,
+    additional: tuple[WriteIntent, ...] = (),
+    distractor_thread_ts: str | None = None,
 ) -> ReferenceSolution:
     catalog = ToolCapabilities(
         [t for t in session.tools() if t.id in plan.required_tool_ids]
@@ -68,43 +74,74 @@ def build_solution(
             )
         return data[source.field]
 
-    value = value_for(effect, read)
-    if value == wrong_value:
-        raise InfeasibleScenario(
-            "Negative test value equals the observed correct value"
-        )
-    if isinstance(effect, FieldChanged):
-        target = requirements[effect.role]
-        tools = catalog.update_field(target.entity, effect.field)
-        args = {"id": ids[effect.role], "changes": {effect.field: value}}
-        wrong = {**args, "changes": {effect.field: wrong_value}}
-        side = {**args, "id": distractor_id}
-    else:
-        recipient = read(effect.recipient)
-        if effect.reply_to_role is not None:
-            original = execute(
-                catalog.read_evidence(effect.service_id),
-                {"message_id": ids[effect.reply_to_role]},
+    def writes(effect: WriteIntent, *, negative: bool):
+        value = value_for(effect, read)
+        if negative and email_body_matches(
+            wrong_value,
+            value,
+            effect.body_match if isinstance(effect, ResponseSent) else "exact",
+        ):
+            raise InfeasibleScenario(
+                "Negative test value equals the observed correct value"
             )
-            tools = catalog.reply_email(effect.service_id)
-            args = {"message_id": original["message"]["id"], "body": value}
+        if isinstance(effect, FieldChanged):
+            target = requirements[effect.role]
+            tools = catalog.update_field(target.entity, effect.field)
+            args = {"id": ids[effect.role], "changes": {effect.field: value}}
+            wrong = {**args, "changes": {effect.field: wrong_value}}
+            side = {**args, "id": distractor_id}
+        elif isinstance(effect, RecordCreated):
+            values = {
+                effect.field: value,
+                **{key: read(source) for key, source in effect.fields_from.items()},
+            }
+            tools = catalog.create_record(effect.entity, set(values))
+            args = {"values": values}
+            wrong = {"values": {**values, effect.field: wrong_value}}
+            side = wrong
+        elif isinstance(effect, SlackPosted):
+            channel = ids[effect.channel_role]
+            original = execute(
+                catalog.read_evidence(effect.service_id), {"channel": channel}
+            )
+            tools = catalog.post_slack(effect.service_id, threaded=effect.in_thread)
+            args = {"channel": channel, "text": value}
+            if effect.in_thread:
+                args["thread_ts"] = original["messages"][0]["ts"]
+            wrong = {**args, "text": wrong_value}
+            side = {**args, "channel": f"C{distractor_id[:10]}"}
+            if effect.in_thread and negative:
+                side["thread_ts"] = distractor_thread_ts
         else:
-            tools = catalog.send_email(effect.service_id)
-            args = {"to": recipient, "subject": "Requested update", "body": value}
-        wrong = {**args, "body": wrong_value}
-        side = (
-            wrong
-            if effect.reply_to_role is not None
-            else {**args, "to": "unrelated@example.test"}
+            recipient = read(effect.recipient)
+            if effect.reply_to_role is not None:
+                original = execute(
+                    catalog.read_evidence(effect.service_id),
+                    {"message_id": ids[effect.reply_to_role]},
+                )
+                tools = catalog.reply_email(effect.service_id)
+                args = {"message_id": original["message"]["id"], "body": value}
+                side = {**args, "message_id": distractor_id}
+            else:
+                tools = catalog.send_email(effect.service_id)
+                args = {"to": recipient, "subject": "Requested update", "body": value}
+                side = {**args, "to": "unrelated@example.test"}
+                if recipient.casefold() == "unrelated@example.test":
+                    side["to"] = "other@example.test"
+            wrong = {**args, "body": wrong_value}
+        if not tools:
+            raise InfeasibleScenario("The task lacks a compatible approved write tool")
+
+        return (
+            ToolCall(tool_id=tools[0], arguments=args),
+            ToolCall(tool_id=tools[0], arguments=wrong),
+            ToolCall(tool_id=tools[0], arguments=side),
         )
-    if not tools:
-        raise InfeasibleScenario("The task lacks a compatible approved write tool")
 
-    def write(arguments: JsonObject) -> ToolCall:
-        return ToolCall(tool_id=tools[0], arguments=arguments)
-
+    correct, wrong, side = writes(effect, negative=True)
+    subsequent = [writes(step, negative=False)[0] for step in additional]
     return ReferenceSolution(
-        actions=[*actions, write(args)],
-        wrong_actions=[*actions, write(wrong)],
-        side_effect_actions=[*actions, write(args), write(side)],
+        actions=[*actions, correct, *subsequent],
+        wrong_actions=[*actions, wrong, *subsequent],
+        side_effect_actions=[*actions, correct, *subsequent, side],
     )

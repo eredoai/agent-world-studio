@@ -16,6 +16,8 @@ Open the URL printed in the terminal and select Atlas Logistics.
 
 Set `generation.models.default.model` and `generation.models.default.base_url` for an OpenAI-compatible endpoint that supports Chat Completions JSON mode. Export the endpoint's API key as `GENERATION_API_KEY`. [Atlas Logistics config](configs/examples/logistics.yaml)
 
+Each world uses one provider and one service ID per resolved app. Teams that share Gmail use the same mail service. Optional `timeout_seconds` on a generation model controls the HTTP timeout and defaults to 60. The client retries HTTP 429, 502, 503 and 504 up to twice.
+
 ```sh
 # Any nonempty value works with the local example server.
 export GENERATION_API_KEY=local-test
@@ -33,6 +35,15 @@ uv run --locked --extra automationbench --extra runtime \
 ```
 
 ## Generate task plans and runnable scenarios
+
+To generate a complete evaluation bundle from a runtime-checkpoint YAML, run:
+
+```sh
+uv run --locked --extra generation --extra automationbench agws generate \
+  --world configs/examples/logistics.yaml --output outputs/bundles/atlas
+```
+
+The command shows the paths to the generated domain permissions and full tool catalog. Inspect those files and enter the displayed world revision to continue. Press Enter or end input to keep the world for separate review. The sibling `atlas.run/` directory holds the config snapshot (`world.yaml`), world, task plans as they become available, and `generation_status.json`. The published bundle goes in `atlas/`. Use a fresh output name for a new run. The Python SDK exposes the same pipeline with a review callback. [SDK example](docs/specs/05-end-to-end.md#2-complete-user-interface)
 
 Use a world generated through the `runtime` checkpoint. Inspect its domain write permissions and tool catalog in the dashboard, then approve the exact revision you reviewed. The earlier Atlas example writes the world used by these commands.
 
@@ -55,6 +66,8 @@ uv run --locked --extra dashboard agws dashboard --root outputs
 ```
 
 Use a fresh output directory for each generation attempt. The validation report preserves rejected candidates and their reasons. A task plan binds symbolic roles, tools, and outcomes to its reviewed world. Scenario generation creates concrete business rows and native application seeds, then runs the reference solution and negative cases in independent sessions. Validation of a saved bundle replays the cases with the generation endpoint disabled.
+
+Set `tasks.max_concurrency` to propose plans for multiple families at once. Each family sees its earlier accepted plans. If two families propose the same workflow for their first plan, the generator accepts the first in seeded family order and asks the other for a replacement. Set `scenarios.max_concurrency` to generate and replay multiple independent variants at once. Both settings default to one.
 
 The world catalog sets the available operations. Each plan saves `required_tool_ids` for its workflow and `allowed_tool_ids` for the complete set the agent may call. For example, the reviewed Atlas world has 79 tools. Its tightly scoped customer reply task exposes Gmail message lookup, Gmail reply, and order lookup. A direct call to Gmail's new-message operation returns an unknown-tool error in that session.
 
@@ -87,7 +100,7 @@ scenarios:
       relation: before_clock_date
 ```
 
-Use the rules in your generation config for new scenarios. To apply additional rules to an existing bundle, replay it into a fresh output directory. This operation uses the saved cases and records which ones qualify.
+The default field format is `date` (`YYYY-MM-DD`). For a timezone-aware ISO timestamp field, set `format: datetime` on the rule. Its UTC calendar day must precede the scenario's UTC day. To apply additional rules to an existing bundle, replay it into a fresh output directory. This operation uses the saved cases and records which ones qualify.
 
 ```sh
 uv run --locked --extra automationbench agws revalidate-scenarios \
@@ -96,7 +109,13 @@ uv run --locked --extra automationbench agws revalidate-scenarios \
 
 Open **Worlds** and select a revision to see its related task plans and scenario bundles. Within **Scenarios**, switch between **Instruction**, **Initial state**, and **Verifier replays**. Copy the URL to reopen the selected scenario or replay. **Evaluations** shows model, backend, harness and scores by bundle revision. Open a run to see each assertion and native trace. **Activity** shows generation progress, and **Artifacts** lets you search, preview, and download saved files. This local dashboard is a trusted author view. Give a solver the MCP stdio interface and rendered instruction. The bundle directory contains private scoring and solution data.
 
-The task compiler supports observable domain text updates, Gmail sends, and AutomationBench replies in their original thread, including conditional workflows that read Gmail, Slack, and business records. The planning validator reports a capability gap when a requested action lacks an approved handler or a deterministic scoring rule. [Planning and validation report](docs/stage-02-report.md)
+A task can update business text fields, create authorized records, send Gmail messages, post to Slack, and reply in a supported Gmail or Slack thread. A single workflow can require several writes and use a condition or decimal arithmetic on readable fields. Each required outcome has its own assertion. Every accepted scenario passes the reference trajectory and fails the no-op, wrong-outcome and unrelated-mutation trajectories.
+
+The planning report identifies configured apps with no supported task operation, including CRM and spreadsheets, and lists available services that no accepted task uses. [Planning and validation report](docs/stage-02-report.md)
+
+New fact-sharing email tasks accept the exact answer on its own, optionally surrounded by a greeting and a conventional sign-off on separate lines. For example, `Hi Maya,`, the answer, and `Best regards,` followed by a signature can each occupy their own lines. Additional explanations or conflicting answers fail. Explicit exact-copy tasks and saved plans without a `body_match` setting require the original body verbatim.
+
+`business.scale.employees`, `customers`, and `events` size a background shared by every scenario from the same world revision. The bundle saves the roster and history in `background.json`. Business tables named `employees` or `customers`, and tables with that explicit `population_role`, receive the corresponding rows. Selected Slack workspaces get staff, and selected AutomationBench HubSpot instances get customer contacts. Gmail and Slack receive historical messages in addition to each task's evidence. Worlds without a matching table or app still retain the roster for author inspection. Each rollout opens an isolated copy of its starting state.
 
 To serve one scenario from a relocated bundle, choose an ID from its manifest:
 
@@ -106,6 +125,8 @@ uv run --locked --extra automationbench --extra runtime \
 ```
 
 The server supplies the rendered task as MCP instructions and advertises the task's allowed tools. Direct calls to an excluded tool fail. Each session starts from the same saved scenario seed.
+
+Single-scenario serving checks the shared world, task plans, collection report and selected scenario against the manifest. Use `agws validate --bundle` to verify the entire inventory and replay every scenario.
 
 The Python SDK also exports the async `generate_world`, `generate_tasks`, and `generate_scenarios` functions. A trusted caller can inspect and score an episode without a model:
 

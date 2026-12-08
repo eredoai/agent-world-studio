@@ -33,6 +33,11 @@ class _DomainToolsDraft(ContractModel):
             raise ValueError(
                 f"Propose update tools for these writable fields: {', '.join(missing)}"
             )
+        missing_create = set(domain.creatable_fields) - {
+            t.entity for t in self.tools if t.operation == "create"
+        }
+        if missing_create:
+            raise ValueError(f"Propose creation tools for {sorted(missing_create)}")
         return self
 
 
@@ -46,8 +51,11 @@ async def generate_domain_tools(
         __package__,
         "domain_tools.jinja2",
         context={
-            "domain_model": domain.model_dump(mode="json", exclude={"writable_fields"}),
+            "domain_model": domain.model_dump(
+                mode="json", exclude={"writable_fields", "creatable_fields"}
+            ),
             "writable_fields": domain.writable_fields,
+            "creatable_fields": domain.creatable_fields,
         },
         response_model=_DomainToolsDraft,
     )

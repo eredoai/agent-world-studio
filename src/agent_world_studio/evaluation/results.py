@@ -7,6 +7,7 @@ from .config import Backend, EvaluationConfig
 
 
 class SavedConfig(EvaluationConfig):
+    kind: Literal["evaluation_run"] = "evaluation_run"
     # Earlier run configurations only recorded the revision in results.json.
     bundle_revision: Sha256Digest | None = None
 

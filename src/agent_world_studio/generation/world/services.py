@@ -121,14 +121,31 @@ def discover_services(
             "Set application_mapping entries in the world YAML."
         )
 
-    preference_counts = [
-        sum(len(catalog.choices.get(category, [])) == 1 for category in preferred)
+    unambiguous = [
+        catalog
+        for catalog in unambiguous
+        if len({catalog.choices[c][0].app_id for c in required}) == len(required)
+    ]
+    if not unambiguous:
+        raise ValueError(
+            "Required application categories must resolve to distinct provider apps"
+        )
+
+    requested_categories = required | preferred
+    app_counts = [
+        len(
+            {
+                apps[0].app_id
+                for category, apps in catalog.choices.items()
+                if category in requested_categories and len(apps) == 1
+            }
+        )
         for catalog in unambiguous
     ]
-    best_count = max(preference_counts)
+    best_count = max(app_counts)
     winners = [
         catalog
-        for catalog, count in zip(unambiguous, preference_counts, strict=True)
+        for catalog, count in zip(unambiguous, app_counts, strict=True)
         if count == best_count
     ]
     if len(winners) != 1:
@@ -180,7 +197,7 @@ def discover_services(
 @dataclass(frozen=True)
 class _PlanConstraints:
     required: set[str]
-    available: set[str]
+    apps_by_category: dict[str, AppSpec]
 
 
 class _ServiceDraft(ContractModel):
@@ -211,7 +228,7 @@ class _ServicesDraft(ContractModel):
                 "Service plan validation requires the discovered categories"
             )
         categories = {service.category for service in self.services}
-        unavailable = categories - constraints.available
+        unavailable = categories - constraints.apps_by_category.keys()
         if unavailable:
             raise ValueError(
                 f"Unavailable application categories {sorted(unavailable)}"
@@ -220,6 +237,11 @@ class _ServicesDraft(ContractModel):
         if missing:
             raise ValueError(
                 f"Missing required application categories {sorted(missing)}"
+            )
+        apps = [constraints.apps_by_category[s.category].app_id for s in self.services]
+        if len(set(apps)) != len(apps):
+            raise ValueError(
+                f"Choose only one service per resolved provider app: {apps}"
             )
         return self
 
@@ -261,7 +283,7 @@ async def generate_services(
         settings=settings,
         validation_context=_PlanConstraints(
             required=set(business.applications.required),
-            available=set(discovery.apps_by_category),
+            apps_by_category=discovery.apps_by_category,
         ),
     )
     services = [

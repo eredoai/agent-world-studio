@@ -74,7 +74,7 @@ async def _serve(session: WorldSession, instruction: str | None = None) -> None:
 async def serve_scenario(path: Path, scenario_id: str) -> None:
     from .bundle import load_bundle
 
-    bundle = load_bundle(path)
+    bundle = load_bundle(path, scenario_id=scenario_id)
     with bundle.open_session(scenario_id) as session:
         await _serve(session, bundle.scenario(scenario_id).task.instruction)
 

@@ -1,13 +1,19 @@
 """Create SQLite business tables from a validated domain model."""
 
 import sqlite3
-from math import isfinite
 from collections.abc import Collection, Iterator, Sequence
 from contextlib import ExitStack, closing
 
 from pydantic import JsonValue
 
-from ..models import DomainField, DomainModel, EnumField, JsonObject, ReferenceField
+from ..models import (
+    DomainField,
+    DomainModel,
+    EnumField,
+    JsonObject,
+    ReferenceField,
+    valid_seed_value,
+)
 
 type DomainRows = dict[str, list[JsonObject]]
 
@@ -81,28 +87,14 @@ def _insert_rows(db: sqlite3.Connection, domain: DomainModel, rows: DomainRows) 
             )
 
 
-def valid_seed_value(spec: DomainField, value: JsonValue) -> bool:
-    if value is None:
-        return not spec.required
-    if spec.type == "boolean":
-        return isinstance(value, bool)
-    if spec.type == "integer":
-        return type(value) is int and -(2**63) <= value < 2**63
-    if spec.type == "number":
-        if type(value) is int:
-            return -(2**63) <= value < 2**63 and int(float(value)) == value
-        return isinstance(value, float) and isfinite(value)
-    if isinstance(spec, EnumField):
-        return value in spec.values
-    return isinstance(value, str)
-
-
 def _row_values(
     entity: str, fields: dict[str, DomainField], records: list[JsonObject]
 ) -> Iterator[tuple[JsonValue, ...]]:
     for index, record in enumerate(records, start=1):
-        if not isinstance(record.get("id"), str):
-            raise ValueError(f"Seed row {entity}[{index}] requires a string id")
+        if not isinstance(record.get("id"), str) or not record["id"].strip():
+            raise ValueError(
+                f"Seed row {entity}[{index}] requires a nonblank string id"
+            )
         unknown = record.keys() - fields.keys() - {"id"}
         if unknown:
             raise ValueError(

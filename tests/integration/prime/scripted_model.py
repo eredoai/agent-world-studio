@@ -82,6 +82,11 @@ if __name__ == "__main__":
         endpoint = urlsplit(pilot.base_url)
         bundle = load_bundle(pilot.bundle)
         ids = pilot.scenario_ids
+    elif "orchestrator" in config:
+        (source,) = config["orchestrator"]["train"]["source"]
+        endpoint = urlsplit(config["orchestrator"]["model"]["client"]["base_url"])
+        bundle = load_bundle(source["env"]["taskset"]["world_path"])
+        ids = source["select"]["include"]["ids"]
     else:
         endpoint = urlsplit(config["client"]["base_url"])
         bundle = load_bundle(config["env"]["taskset"]["world_path"])

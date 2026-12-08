@@ -12,7 +12,9 @@ from ..scenarios import (
     ScenarioValidationReport,
     ToolCall,
     EmailSent,
+    SlackMessageAdded,
     FieldEquals,
+    NewRecord,
     PreserveUnrelated,
     OrderedValues,
     RecordCount,
@@ -89,7 +91,7 @@ def validate_replays(
             target_ids = [
                 a.id
                 for a in artifacts.verifier.assertions
-                if isinstance(a, EmailSent)
+                if isinstance(a, (EmailSent, SlackMessageAdded, NewRecord))
                 or isinstance(a, FieldEquals)
                 and a.require_change
             ]

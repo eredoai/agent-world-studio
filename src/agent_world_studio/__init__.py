@@ -8,6 +8,7 @@ from .runtime.world import load_world
 from .verification import verify
 
 if TYPE_CHECKING:
+    from .generation.run import generate
     from .generation.state import generate_scenarios
     from .pipeline import generate_world
     from .runtime.revalidation import revalidate_scenarios
@@ -15,6 +16,10 @@ if TYPE_CHECKING:
 
 def __getattr__(name: str):
     # Runtime-only imports must work without HTTP or template dependencies.
+    if name == "generate":
+        from .generation.run import generate
+
+        return generate
     if name == "generate_scenarios":
         from .generation.state import generate_scenarios
 
@@ -31,6 +36,7 @@ def __getattr__(name: str):
 
 
 __all__ = [
+    "generate",
     "generate_world",
     "generate_tasks",
     "generate_scenarios",

@@ -1,3 +1,4 @@
+# The local server accepts `scripted` to replay the saved tool calls or `no-op` to return `Done`.
 model = "scripted"
 num_rollouts = 1
 output_dir = "outputs/evaluations/atlas"

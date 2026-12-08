@@ -1,5 +1,6 @@
 import asyncio
 import json
+from copy import deepcopy
 
 import pytest
 
@@ -85,3 +86,157 @@ def test_domain_tool_generation_repairs_invalid_json_and_missing_write_coverage(
     assert json_repair["messages"][-2]["content"] == "broken JSON"
     assert coverage_repair["messages"][-2]["content"] == incomplete
     assert "returns.contact_note" in coverage_repair["messages"][-1]["content"]
+
+
+def test_scenario_repairs_branch_bounds_and_missing_evidence_fields(
+    model_settings, atlas_world_dir
+):
+    import httpx
+    from agent_world_studio.generation.state.records import (
+        ContentRequest,
+        ScenarioContent,
+        layout_for,
+        plan_branch,
+    )
+    from agent_world_studio.llm.client import OpenAICompatibleGenerator
+    from agent_world_studio.models import ScalarField
+    from agent_world_studio.task_plans import TaskPlans
+    from pathlib import Path
+
+    domain = DomainModel.model_validate_json(
+        (atlas_world_dir / "domain_model.json").read_bytes()
+    )
+    domain.entities["orders"].fields["units"] = ScalarField(
+        type="integer", required=True
+    )
+    plan = (
+        TaskPlans.model_validate_json(
+            (
+                Path(__file__).parents[1]
+                / "fixtures/task_plans/atlas_logistics/tasks.json"
+            ).read_bytes()
+        )
+        .families[0]
+        .plans[0]
+    )
+    effect = plan.outcome_intents[0]
+    effect.condition.source.field = "units"
+    effect.condition.equals = 3
+    layout = layout_for(domain, plan)
+    layout.branch = plan_branch(domain, layout.entities, effect, 1, "sample")
+    request = ContentRequest(
+        domain, layout, {"request", "confirmation"}, plan, "sample", 1
+    )
+    good = {
+        "records": {"order": {"status": "paid"}, "_related_customers": {"name": "Sam"}},
+        "evidence": {
+            "request": "Pack {{order.units}} items",
+            "confirmation": "Received",
+        },
+        "sampling": [
+            {
+                "name": "size",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4,
+                "bindings": [{"role": "order", "field": "units"}],
+            }
+        ],
+    }
+    bad_bounds = deepcopy(good)
+    bad_bounds["sampling"][0]["maximum"] = 2
+    bad_field = deepcopy(good)
+    bad_field["evidence"]["request"] = "{{order.missing}}"
+    responses = iter([bad_bounds, bad_field, good])
+    repairs = []
+
+    def complete(request):
+        repairs.append(json.loads(request.content)["messages"][-1]["content"])
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": json.dumps(next(responses))}}]},
+        )
+
+    async def generate():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(complete)) as client:
+            return await OpenAICompatibleGenerator(client).generate(
+                system_prompt="Author",
+                user_prompt="Generate",
+                response_model=ScenarioContent,
+                settings=model_settings,
+                validation_context=request,
+            )
+
+    content = asyncio.run(generate())
+    assert "outside sampling group" in repairs[1]
+    assert "unavailable scalar order.missing" in repairs[2]
+    assert content._materialized.evidence["request"] == "Pack 3 items"
+    from dataclasses import replace
+    from pydantic import ValidationError
+    from agent_world_studio.chronology import ChronologyRule
+
+    rule = ChronologyRule.model_validate(
+        {
+            "id": "order_date",
+            "entity": "orders",
+            "when": {"field": "status", "equals": "paid"},
+            "date_field": "note",
+            "relation": "before_clock_date",
+        }
+    )
+    dated = replace(request, chronology=(rule,))
+    binding = {"role": "order", "field": "note", "format": "datetime"}
+    good["sampling"].append(
+        {
+            "type": "date",
+            "name": "date",
+            "minimum": -2,
+            "maximum": -1,
+            "bindings": [binding],
+        }
+    )
+    with pytest.raises(ValidationError, match="Use date format"):
+        ScenarioContent.model_validate(good, context=dated)
+    binding["format"] = "date"
+    assert (
+        len(
+            ScenarioContent.model_validate(good, context=dated)._materialized.facts[
+                "order"
+            ]["note"]
+        )
+        == 10
+    )
+
+
+def test_transient_requests_retry_with_configured_timeout(model_settings):
+    import httpx
+    from agent_world_studio.llm.client import GenerationError, OpenAICompatibleGenerator
+    from agent_world_studio.models import ScaleSpec
+
+    attempts = []
+    model_settings.timeout_seconds = 240
+
+    def respond(request):
+        attempts.append(request.extensions["timeout"]["read"])
+        if len(attempts) == 1:
+            return httpx.Response(429, headers={"Retry-After": "0"})
+        return httpx.Response(
+            401,
+            json={
+                "error": {"code": "invalid_api_key", "message": "private credential"}
+            },
+        )
+
+    async def generate():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            await OpenAICompatibleGenerator(client).generate(
+                system_prompt="Author",
+                user_prompt="Generate",
+                response_model=ScaleSpec,
+                settings=model_settings,
+            )
+
+    with pytest.raises(GenerationError, match="HTTP 401") as error:
+        asyncio.run(generate())
+    assert attempts == [240, 240] and "private credential" not in str(error.value)
+    assert "invalid_api_key" in str(error.value)

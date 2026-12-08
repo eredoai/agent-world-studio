@@ -1,5 +1,7 @@
 import json
 import os
+from contextlib import ExitStack
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -75,16 +77,24 @@ def run_inspect(
         strict_tools=False,
     )
     episodes = []
-    for scenario_id in config.scenario_ids:
-        with open_episode(bundle, scenario_id) as episode:
-            (log,) = inspect_eval(
-                _task(episode, config),
+    limit = config.max_concurrency or 1
+    for batch in batched(config.scenario_ids, limit):
+        with ExitStack() as sessions:
+            tasks = [
+                _task(sessions.enter_context(open_episode(bundle, key)), config)
+                for key in batch
+            ]
+            logs = inspect_eval(
+                tasks,
                 model=model,
+                max_tasks=limit,
                 log_dir=str(directory),
                 display="none",
                 retry_on_error=0,
                 score_on_error=False,
             )
+        for log in logs:
+            scenario_id = log.eval.task
             if log.status != "success" or not log.samples:
                 reason = log.error.message if log.error else log.status
                 raise ValueError(f"Inspect failed for {scenario_id}: {reason}")

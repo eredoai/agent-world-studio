@@ -8,7 +8,7 @@ from scenario_fixtures import FixtureGenerator
 from agent_world_studio.app_providers import list_providers
 from agent_world_studio.config import parse_world_config
 from agent_world_studio.generation.state import _scenario
-from agent_world_studio.generation.state.records import ScenarioContent
+from agent_world_studio.generation.state.records import ContentRequest, ScenarioContent
 from agent_world_studio.runtime.bundle import load_bundle
 from agent_world_studio.runtime.world import load_world
 from agent_world_studio.scenarios import BundleValidationReport, EmailSent, FieldEquals
@@ -16,7 +16,264 @@ from agent_world_studio.task_plans import TaskPlans
 from agent_world_studio.verification import validate_replays
 
 pytestmark = pytest.mark.provider
+
+
+def test_email_side_effect_uses_another_recipient_even_for_reserved_address(
+    generated_bundle, reviewed_task_plans
+):
+    from agent_world_studio.generation.state import NegativeCase, NegativeRequest
+    from agent_world_studio.generation.state.reference import build_solution
+    from agent_world_studio.verification.replay import call
+    from agent_world_studio.verification import verify
+    from pydantic import ValidationError
+
+    family = TaskPlans.model_validate_json(
+        (reviewed_task_plans / "tasks.json").read_bytes()
+    ).families[1]
+    plan = family.plans[0]
+    bundle = load_bundle(generated_bundle)
+    item = bundle.scenario(plan.id + "-v001")
+    address = "unrelated@example.test"
+    item.provider_seed["gmail"]["messages"][0]["from_"] = address
+    item.verifier.assertions[0].recipient = address
+    with bundle.world.open_session(
+        domain_seed=item.domain_rows,
+        provider_seed=item.provider_seed,
+        allowed_tool_ids=plan.allowed_tool_ids,
+    ) as session:
+        before = session.state()
+        solution = build_solution(
+            world=bundle.world,
+            plan=plan,
+            effect=plan.outcome_intents[0],
+            ids=item.references["roles"],
+            session=session,
+            wrong_value="incorrect",
+            distractor_id="unused",
+        )
+        for action in solution.side_effect_actions:
+            call(session, action)
+        score = verify(scenario=item, initial=before, final=session.state())
+        assert {a.id for a in score.assertions if not a.passed} == {"unrelated_state"}
+    with pytest.raises(ValidationError, match="differ"):
+        NegativeCase.model_validate(
+            {"wrong_value": " paid "}, context=NegativeRequest(" paid ", None)
+        )
+    assert (
+        NegativeCase.model_validate(
+            {"wrong_value": "paid"}, context=NegativeRequest(" paid ", None)
+        ).wrong_value
+        == "paid"
+    )
+
+
+def test_concurrent_variants_preserve_sequential_seeds_and_replay_results(
+    generated_bundle, reviewed_task_world, reviewed_task_plans, tmp_path
+):
+    import yaml
+    from agent_world_studio.generation.state import generate_scenarios
+
+    config = yaml.safe_load(
+        (FIXTURES.parents[1] / "configs/examples/logistics.yaml").read_bytes()
+    )
+    config["scenarios"] = {"variants_per_plan": 2, "max_concurrency": 2}
+    config_path = tmp_path / "parallel.yaml"
+    config_path.write_text(yaml.safe_dump(config))
+
+    class Rendezvous(FixtureGenerator):
+        active = 0
+        peak = 0
+        ready = asyncio.Event()
+
+        async def generate(self, *, response_model, **settings):
+            if response_model is ScenarioContent:
+                self.active += 1
+                self.peak = max(self.peak, self.active)
+                if self.active == 2:
+                    self.ready.set()
+                await asyncio.wait_for(self.ready.wait(), 3)
+                self.active -= 1
+            return await super().generate(response_model=response_model, **settings)
+
+    generator = Rendezvous()
+    root = asyncio.run(
+        generate_scenarios(
+            world_path=reviewed_task_world,
+            plans_path=reviewed_task_plans,
+            config=config_path,
+            output_dir=tmp_path / "parallel",
+            generator=generator,
+        )
+    )
+    parallel, serial = load_bundle(root), load_bundle(generated_bundle)
+    assert generator.peak == 2
+    assert parallel.background == serial.background
+    assert parallel.manifest.scenario_ids == serial.manifest.scenario_ids
+    assert (
+        parallel.report.accepted == serial.report.accepted
+        and parallel.report.rejected == 0
+    )
+    for key in serial.manifest.scenario_ids:
+        left, right = parallel.scenario(key), serial.scenario(key)
+        assert left.scenario.state_revision == right.scenario.state_revision
+        assert [(r.case, r.score) for r in left.validation_report.replays] == [
+            (r.case, r.score) for r in right.validation_report.replays
+        ]
+
+
+def test_bundle_and_dashboard_check_the_same_scenario_files(generated_bundle, tmp_path):
+    from agent_world_studio.dashboard.loaders import BundleError
+    from agent_world_studio.dashboard.stages import read_bundle, read_scenario
+    from agent_world_studio.runtime.bundle import publish_bundle
+
+    root = copytree(generated_bundle, tmp_path / "bundle")
+    bundle = load_bundle(root)
+    key = bundle.manifest.scenario_ids[0]
+    (root / "manifest.json").unlink()
+    (root / "scenarios" / ".DS_Store").touch()
+    scenario_dir = root / "scenarios" / key
+    (scenario_dir / ".before").touch()
+    publish_bundle(root, bundle.report)
+    assert load_bundle(root).manifest.scenario_ids == bundle.manifest.scenario_ids
+    view = read_bundle(root)
+    assert read_scenario(view, key)[0] == scenario_dir
+    other = bundle.manifest.scenario_ids[1]
+    picked = load_bundle(root, scenario_id=other)
+    assert picked.scenario(other) == bundle.scenario(other)
+    with pytest.raises(ValueError, match="requested revision"):
+        load_bundle(root, scenario_id=other, expected_revision="0" * 64)
+    (scenario_dir / ".after").touch()
+    with pytest.raises(BundleError, match="inventory"):
+        read_scenario(view, key)
+    with pytest.raises(ValueError, match="inventory"):
+        load_bundle(root)
+    with pytest.raises(ValueError, match="inventory"):
+        load_bundle(root, scenario_id=key)
+    assert load_bundle(root, scenario_id=other).scenario(other) == picked.scenario(
+        other
+    )
+    (root / "world" / ".extra").touch()
+    with pytest.raises(ValueError, match="inventory"):
+        load_bundle(root, scenario_id=other)
+
+
+def test_evaluation_persists_backend_exceptions_and_rejects_secret_urls(
+    generated_bundle, tmp_path, monkeypatch
+):
+    import json
+    from pydantic import ValidationError
+    from agent_world_studio.evaluation.config import EvaluationConfig
+    from agent_world_studio.evaluation.run import evaluate
+
+    key = load_bundle(generated_bundle).manifest.scenario_ids[0]
+    settings = dict(
+        backend="inspect-ai",
+        bundle=generated_bundle,
+        scenario_ids=[key],
+        model="model",
+        base_url="http://localhost/v1",
+        output_dir=tmp_path,
+    )
+    for url in (
+        "https://user:secret@example.test/v1",
+        "https://example.test/?key=secret",
+    ):
+        with pytest.raises(ValidationError, match="base_url") as error:
+            EvaluationConfig.model_validate(settings | {"base_url": url})
+        assert "secret" not in str(error.value)
+
+    def fail(*args):
+        raise RuntimeError("private backend detail")
+
+    monkeypatch.setattr("agent_world_studio.evaluation.run._run", fail)
+    with pytest.raises(RuntimeError, match="private backend detail"):
+        evaluate(EvaluationConfig(**settings))
+    (failure,) = tmp_path.glob("*/failure.json")
+    assert json.loads(failure.read_bytes()) == {
+        "backend": "inspect-ai",
+        "error": "RuntimeError",
+    }
+    assert not (failure.parent / "results.json").exists()
+
+
 FIXTURES = Path(__file__).parents[1] / "fixtures"
+
+
+@pytest.mark.parametrize("action", ["send_email_1", "reply_email_1"])
+def test_new_email_plan_scores_standalone_answer_through_real_mailbox(
+    reviewed_task_world, reviewed_task_plans, action
+):
+    from pydantic import ValidationError
+    from agent_world_studio.generation.state import NegativeCase, NegativeRequest
+    from agent_world_studio.generation.tasks.capabilities import PlanningContracts
+    from agent_world_studio.generation.tasks.choices import FamilyMenu, PlanChoice
+    from agent_world_studio.generation.tasks.validation import check_plan
+    from agent_world_studio.verification import verify
+    from agent_world_studio.verification.replay import call
+
+    world = load_world(reviewed_task_world)
+    contracts = PlanningContracts.from_world(world)
+    family = TaskPlans.model_validate_json(
+        (reviewed_task_plans / "tasks.json").read_bytes()
+    ).families[1]
+    menu = FamilyMenu(contracts, family)
+    choice = PlanChoice(
+        goal="Tell the requester the order status.",
+        action=action,
+        recipient_from="gmail_1_primary.sender",
+        value_from="record_1.status",
+    )
+    plan = menu.compile(choice, "tell_requester")
+    check_plan(contracts, family, plan)
+    assert plan.outcome_intents[0].body_match == "standalone"
+    assert "greeting and sign-off" in plan.instruction_template
+    exact = menu.compile(
+        choice.model_copy(update={"body_match": "exact"}), "copy_status"
+    )
+    assert "entire message body" in exact.instruction_template
+    config = parse_world_config(
+        (FIXTURES.parents[1] / "configs/examples/logistics.yaml").read_bytes()
+    )
+    report = BundleValidationReport(
+        status="unverified",
+        attempted=0,
+        accepted=0,
+        rejected=0,
+        families=[],
+        rejections={},
+        model_versions={},
+        prompt_versions={},
+        seed=42,
+    )
+    case = asyncio.run(
+        _scenario(world, family, plan, 1, config, FixtureGenerator(), report)
+    )
+    target = case.verifier.assertions[0]
+    assert isinstance(target, EmailSent) and target.body_match == "standalone"
+    assert target.body == "paid"
+    greeting = "Hi there,\n\npaid\n\nBest regards,\nAtlas Dispatch"
+    with pytest.raises(ValidationError, match="must differ"):
+        NegativeCase.model_validate(
+            {"wrong_value": greeting},
+            context=NegativeRequest("paid", None, "standalone"),
+        )
+    with world.open_session(
+        domain_seed=case.domain_rows,
+        provider_seed=case.provider_seed,
+        allowed_tool_ids=plan.allowed_tool_ids,
+    ) as session:
+        before = session.state()
+        *reads, send = case.reference_solution.actions
+        for read in reads:
+            call(session, read)
+        call(
+            session,
+            send.model_copy(update={"arguments": send.arguments | {"body": greeting}}),
+        )
+        after = session.state()
+        assert verify(scenario=case, initial=before, final=after).score == 1
+        target.body_match = "exact"
+        assert verify(scenario=case, initial=before, final=after).score == 0
 
 
 @pytest.mark.parametrize(
@@ -75,7 +332,8 @@ def test_scenario_binds_readable_facts_and_scores_replay_controls(
 
 
 @pytest.mark.subprocess_provider
-def test_env0_evidence_and_exact_recipient_scoring():
+@pytest.mark.parametrize("body", ["Dock four.", "Café\r\n\r\n"])
+def test_env0_evidence_and_exact_recipient_scoring(body, monkeypatch):
     from contextlib import closing
 
     from agent_world_studio.app_providers import get_provider
@@ -96,6 +354,23 @@ def test_env0_evidence_and_exact_recipient_scoring():
     if not any(p.available and p.id == "env0" for p in list_providers()):
         pytest.skip("Install env0 for real scenario replay")
     provider = get_provider("env0")
+    import subprocess
+
+    spawn = subprocess.Popen
+    launched = []
+    monkeypatch.setenv("GENERATION_API_KEY", "test-generation-secret")
+    monkeypatch.setenv("EVAL_API_KEY", "test-evaluation-secret")
+
+    def launch(*args, **kwargs):
+        environment = kwargs["env"]
+        assert (
+            "GENERATION_API_KEY" not in environment
+            and "EVAL_API_KEY" not in environment
+        )
+        launched.append(args[0])
+        return spawn(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
     services = ServicesSpec(
         services=[
             ServiceSpec(
@@ -133,6 +408,7 @@ def test_env0_evidence_and_exact_recipient_scoring():
     config = ResolvedProviderConfig(provider=provider.id, version=provider.version)
     with closing(provider.create(config, services.services, seed)) as session:
         start = {"domain": {}, "provider": session.state()}
+        assert len(launched) == 2
         for role, app, tool, args in (
             (
                 "request",
@@ -154,15 +430,25 @@ def test_env0_evidence_and_exact_recipient_scoring():
         verifier = VerifierSpec(
             provider=provider.id,
             assertions=[
-                EmailSent(id="reply", recipient=recipient, body="Dock four."),
+                EmailSent(id="reply", recipient=recipient, body=body),
                 PreserveUnrelated(id="preserve"),
             ],
         )
         assert verify(verifier=verifier, initial=start, final=start).score == 0
+        framed = f"Hi there,\n\n{body}\n\nBest regards,\nDispatch"
+        assert session.execute(
+            "gmail_send_email", {"to": recipient, "subject": "Delivery", "body": framed}
+        ).success
+        snapshot = {"domain": {}, "provider": session.state()}
+        assert verify(verifier=verifier, initial=start, final=snapshot).score == 0
+        verifier.assertions[0].body_match = "standalone"
+        assert verify(verifier=verifier, initial=start, final=snapshot).score == 1
+        verifier.assertions[0].body_match = "exact"
+        session.reset()
         assert isinstance(
             session.execute(
                 "gmail_send_email",
-                {"to": recipient, "subject": "Delivery", "body": "Dock four."},
+                {"to": recipient, "subject": "Delivery", "body": body},
             ),
             ToolSuccess,
         )
@@ -259,6 +545,17 @@ def test_generate_relocate_and_replay_a_reply_only_bundle(
         "wrong_outcome": 0,
         "unrelated_mutation": 0,
     }
+    target, extra = item.reference_solution.side_effect_actions[-2:]
+    threads = {m["id"]: m["thread_id"] for m in item.provider_seed["gmail"]["messages"]}
+    assert (
+        threads[target.arguments["message_id"]]
+        != threads[extra.arguments["message_id"]]
+    )
+    assert extra.arguments["message_id"] not in item.task.instruction
+    unrelated = next(
+        r for r in item.validation_report.replays if r.case == "unrelated_mutation"
+    )
+    assert {a.id for a in unrelated.assertions if not a.passed} == {"unrelated_state"}
     ready = Barrier(2, timeout=10)
 
     def episode(mutate: bool) -> int:
@@ -313,11 +610,13 @@ def test_generate_relocate_and_replay_a_reply_only_bundle(
         load_bundle(moved)
 
 
+@pytest.mark.parametrize("date_format", ["date", "datetime"])
 def test_declared_chronology_generation_and_offline_republication(
     reviewed_task_world: Path,
     reviewed_task_plans: Path,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    date_format: str,
 ):
     import json
     import yaml
@@ -340,6 +639,8 @@ def test_declared_chronology_generation_and_offline_republication(
         "date_field": "note",
         "relation": "before_clock_date",
     }
+    if date_format == "datetime":
+        rule["format"] = date_format
     config = yaml.safe_load(
         (FIXTURES.parents[1] / "configs/examples/logistics.yaml").read_bytes()
     )
@@ -364,7 +665,7 @@ def test_declared_chronology_generation_and_offline_republication(
             if rule["id"] in settings["user_prompt"]:
                 assert "scenario_clock" in settings["user_prompt"]
                 assert "before_clock_date" in settings["user_prompt"]
-            _, layout, _ = validation_context
+            layout = validation_context.layout
             content.records["order"].pop("note")
             offset = 1 if layout.branch and not layout.branch.matches else -1
             values = content.model_dump()
@@ -374,7 +675,9 @@ def test_declared_chronology_generation_and_offline_republication(
                     "type": "date",
                     "minimum": offset,
                     "maximum": offset,
-                    "bindings": [{"role": "order", "field": "note"}],
+                    "bindings": [
+                        {"role": "order", "field": "note", "format": date_format}
+                    ],
                 }
             ]
             return response_model.model_validate(values, context=validation_context)
@@ -453,8 +756,13 @@ def test_declared_chronology_generation_and_offline_republication(
         source.report.seed,
         source.report.generation,
     )
+    required = (
+        "an ISO date"
+        if date_format == "date"
+        else "a timezone-aware ISO timestamp with a UTC date"
+    )
     assert (
-        "expected an ISO date before"
+        f"expected {required} before"
         in reviewed.report.rejections["dispatch_note_001-v002"]
     )
     proof = reviewed.scenario(
@@ -494,8 +802,12 @@ def test_declared_chronology_generation_and_offline_republication(
         )
 
 
+@pytest.mark.parametrize("concurrency", [1, 2])
 def test_invalid_scenario_does_not_hide_provider_outage(
-    reviewed_task_world: Path, reviewed_task_plans: Path, tmp_path: Path
+    reviewed_task_world: Path,
+    reviewed_task_plans: Path,
+    tmp_path: Path,
+    concurrency: int,
 ) -> None:
     import json
     import yaml
@@ -506,7 +818,7 @@ def test_invalid_scenario_does_not_hide_provider_outage(
         async def generate(self, *, response_model, validation_context, **settings):
             if (
                 response_model is ScenarioContent
-                and "confirmation" in validation_context[2]
+                and "confirmation" in validation_context.evidence_roles
             ):
                 raise InvalidModelResponse(
                     "Invalid dispatch facts after bounded repair"
@@ -518,13 +830,24 @@ def test_invalid_scenario_does_not_hide_provider_outage(
             )
 
     class UnavailableEndpoint:
+        def __init__(self):
+            self.calls = 0
+            self.waiting = 0
+
         async def generate(self, **kwargs):
+            self.calls += 1
+            if concurrency > 1 and self.calls == 1:
+                self.waiting += 1
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    self.waiting -= 1
             raise GenerationError("Could not reach model endpoint")
 
     data = yaml.safe_load(
         (FIXTURES.parents[1] / "configs/examples/logistics.yaml").read_bytes()
     )
-    data["scenarios"] = {"variants_per_plan": 1}
+    data["scenarios"] = {"variants_per_plan": 1, "max_concurrency": concurrency}
     cfg = tmp_path / "world.yaml"
     cfg.write_text(yaml.safe_dump(data))
     inputs = dict(
@@ -542,14 +865,13 @@ def test_invalid_scenario_does_not_hide_provider_outage(
     }
     assert (partial / "manifest.json").exists()
     failed = tmp_path / "outage"
+    endpoint = UnavailableEndpoint()
     with pytest.raises(GenerationError, match="endpoint"):
-        asyncio.run(
-            generate_scenarios(
-                **inputs, output_dir=failed, generator=UnavailableEndpoint()
-            )
-        )
+        asyncio.run(generate_scenarios(**inputs, output_dir=failed, generator=endpoint))
     report = json.loads((failed / "validation_report.json").read_bytes())
     assert report["status"] == "failed" and report["rejected"] == 0
+    assert report["errors"] == ["Could not reach model endpoint"]
+    assert endpoint.waiting == 0 and endpoint.calls == concurrency
     assert not (failed / "manifest.json").exists()
 
 
@@ -691,7 +1013,9 @@ def test_nullable_branch_reads_the_actual_initial_value(atlas_world_dir: Path):
             "records": records,
             "evidence": {"request": "Dock 1", "confirmation": "Dock 2"},
         },
-        context=(domain, layout, {"request", "confirmation"}),
+        context=ContentRequest(
+            domain, layout, {"request", "confirmation"}, plan, "nullable-branch", 2
+        ),
     )
     _, _, facts = business_rows(
         domain, plan, layout, content, "nullable-branch", variant=2
@@ -740,7 +1064,7 @@ def test_atlas_materializes_linked_amounts_dates_and_message_facts(atlas_bundle:
                     validation_context=validation_context,
                     **settings,
                 )
-            _, layout, _ = validation_context
+            layout = validation_context.layout
             records = {
                 role: {"status": "paid", "note": "Awaiting details"}
                 if entity == "orders"
@@ -837,6 +1161,10 @@ def test_atlas_materializes_linked_amounts_dates_and_message_facts(atlas_bundle:
             date.fromisoformat(target["due"]) - date.fromisoformat(target["issued"])
         ).days == 14
         assert Decimal(str(target["invoice_total"])) * 100 == target["total_cents"]
+        ordering = [a for a in item.verifier.assertions if a.type == "ordered_values"]
+        assert [(a.earlier.field, a.later.field) for a in ordering] == [
+            ("issued", "due")
+        ]
         assert 1100 <= target["total_cents"] <= 9900
         amounts.append(target["invoice_total"])
         messages = item.provider_seed["gmail"]["messages"]
@@ -895,7 +1223,9 @@ def test_false_enum_branch_preserves_authoritative_record_and_native_evidence(
             "confirmation": "Please confirm the delivery time.",
         },
     }
-    context = (domain, layout, {"request", "confirmation"})
+    context = ContentRequest(
+        domain, layout, {"request", "confirmation"}, plan, "invoice", 2
+    )
     content = ScenarioContent.model_validate(proposal, context=context)
     _, ids, facts = business_rows(
         domain, plan, layout, content, seed="invoice", variant=2

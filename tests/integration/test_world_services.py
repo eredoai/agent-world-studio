@@ -232,7 +232,75 @@ def test_missing_required_app_stops_service_planning(tmp_path: Path) -> None:
     run = RunStatus.model_validate_json((output / "run_status.json").read_bytes())
     assert run.state == "failed" and "payroll" in run.errors[0]
     assert generator.plans_requested == 0
+    assert not (output / "company.json").exists()
     assert not (output / "manifest.json").exists()
+
+
+def test_duplicate_app_rejected_in_service_proposals_and_saved_world(
+    tmp_path, atlas_world_dir
+):
+    config = write_world_config(tmp_path / "world.yaml", "logistics", "services")
+    spec = ServicesSpec.model_validate_json(
+        (atlas_world_dir / "services.json").read_bytes()
+    )
+    duplicate = spec.services[0].model_copy(update={"id": "second_mail"})
+    with pytest.raises(ValueError, match="one service per world"):
+        ServicesSpec(services=[*spec.services, duplicate])
+    data = yaml.safe_load(config.read_text())
+    data["application_mapping"]["inbox"] = {
+        "provider": "automationbench",
+        "app": "gmail",
+    }
+    config.write_text(yaml.safe_dump(data))
+    services = [
+        {"id": name, "category": category, "purpose": name}
+        for name, category in [
+            ("support", "email"),
+            ("billing", "inbox"),
+            ("chat", "team_messaging"),
+        ]
+    ]
+    generator = FixedGenerator(
+        company_profile("Atlas", "dispatch", "schedule_shipments"),
+        {"services": services},
+    )
+    with pytest.raises(ValueError, match="one service per resolved provider app"):
+        asyncio.run(
+            generate_world(
+                config=config, output_dir=tmp_path / "out", generator=generator
+            )
+        )
+
+
+def test_provider_selection_counts_distinct_usable_preferred_apps(tmp_path: Path):
+    from agent_world_studio.app_providers import list_providers
+    from agent_world_studio.generation.world.services import discover_services
+
+    if not any(p.id == "env0" and p.available for p in list_providers()):
+        pytest.skip("Install env0 to compare both real provider catalogs")
+    path = write_world_config(tmp_path / "world.yaml", "logistics", "services")
+    config = yaml.safe_load(path.read_bytes())
+    config["providers"] = {"automationbench": {}, "env0": {}}
+    config["business"]["applications"] = {
+        "preferred": [
+            "support_mail",
+            "billing_mail",
+            "dispatch_mail",
+            "email",
+            "team_messaging",
+        ],
+    }
+    config["application_mapping"] = {
+        category: {"provider": "automationbench", "app": "gmail"}
+        for category in ("support_mail", "billing_mail", "dispatch_mail")
+    }
+    world = parse_world_config(yaml.safe_dump(config).encode())
+    discovery = discover_services(world.business, world)
+    assert discovery.provider.id == "env0"
+    assert {app.app_id for app in discovery.apps_by_category.values()} == {
+        "gmail",
+        "slack",
+    }
 
 
 @pytest.mark.parametrize(
@@ -363,14 +431,9 @@ def test_domain_generation_rejects_writes_without_an_entity_description(
     assert not (output / "domain_model.json").exists()
 
 
-@pytest.mark.parametrize(
-    ("checkpoint", "status"), [("domain-tools", "unverified"), ("runtime", "passed")]
-)
-def test_tools_checkpoint_writes_loadable_definitions(
-    tmp_path: Path,
-    checkpoint: WorldGenerationCheckpoint,
-    status: str,
-) -> None:
+def retail_returns_inputs(
+    tmp_path: Path, checkpoint: WorldGenerationCheckpoint
+) -> tuple[Path, FixedGenerator]:
     config = write_world_config(
         tmp_path / "world.yaml",
         "retail",
@@ -431,6 +494,18 @@ def test_tools_checkpoint_writes_loadable_definitions(
             ]
         },
     )
+    return config, generator
+
+
+@pytest.mark.parametrize(
+    ("checkpoint", "status"), [("domain-tools", "unverified"), ("runtime", "passed")]
+)
+def test_tools_checkpoint_writes_loadable_definitions(
+    tmp_path: Path,
+    checkpoint: WorldGenerationCheckpoint,
+    status: str,
+) -> None:
+    config, generator = retail_returns_inputs(tmp_path, checkpoint)
     output = asyncio.run(
         generate_world(
             config=config,
@@ -489,6 +564,263 @@ def test_tools_checkpoint_writes_loadable_definitions(
             assert session.state()["domain"]["returns"] == [
                 {"id": "R1", "handling_note": "Package checked", "status": "received"}
             ]
+
+
+def retail_task_replies() -> dict[type[BaseModel], JsonObject]:
+    from agent_world_studio.generation.state import NegativeCase
+    from agent_world_studio.generation.state.records import ScenarioContent
+    from agent_world_studio.generation.tasks.generate import (
+        FamilyProposals,
+        ProposedPlan,
+    )
+
+    return {
+        FamilyProposals: {
+            "families": [
+                {
+                    "id": "return_notes",
+                    "description": "Record handling instructions received by email.",
+                    "business_process_id": "help_customers",
+                    "required_entities": ["returns"],
+                    "required_services": ["mail"],
+                    "required_capabilities": ["read email", "update handling note"],
+                    "reasoning_dimensions": ["cross_service_retrieval"],
+                    "state_requirement_templates": ["return and customer email"],
+                    "outcome_intents": ["handling note updated"],
+                }
+            ]
+        },
+        ProposedPlan: {
+            "goal": "Record the customer's return handling instructions.",
+            "action": "update_record_1.handling_note",
+            "value_from": "gmail_1_primary.content",
+        },
+        ScenarioContent: {
+            "records": {"record_1": {"status": "received", "handling_note": "Pending"}},
+            "evidence": {"gmail_1_primary": "Keep original packaging."},
+        },
+        NegativeCase: {"wrong_value": "Discard original packaging."},
+    }
+
+
+def test_unified_bundle_publishes_and_revalidates_a_creation_and_slack_reply(tmp_path):
+    from agent_world_studio import generate, load_bundle
+    from agent_world_studio.generation.state.records import ScenarioContent
+    from agent_world_studio.generation.tasks.generate import (
+        FamilyProposals,
+        ProposedPlan,
+    )
+    from agent_world_studio.runtime.revalidation import revalidate_scenarios
+
+    config, author = retail_returns_inputs(tmp_path, "runtime")
+    settings = yaml.safe_load(config.read_text())
+    settings["business"]["entities"] = [
+        {
+            "returns": "Staff may create returns with status and handling note and edit the handling note."
+        }
+    ]
+    settings["tasks"] = {"families": 1, "plans_per_family": 1}
+    settings["scenarios"] = {"variants_per_plan": 1}
+    config.write_text(yaml.safe_dump(settings))
+    author.domain["creatable_fields"] = {"returns": ["status", "handling_note"]}
+    author.tools["tools"].append(
+        {
+            "id": "returns.create",
+            "operation": "create",
+            "entity": "returns",
+            "write_fields": ["status", "handling_note"],
+            "read_fields": ["id", "status", "handling_note"],
+        }
+    )
+    responses = retail_task_replies()
+    responses[FamilyProposals]["families"][0]["required_services"] = ["chat"]
+    responses[ProposedPlan] = {
+        "goal": "Open a follow-up return and confirm its status in the discussion.",
+        "action": "create_returns.create.handling_note",
+        "value_from": "slack_1_primary.content",
+        "fields_from": {"status": "record_1.status"},
+        "then": [{"action": "reply_slack_1_primary", "value_from": "record_1.status"}],
+    }
+    responses[ScenarioContent]["evidence"] = {
+        "slack_1_primary": "Check the packing slip."
+    }
+
+    class Author:
+        async def generate(self, *, response_model, validation_context=None, **kwargs):
+            if response_model in responses:
+                return response_model.model_validate(
+                    responses[response_model], context=validation_context
+                )
+            return await author.generate(
+                response_model=response_model,
+                validation_context=validation_context,
+                **kwargs,
+            )
+
+    def review(world_path, revision):
+        world = load_world(world_path)
+        assert world.domain.creatable_fields == {"returns": ["status", "handling_note"]}
+        assert "returns.create" in {tool.id for tool in world.catalog.tools}
+        return revision
+
+    original = generate(
+        config=config,
+        output_dir=tmp_path / "published",
+        generator=Author(),
+        review_permissions=review,
+    )
+    offline = revalidate_scenarios(
+        bundle_path=original, config=config, output_dir=tmp_path / "revalidated"
+    )
+    for path in [original, offline]:
+        bundle = load_bundle(path)
+        (key,) = bundle.manifest.scenario_ids
+        item = bundle.scenario(key)
+        assert [a.type for a in item.verifier.assertions[:2]] == [
+            "new_record",
+            "slack_message_added",
+        ]
+        assert [r.score for r in item.validation_report.replays] == [1, 0, 0, 0]
+
+
+def test_generated_world_to_replayed_retail_return(tmp_path: Path) -> None:
+    from agent_world_studio import (
+        generate,
+        generate_scenarios,
+        generate_tasks,
+        load_bundle,
+    )
+    from agent_world_studio.runtime.world import approve_world_permissions
+    from agent_world_studio.verification import validate_replays
+
+    config, author = retail_returns_inputs(tmp_path, "runtime")
+    settings = yaml.safe_load(config.read_bytes())
+    settings["tasks"] = {"families": 1, "plans_per_family": 1}
+    settings["scenarios"] = {"variants_per_plan": 1}
+    config.write_text(yaml.safe_dump(settings))
+    responses = retail_task_replies()
+
+    class RetailResponses:
+        async def generate(self, *, response_model, validation_context=None, **kwargs):
+            if response_model not in responses:
+                return await author.generate(
+                    response_model=response_model,
+                    validation_context=validation_context,
+                    **kwargs,
+                )
+            return response_model.model_validate(
+                responses[response_model], context=validation_context
+            )
+
+    world = asyncio.run(
+        generate_world(config=config, output_dir=tmp_path / "world", generator=author)
+    )
+    plans = tmp_path / "plans"
+    runner = RetailResponses()
+
+    async def plan() -> Path:
+        return await generate_tasks(
+            config=config, world_path=world, output_dir=plans, generator=runner
+        )
+
+    with pytest.raises(ValueError, match="reviewed for this exact revision"):
+        asyncio.run(plan())
+    assert not plans.exists()
+    revision = load_world(world).manifest.world_revision
+    approve_world_permissions(world, revision)
+    asyncio.run(plan())
+    published = asyncio.run(
+        generate_scenarios(
+            config=config,
+            world_path=world,
+            plans_path=plans,
+            output_dir=tmp_path / "bundle",
+            generator=runner,
+        )
+    )
+    bundle = load_bundle(published)
+    assert bundle.manifest.world_revision == revision
+    assert bundle.manifest.scenario_ids == ["return_notes_001-v001"]
+    case = bundle.scenario("return_notes_001-v001")
+    assert [action.tool_id for action in case.reference_solution.actions] == [
+        "mail.gmail_get_email_by_id",
+        "returns.update_handling_note",
+    ]
+    result = validate_replays(bundle.world, case)
+    assert result == case.validation_report
+    assert {r.case: r.score for r in result.replays} == {
+        "reference": 1,
+        "no_op": 0,
+        "wrong_outcome": 0,
+        "unrelated_mutation": 0,
+    }
+
+    def review(path: Path, presented: str) -> str:
+        assert presented == revision
+        assert (path / "tools.json").read_bytes() == (world / "tools.json").read_bytes()
+        assert (path / "domain_model.json").read_bytes() == (
+            world / "domain_model.json"
+        ).read_bytes()
+        # Editing the original input during review must not change later stages.
+        config.write_text("run: invalid\n")
+        return presented
+
+    unified = generate(
+        config=config,
+        output_dir=tmp_path / "unified",
+        review_permissions=review,
+        generator=runner,
+    )
+    assert load_bundle(unified).manifest == bundle.manifest
+    assert json.loads(
+        (tmp_path / "unified.run/generation_status.json").read_bytes()
+    ) == {
+        "stage": "scenarios",
+        "status": "succeeded",
+    }
+
+
+@pytest.mark.parametrize(
+    ("decision", "error_type", "state"),
+    [
+        (None, ValueError, "awaiting_review"),
+        ("old revision", ValueError, "failed"),
+        ("interrupt", KeyboardInterrupt, "failed"),
+    ],
+)
+def test_unified_generation_preserves_world_when_review_stops(
+    tmp_path, decision, error_type, state
+):
+    from agent_world_studio import generate
+
+    config, author = retail_returns_inputs(tmp_path, "runtime")
+    bundle = tmp_path / "bundle"
+    run = tmp_path / "bundle.run"
+
+    def review(world, revision):
+        assert load_world(world).manifest.world_revision == revision
+        if decision == "interrupt":
+            raise KeyboardInterrupt
+        return decision
+
+    with pytest.raises(error_type):
+        generate(
+            config=config,
+            output_dir=bundle,
+            review_permissions=review,
+            generator=author,
+        )
+    assert load_world(run / "world").manifest.reviewed_permissions_revision is None
+    assert not (run / "task_plans").exists() and not bundle.exists()
+    status = json.loads((run / "generation_status.json").read_bytes())
+    assert (status["stage"], status["status"]) == ("permission_review", state)
+    with pytest.raises(FileExistsError):
+        generate(
+            config=config,
+            output_dir=bundle,
+            review_permissions=review,
+            generator=author,
+        )
 
 
 def test_cancelled_world_generation_records_terminal_state(tmp_path: Path) -> None:

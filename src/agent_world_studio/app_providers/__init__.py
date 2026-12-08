@@ -1,8 +1,6 @@
 """Explicit registry for installed application providers."""
 
-import json
 from collections.abc import Callable
-from importlib.metadata import distribution
 from importlib.util import find_spec
 
 from ..models import ContractModel
@@ -13,6 +11,7 @@ from .contracts import (
     ToolFailure,
     ToolSuccess,
 )
+from .revisions import AUTOMATIONBENCH, MOCK_GMAIL, MOCK_SLACK, ProviderUnavailable
 
 __all__ = [
     "AppProvider",
@@ -27,45 +26,29 @@ __all__ = [
 ]
 
 
-class ProviderUnavailable(RuntimeError):
-    """Raised when an adapter's simulator is missing."""
-
-
 class ProviderInfo(ContractModel):
     id: str
     available: bool
 
 
 def _load_automationbench() -> AppProvider:
+    AUTOMATIONBENCH.verify()
     from .automationbench import AutomationBenchProvider
 
-    _check_revision("automation-bench", AutomationBenchProvider.version)
     return AutomationBenchProvider()
 
 
 def _load_env0() -> AppProvider:
+    MOCK_GMAIL.verify()
+    MOCK_SLACK.verify()
     from .env0 import Env0Provider
 
-    for package in ("mock-gmail", "mock-slack"):
-        _check_revision(package, Env0Provider.version)
     return Env0Provider()
 
 
-def _check_revision(package: str, expected: str) -> None:
-    source = distribution(package).read_text("direct_url.json")
-    installed = (
-        json.loads(source).get("vcs_info", {}).get("commit_id") if source else None
-    )
-    if installed != expected:
-        raise ProviderUnavailable(
-            f"{package} needs Git revision {expected}; installed revision: "
-            f"{installed or 'unverified'}. Install the pinned provider extra."
-        )
-
-
 _PROVIDERS: dict[str, tuple[tuple[str, ...], Callable[[], AppProvider]]] = {
-    "automationbench": (("automationbench",), _load_automationbench),
-    "env0": (("mock_gmail", "mock_slack"), _load_env0),
+    "automationbench": ((AUTOMATIONBENCH.module,), _load_automationbench),
+    "env0": ((MOCK_GMAIL.module, MOCK_SLACK.module), _load_env0),
 }
 
 

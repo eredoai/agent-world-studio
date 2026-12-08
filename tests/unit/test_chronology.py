@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 
@@ -81,3 +81,23 @@ def test_rules_must_reference_a_declared_condition_and_date_field(overdue_rule):
     overdue_rule.when.equals = "some-other-state"
     with pytest.raises(ValueError, match="invalid condition"):
         validate_rules([overdue_rule], domain)
+
+
+def test_timestamp_rule_compares_utc_calendar_days(overdue_rule):
+    clock = datetime(2025, 3, 14, 12, tzinfo=UTC)
+    rule = overdue_rule.model_copy(update={"format": "datetime"})
+    row = {"id": "INV-1", "status": "overdue", "due_date": "2025-03-14T00:30:00+03:00"}
+    rows = {"invoices": [row]}
+    (result,) = check_chronology([rule], clock, rows, "env0", {})
+    assert result.observed_date == date(2025, 3, 13)
+    with pytest.raises(ChronologyViolation, match="expected an ISO date"):
+        check_chronology([overdue_rule], clock, rows, "env0", {})
+    for value in (
+        "2025-03-13T23:30:00-02:00",
+        "2025-03-14T00:00:00Z",
+        "2025-03-13T01:00:00",
+        "2025-03-13",
+    ):
+        row["due_date"] = value
+        with pytest.raises(ChronologyViolation, match="timezone-aware"):
+            check_chronology([rule], clock, rows, "env0", {})

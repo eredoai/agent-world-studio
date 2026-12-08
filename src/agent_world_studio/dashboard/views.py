@@ -134,11 +134,7 @@ def world_view(root: Path, path: Path, world: WorldView, query: Query) -> dict:
 def files_view(
     root: Path, query: Query, *, scope: Path | None = None, evaluations: bool = False
 ) -> dict:
-    files = [
-        f
-        for f in list_artifacts(scope or root)
-        if not evaluations or f.section == "Evaluations"
-    ]
+    files = list_artifacts(scope or root, evaluations_only=evaluations)
     listed = [
         f
         for f in files

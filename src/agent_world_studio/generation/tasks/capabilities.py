@@ -1,6 +1,32 @@
 """Identify task operations from the exact approved catalog used by replay."""
 
-from ...models import DomainToolSpec, JsonObject, ProviderToolSpec, ToolSpec
+from dataclasses import dataclass
+
+from ...models import (
+    CompanySpec,
+    DomainModel,
+    DomainToolSpec,
+    JsonObject,
+    ProviderToolSpec,
+    ServicesSpec,
+    ToolCatalog,
+    ToolSpec,
+)
+from ...runtime.world import WorldDefinition
+
+
+@dataclass(frozen=True)
+class PlanningContracts:
+    """A private copy of the world data used across a set of plan checks."""
+
+    company: CompanySpec
+    domain: DomainModel
+    services: ServicesSpec
+    catalog: ToolCatalog
+
+    @classmethod
+    def from_world(cls, world: WorldDefinition) -> "PlanningContracts":
+        return cls(world.company, world.domain, world.services, world.catalog)
 
 
 def _properties(schema: JsonObject) -> dict:
@@ -20,6 +46,27 @@ class ToolCapabilities:
             and tool.entity == entity
             and _properties(tool.parameters).keys() == {"id"}
             and field in _properties(tool.returns)
+        ]
+
+    def creation_schemas(self, entity: str) -> dict[str, JsonObject]:
+        result = {}
+        for tool in self._tools:
+            if not isinstance(tool, DomainToolSpec) or tool.entity != entity:
+                continue
+            props = _properties(tool.parameters)
+            if props.keys() == {"values"}:
+                ref = props["values"].get("$ref", "")
+                if ref.startswith("#/$defs/"):
+                    result[tool.id] = tool.parameters["$defs"][
+                        ref.removeprefix("#/$defs/")
+                    ]
+        return result
+
+    def create_record(self, entity: str, fields: set[str]) -> list[str]:
+        return [
+            name
+            for name, schema in self.creation_schemas(entity).items()
+            if set(schema.get("required", [])) <= fields <= _properties(schema).keys()
         ]
 
     def update_field(self, entity: str, field: str) -> list[str]:
@@ -59,6 +106,14 @@ class ToolCapabilities:
         return self._provider_operations(
             service_id, {"gmail_send_email": {"to", "subject", "body"}}
         )
+
+    def post_slack(self, service_id: str, *, threaded: bool) -> list[str]:
+        fields = {"channel", "text"}
+        shapes = {"slack_send_channel_message": fields}
+        if threaded:
+            fields.add("thread_ts")
+            shapes["slack_reply_to_channel_message"] = fields
+        return self._provider_operations(service_id, shapes)
 
     def reply_email(self, service_id: str) -> list[str]:
         return self._provider_operations(

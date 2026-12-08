@@ -29,13 +29,13 @@ def task_plans() -> TaskPlans:
 
 @pytest.fixture
 def world_contracts(atlas_world_dir):
-    from types import SimpleNamespace
+    from agent_world_studio.generation.tasks.capabilities import PlanningContracts
 
     services = ServicesSpec.model_validate_json(
         (atlas_world_dir / "services.json").read_bytes()
     )
     services.provider_seed_schema = {"properties": {"gmail": {"type": "object"}}}
-    return SimpleNamespace(
+    return PlanningContracts(
         company=CompanySpec.model_validate_json(
             (atlas_world_dir / "company.json").read_bytes()
         ),
@@ -47,6 +47,149 @@ def world_contracts(atlas_world_dir):
         ),
         services=services,
     )
+
+
+@pytest.mark.parametrize("field", ["required_entities", "required_services"])
+def test_family_rejects_repeated_requirements(task_plans, field):
+    from agent_world_studio.task_plans import TaskFamilyDraft
+
+    raw = task_plans.families[0].model_dump(exclude={"plans"})
+    raw[field] *= 2
+    with pytest.raises(ValidationError, match="requirements must be unique"):
+        TaskFamilyDraft.model_validate(raw)
+
+
+def test_multiple_records_require_an_explicit_evidence_subject(
+    task_plans, world_contracts
+):
+    from agent_world_studio.generation.tasks.choices import FamilyMenu, PlanChoice
+    from agent_world_studio.task_plans import EvidencePresent
+
+    family = task_plans.families[0]
+    family.required_entities = ["orders", "customers"]
+    menu = FamilyMenu(world_contracts, family)
+    choice = PlanChoice(
+        goal="Update the dispatch note.",
+        action="update_record_1.note",
+        value_from="gmail_1_primary.content",
+    )
+    with pytest.raises(ValueError, match="evidence_subjects"):
+        menu.compile(choice, "update")
+    choice.evidence_subjects = {"gmail_1_primary": "record_2"}
+    plan = menu.compile(choice, "update")
+    check_plan(world_contracts, family, plan)
+    evidence = next(
+        item for item in plan.initial_conditions if isinstance(item, EvidencePresent)
+    )
+    assert evidence.subject_role == "record_2"
+
+
+def test_plan_requires_only_readers_that_contribute(task_plans, world_contracts):
+    from copy import deepcopy
+    from agent_world_studio.generation.tasks.choices import FamilyMenu, PlanChoice
+
+    original = next(t for t in world_contracts.catalog.tools if t.id == "orders.get")
+    original.returns["properties"]["note"] = {"type": "string"}
+    partial = deepcopy(original)
+    partial.id = "orders.brief"
+    partial.returns["properties"] = {"note": {"type": "string"}}
+    world_contracts.catalog.tools.insert(0, partial)
+    family = task_plans.families[0]
+    menu = FamilyMenu(world_contracts, family)
+    choice = PlanChoice(
+        goal="Send dispatch instructions.",
+        action="send_email_1",
+        recipient_from="gmail_1_primary.sender",
+        value_from="record_1.note",
+        condition={
+            "source": "record_1.status",
+            "equals": "paid",
+            "otherwise": "gmail_1_primary.content",
+        },
+    )
+    plan = menu.compile(choice, "send")
+    check_plan(world_contracts, family, plan)
+    assert (
+        "orders.get" in plan.required_tool_ids
+        and "orders.brief" not in plan.required_tool_ids
+    )
+    plan.required_tool_ids.append("orders.brief")
+    plan.allowed_tool_ids.append("orders.brief")
+    with pytest.raises(ValueError, match="unnecessary"):
+        check_plan(world_contracts, family, plan)
+
+
+def test_conditional_coverage_errors_can_be_repaired_in_the_proposal(
+    task_plans, world_contracts
+):
+    from agent_world_studio.generation.tasks.choices import FamilyMenu
+    from agent_world_studio.generation.tasks.generate import (
+        FamilyProposals,
+        FamilyRequest,
+        PlanRequest,
+        ProposedPlan,
+    )
+    from agent_world_studio.models import ScalarField
+    from agent_world_studio.task_plans import TaskPlanReport
+
+    family = task_plans.families[0]
+    families = [
+        family.model_dump(exclude={"plans"}) | {"id": f"family_{i}"} for i in range(5)
+    ]
+    request = FamilyRequest(world_contracts, 5, {"company_email"})
+    with pytest.raises(ValidationError, match="conditional_family_id"):
+        FamilyProposals.model_validate({"families": families}, context=request)
+    draft = FamilyProposals.model_validate(
+        {"families": families, "conditional_family_id": "family_0"}, context=request
+    )
+    family = draft.families[0]
+    report = TaskPlanReport(world_id="atlas", world_revision="0" * 64, status="running")
+    slot = PlanRequest(
+        world_contracts,
+        family,
+        [],
+        report,
+        FamilyMenu(world_contracts, family),
+        "case_1",
+        set(),
+        True,
+    )
+    choice = {
+        "goal": "Update the note.",
+        "action": "update_record_1.note",
+        "value_from": "gmail_1_primary.content",
+    }
+    with pytest.raises(ValidationError, match="must include a condition"):
+        ProposedPlan.model_validate(choice, context=slot)
+    choice["condition"] = {
+        "source": "record_1.status",
+        "equals": "paid",
+        "otherwise": "gmail_1_alternate.content",
+    }
+    assert (
+        ProposedPlan.model_validate(choice, context=slot)
+        ._plan.outcome_intents[0]
+        .condition
+    )
+    assert report.attempted == 2 and report.rejected == 1
+
+    world_contracts.domain.entities["orders"].fields["status"].values = ["paid"]
+    getter = next(
+        tool for tool in world_contracts.catalog.tools if tool.id == "orders.get"
+    )
+    getter.returns["properties"] = {"status": {"type": "string"}}
+    with pytest.raises(ValidationError, match="readable branch field"):
+        FamilyProposals.model_validate(
+            {"families": families, "conditional_family_id": "family_0"}, context=request
+        )
+
+    world_contracts.domain.entities["orders"].fields["status"] = ScalarField(
+        type="integer", required=True
+    )
+    slot.menu = FamilyMenu(world_contracts, family)
+    choice["condition"]["equals"] = 2**63
+    with pytest.raises(ValidationError, match="incompatible"):
+        ProposedPlan.model_validate(choice, context=slot)
 
 
 def test_plan_requires_real_tools_and_policy(task_plans, world_contracts):
@@ -183,6 +326,155 @@ def test_reply_requires_scoped_native_reply_and_matching_original_sender(
 
 
 @pytest.mark.provider
+def test_concurrent_task_proposals_repair_a_workflow_collision(
+    tmp_path, reviewed_task_world, task_plans
+):
+    import asyncio
+    import yaml
+    from agent_world_studio.generation.tasks import generate_tasks, validate_tasks
+    from agent_world_studio.generation.tasks.generate import FamilyProposals
+    from agent_world_studio.task_plans import TaskPlanReport
+
+    config = yaml.safe_load(
+        (Path(__file__).parents[2] / "configs/examples/logistics.yaml").read_bytes()
+    )
+    config["tasks"] = {"families": 2, "plans_per_family": 1, "max_concurrency": 2}
+    path = tmp_path / "task-config.yaml"
+    path.write_text(yaml.safe_dump(config))
+    first_family = task_plans.families[0].model_dump(exclude={"plans"})
+
+    class Generator:
+        def __init__(self):
+            self.first_proposals = []
+            self.both_started = asyncio.Event()
+            self.second_validated = asyncio.Event()
+
+        async def generate(self, *, response_model, validation_context, **kwargs):
+            if response_model is FamilyProposals:
+                return response_model.model_validate(
+                    {"families": [first_family | {"id": name} for name in ("a", "b")]},
+                    context=validation_context,
+                )
+            family_id = validation_context.family.id
+            if family_id in self.first_proposals:
+                assert validation_context.excluded_structures
+                choice = {
+                    "goal": "Send the order status.",
+                    "action": "send_email_1",
+                    "recipient_from": "gmail_1_primary.sender",
+                    "value_from": "record_1.status",
+                }
+            else:
+                self.first_proposals.append(family_id)
+                if len(self.first_proposals) == 2:
+                    self.both_started.set()
+                await asyncio.wait_for(self.both_started.wait(), 2)
+                if family_id == self.first_proposals[0]:
+                    await asyncio.wait_for(self.second_validated.wait(), 2)
+                choice = {
+                    "goal": "Update the order note.",
+                    "action": "update_record_1.note",
+                    "value_from": "gmail_1_primary.content",
+                }
+            result = response_model.model_validate(choice, context=validation_context)
+            self.second_validated.set()
+            return result
+
+    generator = Generator()
+    output = asyncio.run(
+        generate_tasks(
+            world_path=reviewed_task_world,
+            config=path,
+            output_dir=tmp_path / "plans",
+            generator=generator,
+        )
+    )
+    saved = validate_tasks(world_path=reviewed_task_world, plans_path=output)
+    assert [family.id for family in saved.families] == generator.first_proposals
+    assert [family.plans[0].outcome_intents[0].type for family in saved.families] == [
+        "field_changed",
+        "response_sent",
+    ]
+    report = TaskPlanReport.model_validate_json(
+        (output / "validation_report.json").read_bytes()
+    )
+    assert (report.attempted, report.accepted, report.rejected) == (3, 2, 1)
+    assert [r.family_id for r in report.rejections] == generator.first_proposals[1:]
+    assert report.coverage["distinct_structures"] == 2
+
+
+@pytest.mark.provider
+def test_repair_unusable_family_service_and_report_unused_apps(
+    reviewed_task_world, task_plans, tmp_path, monkeypatch
+):
+    import asyncio
+    import json
+    import httpx
+    import yaml
+    from agent_world_studio.generation.tasks import generate_tasks, validate_tasks
+    from agent_world_studio.llm.client import OpenAICompatibleGenerator
+    from agent_world_studio.task_plans import TaskPlanReport
+
+    config = yaml.safe_load(
+        (Path(__file__).parents[2] / "configs/examples/logistics.yaml").read_bytes()
+    )
+    config["tasks"] = {"families": 1, "plans_per_family": 1}
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(yaml.safe_dump(config))
+    monkeypatch.setenv(
+        config["generation"]["models"]["default"]["api_key_env"], "fixture"
+    )
+    family = task_plans.families[0].model_dump(exclude={"plans"})
+    replies = iter(
+        (
+            {"families": [family | {"required_services": ["company_chat"]}]},
+            {"families": [family | {"required_services": []}]},
+            {
+                "goal": "Record the order status.",
+                "action": "update_record_1.note",
+                "value_from": "record_1.status",
+            },
+        )
+    )
+    requests = []
+
+    def complete(request):
+        requests.append(json.loads(request.content)["messages"])
+        content = json.dumps(next(replies))
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": content}}]}
+        )
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(complete)) as client:
+            return await generate_tasks(
+                world_path=reviewed_task_world,
+                config=config_file,
+                output_dir=tmp_path / "plans",
+                generator=OpenAICompatibleGenerator(client),
+            )
+
+    output = asyncio.run(run())
+    _, repair, _ = requests
+    assert (
+        "without supported task-generation operations: ['company_chat']"
+        in repair[-1]["content"]
+    )
+    plans = validate_tasks(world_path=reviewed_task_world, plans_path=output)
+    assert plans.families[0].required_services == []
+    report = TaskPlanReport.model_validate_json(
+        (output / "validation_report.json").read_bytes()
+    )
+    assert (
+        "Service 'company_chat' (slack) has no supported task-generation operations."
+        in report.warnings
+    )
+    assert (
+        "No accepted task plan uses service 'company_email' (gmail)." in report.warnings
+    )
+
+
+@pytest.mark.provider
 def test_generated_plans_reload_and_pin_reviewed_world(
     tmp_path, reviewed_task_world, atlas_world_dir, task_plans
 ):
@@ -263,6 +555,7 @@ def test_generated_plans_reload_and_pin_reviewed_world(
         (out / "validation_report.json").read_bytes()
     )
     assert (saved.attempted, saved.accepted, saved.rejected) == (2, 2, 0)
+    assert any("company_chat" in w and "no supported" in w for w in saved.warnings)
     plan_manifest = out / "manifest.json"
     original = plan_manifest.read_bytes()
     changed = json.loads(original)

@@ -86,3 +86,16 @@ def test_rejects_lossy_or_coercive_seed_values(kind, value):
     )
     with pytest.raises(ValueError, match="value"):
         create_domain_store(domain, {"items": [{"id": "a", "value": value}]})
+
+
+def test_identifier_and_required_text_have_distinct_contracts(atlas_world_dir):
+    domain = DomainModel.model_validate_json(
+        (atlas_world_dir / "domain_model.json").read_bytes()
+    )
+    for invalid in ("", "  "):
+        with pytest.raises(ValueError, match="nonblank string id"):
+            create_domain_store(domain, {"customers": [{"id": invalid, "name": ""}]})
+    with closing(
+        create_domain_store(domain, {"customers": [{"id": "A", "name": ""}]})
+    ) as db:
+        assert db.execute("SELECT name FROM customers").fetchone() == ("",)

@@ -7,22 +7,31 @@ from hashlib import sha256
 from pathlib import Path
 
 from ...artifacts import artifact_revision
-from ...models import DomainField, EnumField, PolicySpec, ReferenceField, ScalarField
+from ...models import (
+    DomainField,
+    EnumField,
+    PolicySpec,
+    ReferenceField,
+    ScalarField,
+)
+from ...runtime.domain_store import valid_seed_value
 from ...runtime.world import WorldDefinition, load_world
 from ...task_plans import (
+    WriteIntent,
     EvidencePresent,
     FieldChanged,
     RecordPresent,
+    RecordCreated,
     ResponseSent,
+    SlackPosted,
     TaskFamilyDraft,
     TaskPlan,
     TaskPlanManifest,
     TaskPlanReport,
     TaskPlans,
-    Unchanged,
     ValueSource,
 )
-from .capabilities import ToolCapabilities
+from .capabilities import PlanningContracts, ToolCapabilities
 
 _PLACEHOLDER = re.compile(r"\{\{\s*([a-z][a-z0-9_]*)\s*\}\}")
 
@@ -44,7 +53,9 @@ def _require_known(names: list[str], available: set[str], label: str) -> None:
         raise ValueError(f"Unknown {label}: {', '.join(missing)}")
 
 
-def resolve_policies(world: WorldDefinition, plan: TaskPlan) -> list[PolicySpec]:
+def resolve_policies(
+    world: PlanningContracts | WorldDefinition, plan: TaskPlan
+) -> list[PolicySpec]:
     policies = {p.id: p for p in world.company.policies}
     _require_known(plan.policy_ids, set(policies), "policies")
     selected = [policies[name] for name in plan.policy_ids]
@@ -63,7 +74,7 @@ def resolve_policies(world: WorldDefinition, plan: TaskPlan) -> list[PolicySpec]
     return selected
 
 
-def check_family(world: WorldDefinition, family: TaskFamilyDraft) -> None:
+def check_family(world: PlanningContracts, family: TaskFamilyDraft) -> None:
     _require_known(
         [family.business_process_id],
         {p.id for p in world.company.business_processes},
@@ -75,14 +86,22 @@ def check_family(world: WorldDefinition, family: TaskFamilyDraft) -> None:
     )
 
 
-def check_plan(world: WorldDefinition, family: TaskFamilyDraft, plan: TaskPlan) -> None:
+def can_branch_on(field: DomainField) -> bool:
+    if isinstance(field, EnumField):
+        return len(field.values) >= 2
+    return field.type in {"string", "integer", "boolean"}
+
+
+def check_plan(
+    world: PlanningContracts, family: TaskFamilyDraft, plan: TaskPlan
+) -> None:
     domain = world.domain
     services = {s.id: s for s in world.services.services}
     catalog = {tool.id: tool for tool in world.catalog.tools}
     _require_known(plan.allowed_tool_ids, set(catalog), "allowed tools")
     resolve_policies(world, plan)
     tools = ToolCapabilities([catalog[name] for name in plan.required_tool_ids])
-    used_tools: set[str] = set()
+    operations: list[set[str]] = []
     used_evidence: set[str] = set()
     records = {
         c.role: c for c in plan.initial_conditions if isinstance(c, RecordPresent)
@@ -150,12 +169,14 @@ def check_plan(world: WorldDefinition, family: TaskFamilyDraft, plan: TaskPlan) 
     def source_field(source: ValueSource) -> DomainField:
         if (record := records.get(source.role)) is not None:
             field = domain.entities[record.entity].fields.get(source.field)
+            if source.field == "id":
+                field = ScalarField(type="string", required=True)
             choices = tools.read_field(record.entity, source.field)
             if field is None or not choices:
                 raise ValueError(
                     f"Missing readable field or required get tool for {record.entity}.{source.field}"
                 )
-            used_tools.update(choices)
+            operations.append(set(choices))
             return field
         if (item := evidence.get(source.role)) is not None:
             supported = (
@@ -164,7 +185,7 @@ def check_plan(world: WorldDefinition, family: TaskFamilyDraft, plan: TaskPlan) 
                 else {"content"}
             )
             _require_known([source.field], supported, "evidence fields")
-            used_tools.update(tools.read_evidence(item.service_id))
+            operations.append(set(tools.read_evidence(item.service_id)))
             used_evidence.add(item.role)
             return ScalarField(type="string", required=True)
         raise ValueError(f"Unknown value source role {source.role!r}")
@@ -173,81 +194,163 @@ def check_plan(world: WorldDefinition, family: TaskFamilyDraft, plan: TaskPlan) 
         if source_field(source).type not in {"string", "enum"}:
             raise ValueError(f"Expected a text value at {source.role}.{source.field}")
 
-    actions = [i for i in plan.outcome_intents if not isinstance(i, Unchanged)]
-    if len(actions) != 1:
-        raise ValueError(
-            "Each plan requires one field_changed or response_sent outcome"
+    actions = plan.writes
+    if not actions:
+        raise ValueError("Each plan needs a substantive write outcome")
+    if sum(action.condition is not None for action in actions) > 1:
+        raise ValueError("Only one decision can vary across a plan's scenario variants")
+    destinations = [
+        (action.role, action.field)
+        for action in actions
+        if isinstance(action, FieldChanged)
+    ]
+    if len(destinations) != len(set(destinations)):
+        raise ValueError("Each target field must have one final value")
+    if (
+        plan.policy_ids
+        and sum(
+            isinstance(action, ResponseSent) and action.reply_to_role is not None
+            for action in actions
         )
-    action = actions[0]
-    require_text(action.value_from)
-    if action.condition:
-        condition = action.condition
-        if condition.source.role not in records:
-            raise ValueError("A branch condition must read a business record field")
-        field = source_field(condition.source)
-        valid = (
-            (
-                isinstance(field, EnumField)
-                and condition.equals in field.values
-                and len(field.values) >= 2
-            )
-            or (field.type == "string" and isinstance(condition.equals, str))
-            or (field.type == "integer" and type(condition.equals) is int)
-            or (field.type == "boolean" and type(condition.equals) is bool)
-        )
-        if not valid:
-            raise ValueError("Branch test value is incompatible with its source field")
-        if action.value_from == condition.otherwise:
-            raise ValueError("Both conditional branches select the same source")
-        require_text(condition.otherwise)
-    if isinstance(action, FieldChanged):
-        target = records.get(action.role)
-        if target is None or action.field not in domain.writable_fields.get(
-            target.entity, []
-        ):
-            raise ValueError(f"Unsupported writable field {action.role}.{action.field}")
-        choices = tools.update_field(target.entity, action.field)
-        if not choices:
-            raise ValueError(
-                f"Missing required single-field update tool for {target.entity}.{action.field}"
-            )
-        used_tools.update(choices)
-        dest = ValueSource(role=action.role, field=action.field)
-        if dest == action.value_from or (
-            action.condition and dest == action.condition.otherwise
-        ):
-            raise ValueError("Copying a field to itself cannot produce a state change")
-    else:
-        require_service(action.service_id, {"gmail"})
-        used_services.add(action.service_id)
-        if action.reply_to_role is not None:
-            source = evidence.get(action.reply_to_role)
-            if source is None or source.service_id != action.service_id:
+        > 1
+    ):
+        raise ValueError("A thread policy needs one unambiguous reply target")
+    for action in actions:
+        value_sources = [action.value_from]
+        if action.condition:
+            condition = action.condition
+            if condition.source.role not in records:
+                raise ValueError("A branch condition must read a business record field")
+            field = source_field(condition.source)
+            if not can_branch_on(field) or not valid_seed_value(
+                field, condition.equals
+            ):
                 raise ValueError(
-                    "A reply must reference an email seeded in the same service"
+                    "Branch test value is incompatible with its source field"
                 )
-            if action.recipient != ValueSource(role=source.role, field="sender"):
-                raise ValueError(
-                    "The reply recipient must be the original email sender"
-                )
-            choices = tools.reply_email(action.service_id)
-            operation = "reply"
+            if action.value_from == condition.otherwise:
+                raise ValueError("Both conditional branches select the same source")
+            value_sources.append(condition.otherwise)
+        if calc := action.calculation:
+            for value in [*value_sources, calc.operand]:
+                if source_field(value).type not in {"number", "integer"}:
+                    raise ValueError(
+                        f"Arithmetic needs a numeric field at {value.role}.{value.field}"
+                    )
         else:
-            choices = tools.send_email(action.service_id)
-            operation = "send"
-        if not choices:
-            raise ValueError(
-                f"Missing required email {operation} tool for {action.service_id!r}"
-            )
-        used_tools.update(choices)
-        require_text(action.recipient)
-        if action.recipient.role in evidence and action.recipient.field != "sender":
-            raise ValueError("An evidence recipient must use the email sender")
-        if (
-            action.recipient.role in records
-            and source_field(action.recipient).type != "string"
-        ):
-            raise ValueError("An email recipient must use a string field")
+            for value in value_sources:
+                require_text(value)
+        if isinstance(action, FieldChanged):
+            target = records.get(action.role)
+            if target is None or action.field not in domain.writable_fields.get(
+                target.entity, []
+            ):
+                raise ValueError(
+                    f"Unsupported writable field {action.role}.{action.field}"
+                )
+            choices = tools.update_field(target.entity, action.field)
+            if not choices:
+                raise ValueError(
+                    f"Missing required single-field update tool for {target.entity}.{action.field}"
+                )
+            operations.append(set(choices))
+            dest = ValueSource(role=action.role, field=action.field)
+            if dest == action.value_from or (
+                action.condition and dest == action.condition.otherwise
+            ):
+                raise ValueError(
+                    "Copying a field to itself cannot produce a state change"
+                )
+        elif isinstance(action, RecordCreated):
+            allowed = domain.creatable_fields.get(action.entity, [])
+            fields = {action.field, *action.fields_from}
+            if (
+                action.entity not in family.required_entities
+                or action.field in action.fields_from
+                or not fields <= set(allowed)
+            ):
+                raise ValueError(
+                    "Each new record field must be authorized and supplied exactly once"
+                )
+            specs = domain.entities[action.entity].fields
+            if specs[action.field].type != "string":
+                raise ValueError(
+                    "The primary new-record text must target a string field"
+                )
+            choices = tools.create_record(action.entity, fields)
+            if not choices:
+                raise ValueError(
+                    "No approved creation tool accepts these fields and supplies all required fields"
+                )
+            operations.append(set(choices))
+            for field, value in action.fields_from.items():
+                source = source_field(value)
+                destination = specs[field]
+                if isinstance(destination, ReferenceField):
+                    target = records.get(value.role)
+                    if not (
+                        (
+                            value.field == "id"
+                            and target
+                            and target.entity == destination.target
+                        )
+                        or (
+                            isinstance(source, ReferenceField)
+                            and source.target == destination.target
+                        )
+                    ):
+                        raise ValueError(
+                            "A created reference must identify a record of the correct entity"
+                        )
+                elif (
+                    source.type != destination.type
+                    and not (destination.type == "number" and source.type == "integer")
+                    and not (destination.type == "string" and source.type == "enum")
+                ):
+                    raise ValueError(f"Incompatible source type for new field {field}")
+        elif isinstance(action, SlackPosted):
+            require_service(action.service_id, {"slack"})
+            destination = evidence.get(action.channel_role)
+            if destination is None or destination.service_id != action.service_id:
+                raise ValueError(
+                    "Slack destination needs evidence in the selected service"
+                )
+            require_text(ValueSource(role=action.channel_role, field="content"))
+            choices = tools.post_slack(action.service_id, threaded=action.in_thread)
+            if not choices:
+                raise ValueError("Missing approved Slack write tool")
+            operations.append(set(choices))
+        else:
+            require_service(action.service_id, {"gmail"})
+            used_services.add(action.service_id)
+            if action.reply_to_role is not None:
+                source = evidence.get(action.reply_to_role)
+                if source is None or source.service_id != action.service_id:
+                    raise ValueError(
+                        "A reply must reference an email seeded in the same service"
+                    )
+                if action.recipient != ValueSource(role=source.role, field="sender"):
+                    raise ValueError(
+                        "The reply recipient must be the original email sender"
+                    )
+                choices = tools.reply_email(action.service_id)
+                operation = "reply"
+            else:
+                choices = tools.send_email(action.service_id)
+                operation = "send"
+            if not choices:
+                raise ValueError(
+                    f"Missing required email {operation} tool for {action.service_id!r}"
+                )
+            operations.append(set(choices))
+            require_text(action.recipient)
+            if action.recipient.role in evidence and action.recipient.field != "sender":
+                raise ValueError("An evidence recipient must use the email sender")
+            if (
+                action.recipient.role in records
+                and source_field(action.recipient).type != "string"
+            ):
+                raise ValueError("An email recipient must use a string field")
     _require_known(
         family.required_services, used_services, "required family services in plan"
     )
@@ -255,7 +358,8 @@ def check_plan(world: WorldDefinition, family: TaskFamilyDraft, plan: TaskPlan) 
         raise ValueError(
             f"Evidence roles do not contribute to the outcome: {sorted(extra)}"
         )
-    if extra := set(plan.required_tool_ids) - used_tools:
+    essential = {next(iter(group)) for group in operations if len(group) == 1}
+    if extra := set(plan.required_tool_ids) - essential:
         raise ValueError(
             f"Tools are marked required but unnecessary for this outcome: {sorted(extra)}"
         )
@@ -279,19 +383,38 @@ def plan_structure(plan: TaskPlan) -> str:
             names[role] = f"{store}#{counts[store]}"
         return names[role]
 
-    action = next(i for i in plan.outcome_intents if not isinstance(i, Unchanged))
-    if isinstance(action, FieldChanged):
-        operation = {"write": "field_changed", "target": role_name(action.role)}
-    else:
-        operation = {
-            "write": "reply" if action.reply_to_role else "send",
-            "target": action.service_id,
-            "recipient_read": role_name(action.recipient.role),
-        }
-    operation["value_read"] = role_name(action.value_from.role)
-    if action.condition:
-        operation["branch_read"] = role_name(action.condition.source.role)
-        operation["alternate_read"] = role_name(action.condition.otherwise.role)
+    writes = []
+    for action in plan.writes:
+        if isinstance(action, FieldChanged):
+            operation = {"write": "field_changed", "target": role_name(action.role)}
+        elif isinstance(action, RecordCreated):
+            operation = {
+                "write": "create_record",
+                "target": action.entity,
+                "fields_read": sorted(
+                    role_name(v.role) for v in action.fields_from.values()
+                ),
+            }
+        elif isinstance(action, SlackPosted):
+            operation = {
+                "write": "slack_reply" if action.in_thread else "slack_post",
+                "target": role_name(action.channel_role),
+            }
+        else:
+            operation = {
+                "write": "reply" if action.reply_to_role else "send",
+                "target": action.service_id,
+                "recipient_read": role_name(action.recipient.role),
+            }
+        operation["value_read"] = role_name(action.value_from.role)
+        if calc := action.calculation:
+            operation["calculation"] = calc.operation
+            operation["operand_read"] = role_name(calc.operand.role)
+        if action.condition:
+            operation["branch_read"] = role_name(action.condition.source.role)
+            operation["alternate_read"] = role_name(action.condition.otherwise.role)
+        writes.append(operation)
+    operation = writes[0] if len(writes) == 1 else {"writes": writes}
     return json.dumps(
         {"tools": sorted(plan.required_tool_ids), **operation}, sort_keys=True
     )
@@ -321,8 +444,7 @@ def summarize(plans: TaskPlans) -> tuple[dict[str, str], list[list[str]], dict]:
         "distinct_structures": len(groups),
         "conditional_plans": sum(
             any(
-                isinstance(effect, (FieldChanged, ResponseSent))
-                and effect.condition is not None
+                isinstance(effect, WriteIntent) and effect.condition is not None
                 for effect in plan.outcome_intents
             )
             for plan in all_plans
@@ -332,7 +454,14 @@ def summarize(plans: TaskPlans) -> tuple[dict[str, str], list[list[str]], dict]:
 
 
 def validate_tasks(*, world_path: str | Path, plans_path: str | Path) -> TaskPlans:
-    world = load_world(world_path)
+    plans, _ = load_task_plans(load_world(world_path), plans_path)
+    return plans
+
+
+def load_task_plans(
+    world: WorldDefinition, plans_path: str | Path
+) -> tuple[TaskPlans, TaskPlanManifest]:
+    """Check the plan artifacts against one already verified world revision."""
     require_review(world)
     root = Path(plans_path).resolve()
     manifest = TaskPlanManifest.model_validate_json(
@@ -370,12 +499,13 @@ def validate_tasks(*, world_path: str | Path, plans_path: str | Path) -> TaskPla
         or report.attempted != total + report.rejected
     ):
         raise ValueError("Task plan validation report disagrees with bundle contents")
+    contracts = PlanningContracts.from_world(world)
     for family in plans.families:
-        check_family(world, family)
+        check_family(contracts, family)
         for plan in family.plans:
-            check_plan(world, family, plan)
+            check_plan(contracts, family, plan)
     if summarize(plans) != (report.signatures, report.near_duplicates, report.coverage):
         raise ValueError(
             "Task plan report signatures or coverage disagree with accepted plans"
         )
-    return plans
+    return plans, manifest

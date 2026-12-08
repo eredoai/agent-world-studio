@@ -27,7 +27,9 @@ class _GeneratedDomainModel(DomainModel):
             for entity in business.entities or []
             if entity.description is not None
         }
-        undescribed = self.writable_fields.keys() - described
+        undescribed = (
+            self.writable_fields.keys() | self.creatable_fields.keys()
+        ) - described
         if undescribed:
             raise ValueError(
                 f"Writable fields require an entity description for {sorted(undescribed)}"

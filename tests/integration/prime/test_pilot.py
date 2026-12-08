@@ -48,15 +48,30 @@ def test_pilot_native_scores_and_tool_schemas(
         if t.id in scenario.task.allowed_tool_ids
     }
     bodies = []
+    overlap = None
+    waiting = set()
 
     @web.middleware
     async def capture(request, handler):
-        bodies.append(await request.json())
+        body = await request.json()
+        bodies.append(body)
+        if overlap is not None:
+            waiting.add(
+                next(m["content"] for m in body["messages"] if m["role"] == "user")
+            )
+            if len(waiting) == 2:
+                overlap.set()
+            await asyncio.wait_for(overlap.wait(), 10)
         return await handler(request)
 
     async def evaluate() -> None:
+        nonlocal overlap
+        second = bundle.scenario("dispatch_thread_reply_001-v002")
         app = scripted_model(
-            {scenario.task.instruction: scenario.reference_solution.actions}
+            {
+                item.task.instruction: item.reference_solution.actions
+                for item in (scenario, second)
+            }
         )
         app.middlewares.append(capture)
         runner = web.AppRunner(app)
@@ -129,6 +144,32 @@ def test_pilot_native_scores_and_tool_schemas(
             (failure,) = (tmp_path / "runs").glob("*/failure.json")
             assert json.loads(failure.read_bytes())["backend"] == backend
             assert not (failure.parent / "results.json").exists()
+            if backend in {"inspect-ai", "halo"}:
+                overlap = asyncio.Event()
+                config.write_text(
+                    config.read_text().replace(
+                        json.dumps([scenario_id]),
+                        json.dumps([scenario_id, second.scenario.id]),
+                    )
+                    + "max_concurrency = 2\n"
+                )
+                proc = await asyncio.create_subprocess_exec(
+                    str(Path(sys.executable).with_name("agws")),
+                    "evaluate",
+                    "--config",
+                    str(config),
+                    "--backend",
+                    backend,
+                    cwd=tmp_path,
+                    stdout=asyncio.subprocess.PIPE,
+                )
+                stdout, _ = await proc.communicate()
+                assert proc.returncode == 0 and overlap.is_set()
+                episodes = json.loads(stdout)["episodes"]
+                assert [(e["scenario_id"], e["score"]) for e in episodes] == [
+                    (scenario_id, 1),
+                    (second.scenario.id, 1),
+                ]
         finally:
             await runner.cleanup()
 

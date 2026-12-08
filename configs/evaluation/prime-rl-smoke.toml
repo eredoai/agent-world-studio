@@ -1,0 +1,23 @@
+max_steps = 1
+
+[trainer]
+
+[orchestrator]
+
+[orchestrator.model.client]
+base_url = "http://127.0.0.1:18731/v1"
+
+[[orchestrator.train.source]]
+name = "studio"
+env.taskset.id = "agent-world-studio-taskset"
+env.taskset.world_path = "outputs/stage-03-review/bundles/atlas_logistics"
+env.taskset.studio_python = ".venv/bin/python"
+env.agent.harness.id = "null"
+env.agent.runtime.type = "subprocess"
+env.agent.max_turns = 8
+env.timeout.episode = 120
+select.include.ids = [
+    "gmail_evidence_delivery_note_001-v001",
+    "slack_shipment_note_capture_001-v001",
+    "threaded_customer_status_reply_002-v001",
+]

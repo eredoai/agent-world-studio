@@ -1,3 +1,7 @@
+import asyncio
+import json
+import subprocess
+import sys
 from collections.abc import Iterator
 from functools import cached_property
 from pathlib import Path
@@ -5,10 +9,7 @@ from pathlib import Path
 import verifiers.v1 as vf
 from verifiers.v1.mcp import SharedToolServer
 
-from agent_world_studio.runtime.bundle import EvaluationBundle, load_bundle
-from agent_world_studio.runtime.episode import StudioEpisode, open_episode
-
-from .tools import serve_tools
+from .worker import EpisodeWorker
 
 
 class StudioTaskData(vf.TaskData):
@@ -20,38 +21,56 @@ class StudioTaskData(vf.TaskData):
 class StudioTask(vf.Task[StudioTaskData]):
     """Public, content-identified scenario used by the solver."""
 
-    episode: StudioEpisode
+    worker: EpisodeWorker
 
     @vf.reward
     async def studio(self, trace: vf.Trace) -> float:
-        result = self.episode.grade()
-        trace.info["studio"] = self.episode.diagnostics(result)
-        return float(result.score)
+        result = await asyncio.to_thread(self.worker.request, "grade")
+        score = result.pop("score")
+        trace.info["studio"] = result
+        return float(score)
 
 
 class StudioTasksetConfig(vf.TasksetConfig):
     world_path: Path | None = None
+    studio_python: Path | None = None
 
 
 class StudioTaskset(vf.Taskset[StudioTask, StudioTasksetConfig]):
     @cached_property
-    def bundle(self) -> EvaluationBundle:
+    def worker_command(self) -> list[str]:
         if self.config.world_path is None:
             raise ValueError("Set env.taskset.world_path to a published Studio bundle")
-        return load_bundle(self.config.world_path)
+        python = self.config.studio_python
+        if python is None and sys.version_info < (3, 13):
+            raise ValueError(
+                "Set env.taskset.studio_python to a Studio Python 3.13+ interpreter"
+            )
+        # Preserve the venv launcher symlink, which selects its installed packages.
+        return [
+            str(python.absolute()) if python else sys.executable,
+            "-I",
+            "-m",
+            "agent_world_studio.evaluation.worker",
+            str(self.config.world_path.resolve()),
+        ]
+
+    @cached_property
+    def _public_tasks(self) -> list[StudioTaskData]:
+        listing = subprocess.run(
+            [*self.worker_command, "--list"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            check=True,
+            timeout=120,
+        )
+        return [
+            StudioTaskData.model_validate(row) for row in json.loads(listing.stdout)
+        ]
 
     def load(self) -> Iterator[StudioTask]:
-        manifest = self.bundle.manifest
-        for scenario_id in manifest.scenario_ids:
-            scenario = self.bundle.scenario(scenario_id)
-            yield StudioTask(
-                StudioTaskData(
-                    id=scenario_id,
-                    prompt=scenario.task.instruction,
-                    bundle_revision=manifest.bundle_revision,
-                ),
-                self.config.task,
-            )
+        for data in self._public_tasks:
+            yield StudioTask(data, self.config.task)
 
 
 class StudioEnv(vf.SingleAgentEnv):
@@ -65,26 +84,29 @@ class StudioEnv(vf.SingleAgentEnv):
             raise ValueError(
                 "Studio evaluation requires the null harness and subprocess runtime"
             )
-        bundle = self.taskset.bundle
-        manifest = bundle.manifest
-        if task.data.bundle_revision != manifest.bundle_revision:
-            raise ValueError("Task revision differs from the worker's bundle revision")
-        scenario = bundle.scenario(task.data.id)
-        if task.data.prompt != scenario.task.instruction:
-            raise ValueError("Task instruction differs from the published scenario")
-
-        with open_episode(bundle, task.data.id) as episode:
-            # A selected task can run concurrently. Bind a private copy per rollout.
-            bound_task = StudioTask(task.data, task.config)
-            bound_task.episode = episode
+        data = task.data
+        worker = EpisodeWorker(
+            [*self.taskset.worker_command, data.bundle_revision, data.id, "--mcp"]
+        )
+        try:
+            ready = await asyncio.to_thread(worker.receive)
+            if ready["ready"] != data.id or ready["prompt"] != data.prompt:
+                raise ValueError(
+                    "Task identity or instruction differs from the published scenario"
+                )
+            bound_task = StudioTask(data, task.config)
+            bound_task.worker = worker
 
             def start_attempt(trace: vf.Trace) -> None:
                 if trace.attempt > 1:
-                    episode.reset()
+                    worker.request("reset")
 
-            async with serve_tools(episode.session, task.data.prompt) as url:
-                await agents.agent.run(
-                    bound_task,
-                    tools={"": SharedToolServer(url=url, local=True, external=True)},
-                    on_trace=start_attempt,
-                )
+            await agents.agent.run(
+                bound_task,
+                tools={
+                    "": SharedToolServer(url=ready["url"], local=True, external=True)
+                },
+                on_trace=start_attempt,
+            )
+        finally:
+            await asyncio.to_thread(worker.close)

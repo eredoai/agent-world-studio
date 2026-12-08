@@ -26,6 +26,7 @@ only when that entity's description explicitly permits direct edits to it. Use
 the corresponding string field name from the generated schema. Descriptions of
 record tracking or workflow changes do not authorize direct edits. If no entity
 description authorizes an edit, leave writable_fields empty.
+Include an entity in creatable_fields only when the operator's description explicitly authorizes creating records. List the fields the new record may take, including every required field. Creation and editing are separate permissions.
 
 ## Services
 

@@ -1,5 +1,6 @@
 """Provider-independent models for the serialized world bundle."""
 
+from math import isfinite
 from typing import Annotated, Literal, Self
 
 from pydantic import (
@@ -74,25 +75,26 @@ class ScaleSpec(ContractModel):
     events: NonNegativeCount | None = None
 
 
+def check_endpoint(url: AnyHttpUrl) -> AnyHttpUrl:
+    if any(
+        part is not None
+        for part in (url.username, url.password, url.query, url.fragment)
+    ):
+        raise ValueError(
+            "base_url must omit user info, query parameters, and fragments"
+        )
+    return url
+
+
 class ModelSettings(ContractModel):
     model: NonBlankText
-    base_url: AnyHttpUrl
+    base_url: Annotated[AnyHttpUrl, AfterValidator(check_endpoint)]
     api_key_env: Annotated[
         str, StringConstraints(strict=True, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
     ]
     temperature: Annotated[float, Field(strict=True, ge=0, le=2)]
 
-    @field_validator("base_url")
-    @classmethod
-    def check_endpoint(cls, url: AnyHttpUrl) -> AnyHttpUrl:
-        if any(
-            part is not None
-            for part in (url.username, url.password, url.query, url.fragment)
-        ):
-            raise ValueError(
-                "base_url must omit user info, query parameters, and fragments"
-            )
-        return url
+    timeout_seconds: Annotated[float, Field(strict=True, gt=0)] = 60.0
 
 
 GenerationOperation = Literal[
@@ -201,8 +203,42 @@ DomainField = Annotated[
 ]
 
 
+def valid_seed_value(spec: DomainField, value: JsonValue) -> bool:
+    if value is None:
+        return not spec.required
+    if spec.type == "boolean":
+        return isinstance(value, bool)
+    if spec.type == "integer":
+        return type(value) is int and -(2**63) <= value < 2**63
+    if spec.type == "number":
+        if type(value) is int:
+            return -(2**63) <= value < 2**63 and int(float(value)) == value
+        return isinstance(value, float) and isfinite(value)
+    if isinstance(spec, EnumField):
+        return value in spec.values
+    return isinstance(value, str)
+
+
 class EntitySpec(ContractModel):
     fields: dict[FieldName, DomainField]
+    population_role: Literal["customers", "employees"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    population_defaults: dict[FieldName, JsonValue] = Field(
+        default_factory=dict, exclude_if=lambda values: not values
+    )
+
+    @model_validator(mode="after")
+    def check_population_defaults(self) -> Self:
+        for name, value in self.population_defaults.items():
+            spec = self.fields.get(name)
+            if (
+                spec is None
+                or spec.type == "reference"
+                or not valid_seed_value(spec, value)
+            ):
+                raise ValueError(f"Invalid population default for field {name!r}")
+        return self
 
     @field_validator("fields")
     @classmethod
@@ -217,6 +253,9 @@ class EntitySpec(ContractModel):
 class DomainModel(ContractModel):
     entities: dict[EntityName, EntitySpec]
     writable_fields: WritableFields = Field(default_factory=dict)
+    creatable_fields: WritableFields = Field(
+        default_factory=dict, exclude_if=lambda fields: not fields
+    )
 
     @model_validator(mode="after")
     def check_references(self) -> Self:
@@ -233,6 +272,19 @@ class DomainModel(ContractModel):
 
     @model_validator(mode="after")
     def validate_writable_fields(self) -> Self:
+        for name, fields in self.creatable_fields.items():
+            entity = self.entities.get(name)
+            if entity is None or set(fields) - entity.fields.keys():
+                raise ValueError(
+                    f"Unknown entity or fields in creation permissions for {name!r}"
+                )
+            if any(
+                field.required and key not in fields
+                for key, field in entity.fields.items()
+            ):
+                raise ValueError(
+                    f"Creation permissions must include all required fields of {name!r}"
+                )
         for entity_name, names in self.writable_fields.items():
             entity = self.entities.get(entity_name)
             if entity is None:
@@ -250,7 +302,7 @@ class DomainModel(ContractModel):
 
 class DomainToolDefinition(ContractModel):
     id: NonBlankText
-    operation: Literal["get", "search", "update"]
+    operation: Literal["get", "search", "update", "create"]
     entity: EntityName
     read_fields: list[FieldName]
     filter_fields: list[FieldName] = Field(default_factory=list)
@@ -291,6 +343,8 @@ class ServicesSpec(ContractModel):
             raise ValueError("duplicate service IDs")
         if len({service.provider for service in self.services}) > 1:
             raise ValueError("a world can select only one provider")
+        if len({service.app for service in self.services}) != len(self.services):
+            raise ValueError("Each provider app can back only one service per world")
         for relationship in self.relationships:
             unknown = {relationship.source, relationship.target} - service_ids
             if unknown:

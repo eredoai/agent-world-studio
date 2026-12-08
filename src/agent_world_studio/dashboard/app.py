@@ -14,7 +14,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import summary, views
-from .artifacts import list_artifacts
+from .artifacts import visible_artifact
 from .evaluations import evaluation_view
 from .loaders import BundleError, load_world
 
@@ -167,12 +167,12 @@ def create_app(root: Path) -> Starlette:
 
     def download(request: Request) -> FileResponse:
         name = request.query_params.get("file")
-        file = next((f for f in list_artifacts(root) if f.name == name), None)
-        if not file:
+        file = visible_artifact(root, name or "")
+        if file is None:
             raise HTTPException(404)
         return FileResponse(
-            file.path,
-            filename=file.path.name,
+            file,
+            filename=file.name,
             media_type="application/octet-stream",
             headers={"X-Content-Type-Options": "nosniff"},
         )

@@ -145,6 +145,7 @@
                 <th>Type</th>
                 <th>Required</th>
                 <th>Writable</th>
+                {% if world.domain.creatable_fields %}<th>On creation</th>{% endif %}
                 <th>Reference / values</th>
               </tr>
             </thead>
@@ -155,6 +156,7 @@
                   <td>{{ field.type }}</td>
                   <td>{{ 'Yes' if field.required else 'No' }}</td>
                   <td>{{ 'Yes' if key in world.domain.writable_fields.get(name,[]) else 'No' }}</td>
+                  {% if world.domain.creatable_fields %}<td>{{ 'Yes' if key in world.domain.creatable_fields.get(name,[]) else 'No' }}</td>{% endif %}
                   <td>{{ field.target if field.type=='reference' else field.values|join(", ") if field.type=='enum' else '—' }}</td>
                 </tr>
               {% endfor %}

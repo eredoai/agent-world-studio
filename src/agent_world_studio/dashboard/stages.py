@@ -4,11 +4,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from ..artifacts import artifact_revision
+from ..artifacts import artifact_revision, bundle_files
 from ..bundle_manifest import BundleManifest
 from ..scenarios import BundleValidationReport, ScenarioSpec, TaskSpec
 from ..task_plans import TaskPlanManifest, TaskPlanReport, TaskPlans
-from .artifacts import list_artifacts, output_folders, saved_kind
+from .artifacts import output_folders, saved_kind
 from .loaders import BundleError, artifact_states, read_model
 
 StageKind = Literal["task_plans", "evaluation_bundle"]
@@ -103,14 +103,37 @@ def read_bundle(path: Path) -> ScenarioBundle:
                 ]
             },
         )
-    ids = sorted(
-        file.parent.name
-        for file in (path / "scenarios").glob("*/scenario.json")
-        if file.resolve().is_relative_to(path)
-    )
-    if manifest and ids != sorted(manifest.scenario_ids):
-        raise BundleError(
-            "Saved scenario inventory differs from its published manifest"
+    scenarios = path / "scenarios"
+    if manifest:
+        if scenarios.is_symlink() or not scenarios.is_dir():
+            raise BundleError("Published scenarios require a local directory")
+        entries = list(scenarios.iterdir())
+        if any(entry.is_symlink() for entry in entries):
+            raise BundleError("Published scenarios must be local assets")
+        ids = sorted(entry.name for entry in entries if entry.is_dir())
+        loose_files = {
+            name: digest
+            for name, digest in manifest.artifact_hashes.items()
+            if Path(name).parent == Path("scenarios")
+        }
+        if (
+            ids != sorted(manifest.scenario_ids)
+            or {
+                entry.relative_to(path).as_posix()
+                for entry in entries
+                if entry.is_file()
+            }
+            != loose_files.keys()
+        ):
+            raise BundleError(
+                "Saved scenario inventory differs from its published manifest"
+            )
+        check_hashes(path, loose_files)
+    else:
+        ids = sorted(
+            file.parent.name
+            for file in scenarios.glob("*/scenario.json")
+            if file.resolve().is_relative_to(path)
         )
     return ScenarioBundle(
         path,
@@ -126,7 +149,11 @@ def read_scenario(
     if selected not in bundle.ids:
         raise BundleError("This scenario is unavailable in the selected bundle.")
     path = bundle.path / "scenarios" / selected
-    if not path.resolve().is_relative_to(bundle.path):
+    if (
+        path.is_symlink()
+        or path.parent.is_symlink()
+        or not path.resolve().is_relative_to(bundle.path)
+    ):
         raise BundleError("Scenario directory resolves outside the bundle")
     if bundle.manifest:
         prefix = f"scenarios/{selected}/"
@@ -135,7 +162,11 @@ def read_scenario(
             for key, value in bundle.manifest.artifact_hashes.items()
             if key.startswith(prefix)
         }
-        if {file.name for file in list_artifacts(path)} != hashes.keys():
+        try:
+            names = {file.relative_to(path).as_posix() for file in bundle_files(path)}
+        except ValueError as error:
+            raise BundleError(str(error)) from error
+        if names != hashes.keys():
             raise BundleError(
                 f"Saved files for {selected} differ from the published inventory"
             )

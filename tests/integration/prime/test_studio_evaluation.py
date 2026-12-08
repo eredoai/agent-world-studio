@@ -1,6 +1,7 @@
 import asyncio
 import json
 import shutil
+import sys
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -148,3 +149,58 @@ def test_prime_releases_tools_and_state_after_a_failed_call_and_deadline(
             db.execute("SELECT 1")
 
     asyncio.run(run())
+
+
+@pytest.mark.provider
+def test_bridge_retry_resets_scored_session_and_releases_listener(relocated_bundle):
+    from urllib.parse import urlsplit
+
+    from agent_world_studio_taskset.worker import EpisodeWorker
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    from agent_world_studio.runtime.bundle import load_bundle
+
+    bundle = load_bundle(relocated_bundle)
+    scenario = bundle.scenario("dispatch_thread_reply_001-v001")
+    worker = EpisodeWorker(
+        [
+            sys.executable,
+            "-I",
+            "-m",
+            "agent_world_studio.evaluation.worker",
+            str(relocated_bundle),
+            bundle.manifest.bundle_revision,
+            scenario.task.scenario_id,
+            "--mcp",
+        ]
+    )
+
+    async def check():
+        try:
+            ready = await asyncio.to_thread(worker.receive)
+            assert ready["prompt"] == scenario.task.instruction
+            address = urlsplit(ready["url"])
+            async with (
+                streamable_http_client(ready["url"]) as streams,
+                ClientSession(*streams) as client,
+            ):
+                await client.initialize()
+                tools = await client.list_tools()
+                assert {tool.name for tool in tools.tools} == set(
+                    scenario.task.allowed_tool_ids
+                )
+                for action in scenario.reference_solution.actions:
+                    assert not (
+                        await client.call_tool(action.tool_id, action.arguments)
+                    ).is_error
+            assert worker.request("grade")["score"] == 1
+            assert worker.request("reset") == {"reset": True}
+            assert worker.request("grade")["score"] == 0
+        finally:
+            await asyncio.to_thread(worker.close)
+        assert worker.process.returncode == 0
+        with pytest.raises(ConnectionRefusedError):
+            await asyncio.open_connection(address.hostname, address.port)
+
+    asyncio.run(check())

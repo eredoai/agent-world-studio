@@ -4,6 +4,12 @@ Run these commands from the Studio repository on Python 3.13. The Atlas example 
 
 ## Local scoring check
 
+For a local Python 3.12 Prime-RL worker, install the same taskset wheel and set
+`env.taskset.studio_python` to the Python 3.13+ executable that owns the installed
+Studio runtime and provider. The orchestrator and worker must both be able to
+resolve this executable and the bundle directory. The integration report gives
+the commands for a scored training-source rollout. [Local trainer setup](../../docs/prime_integration.md#prime-rl-compatibility-decision)
+
 In one terminal, start the deterministic Chat Completions fixture. It reads the selected scenario's reference actions to script the successful control. The adapter gives the solver the public instruction and the approved MCP tools. The fixture runs on loopback and requires no credentials.
 
 ```sh

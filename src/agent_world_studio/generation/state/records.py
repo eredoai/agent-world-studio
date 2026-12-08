@@ -5,20 +5,22 @@ from dataclasses import dataclass
 from typing import Self
 from random import Random
 
-from pydantic import Field, ValidationInfo, model_validator
+from pydantic import Field, PrivateAttr, ValidationInfo, model_validator
 
 from ...models import ContractModel, DomainModel, EnumField, JsonObject, NonBlankText
+from ...chronology import ChronologyRule
 from ...runtime.domain_store import DomainRows, valid_seed_value
 from ...runtime.seeds import scenario_time, stable_id
 from ...scenarios import InfeasibleScenario
 from ...task_plans import (
+    WriteIntent,
     FieldChanged,
     RecordPresent,
-    ResponseSent,
     TaskPlan,
     ValueSource,
 )
 from .sampling import (
+    DateRange,
     SamplingGroup,
     sampled_rows,
     sampling_fields,
@@ -38,7 +40,7 @@ class BranchFacts(ContractModel):
 def plan_branch(
     domain: DomainModel,
     entities: dict[str, str],
-    effect: FieldChanged | ResponseSent,
+    effect: WriteIntent,
     variant: int,
     seed: str,
 ) -> BranchFacts | None:
@@ -108,14 +110,40 @@ def layout_for(domain: DomainModel, plan: TaskPlan) -> Layout:
     return Layout(entities=entities, references=refs)
 
 
+@dataclass(frozen=True)
+class ContentRequest:
+    domain: DomainModel
+    layout: Layout
+    evidence_roles: set[str]
+    plan: TaskPlan
+    seed: str
+    variant: int
+    historical_days: int = 1
+    chronology: tuple[ChronologyRule, ...] = ()
+
+
+@dataclass
+class MaterializedContent:
+    rows: DomainRows
+    ids: dict[str, str]
+    facts: dict[str, JsonObject]
+    evidence: dict[str, str]
+
+
 class ScenarioContent(ContractModel):
     records: dict[str, JsonObject]
     evidence: dict[str, NonBlankText]
     sampling: list[SamplingGroup] = Field(default_factory=list)
+    _materialized: MaterializedContent = PrivateAttr()
 
     @model_validator(mode="after")
     def check_content(self, info: ValidationInfo) -> Self:
-        domain, layout, evidence_roles = info.context
+        request: ContentRequest = info.context
+        domain, layout, evidence_roles = (
+            request.domain,
+            request.layout,
+            request.evidence_roles,
+        )
         if (
             set(self.records) != set(layout.entities)
             or set(self.evidence) != evidence_roles
@@ -183,6 +211,41 @@ class ScenarioContent(ContractModel):
                     )
                 if not valid_seed_value(field, value):
                     raise ValueError(f"Invalid {field.type} value for {role}.{name}")
+        rows, ids, facts = business_rows(
+            domain,
+            request.plan,
+            layout,
+            self,
+            request.seed,
+            request.variant,
+            request.historical_days,
+        )
+        for step in request.plan.writes:
+            if calc := step.calculation:
+                sources = [step.value_from, calc.operand]
+                if step.condition:
+                    sources.append(step.condition.otherwise)
+                for source in sources:
+                    if (source.role, source.field) not in sampled:
+                        raise ValueError(
+                            f"Declare a numeric sampling range for arithmetic input {source.role}.{source.field}"
+                        )
+        for group in self.sampling:
+            if isinstance(group, DateRange):
+                for binding in group.bindings:
+                    for rule in request.chronology:
+                        if (
+                            rule.entity == layout.entities[binding.role]
+                            and rule.date_field == binding.field
+                            and binding.format != rule.format
+                            and rule.applies_to(facts[binding.role])
+                        ):
+                            raise ValueError(
+                                f"Use {rule.format} format for chronology field {binding.role}.{binding.field}"
+                            )
+        self._materialized = MaterializedContent(
+            rows, ids, facts, bind_evidence(self.evidence, facts)
+        )
         return self
 
 
@@ -200,7 +263,7 @@ def business_rows(
         (
             effect.condition
             for effect in plan.outcome_intents
-            if isinstance(effect, (FieldChanged, ResponseSent))
+            if isinstance(effect, WriteIntent) and effect.condition is not None
         ),
         None,
     )
@@ -228,12 +291,12 @@ def business_rows(
     rows: DomainRows = {}
     for role, row in rows_by_role.items():
         rows.setdefault(layout.entities[role], []).append(row)
-    for effect in plan.outcome_intents:
-        if isinstance(effect, FieldChanged):
-            target = rows_by_role[effect.role]
-            rows[layout.entities[effect.role]].append(
-                {**target, "id": stable_id(seed, "_distractor")}
-            )
+    if isinstance(first := plan.writes[0], FieldChanged):
+        target = rows_by_role[first.role]
+        rows[layout.entities[first.role]].append(
+            {**target, "id": stable_id(seed, "_distractor")}
+        )
+    for effect in plan.writes:
         condition = getattr(effect, "condition", None)
         if condition is None:
             continue
