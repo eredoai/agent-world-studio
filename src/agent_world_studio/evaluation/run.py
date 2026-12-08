@@ -11,7 +11,7 @@ from .config import EvaluationConfig
 from .results import SavedConfig, SavedScores
 
 
-def _prime(config: EvaluationConfig, directory: Path) -> list[dict]:
+def _prime(config: SavedConfig, directory: Path) -> list[dict]:
     executable = Path(sys.executable).with_name("vf-run")
     if not executable.is_file():
         raise ValueError(
@@ -64,9 +64,7 @@ def _prime(config: EvaluationConfig, directory: Path) -> list[dict]:
     return episodes
 
 
-def _halo(
-    config: EvaluationConfig, directory: Path, bundle: EvaluationBundle
-) -> list[dict]:
+def _halo(config: SavedConfig, directory: Path, bundle: EvaluationBundle) -> list[dict]:
     executable = config.halo_executable or shutil.which("agws-halo")
     if not executable or not Path(executable).is_file():
         raise ValueError(
@@ -111,7 +109,7 @@ def _halo(
     return episodes
 
 
-def _run(config: EvaluationConfig, directory: Path, bundle: EvaluationBundle) -> dict:
+def _run(config: SavedConfig, directory: Path, bundle: EvaluationBundle) -> dict:
     if config.backend == "verifiers-v1":
         episodes = _prime(config, directory)
     elif config.backend == "inspect-ai":
@@ -146,20 +144,25 @@ def _run(config: EvaluationConfig, directory: Path, bundle: EvaluationBundle) ->
 
 def evaluate(config: EvaluationConfig) -> dict:
     bundle = load_bundle(config.bundle)
-    for scenario_id in config.scenario_ids:
-        bundle.scenario(scenario_id)
+    manifest = bundle.manifest
+    scenario_ids = config.scenario_ids or manifest.scenario_ids
+    known_ids = set(manifest.scenario_ids)
+    for scenario_id in scenario_ids:
+        if scenario_id not in known_ids:
+            raise ValueError(f"Unknown scenario {scenario_id!r}")
     if config.output_dir.is_relative_to(config.bundle):
         raise ValueError("Evaluation output must be outside the published bundle")
     config.output_dir.mkdir(parents=True, exist_ok=True)
     directory = Path(mkdtemp(prefix=f"{config.backend}-", dir=config.output_dir))
     saved = SavedConfig(
-        **config.model_dump(by_alias=True),
-        bundle_revision=bundle.manifest.bundle_revision,
+        **config.model_dump(exclude={"scenario_ids"}),
+        scenario_ids=scenario_ids,
+        bundle_revision=manifest.bundle_revision,
     )
     write_json(directory / "config.json", saved.model_dump(mode="json", by_alias=True))
     print(f"Evaluation artifacts: {directory}", file=sys.stderr)
     try:
-        summary = SavedScores.model_validate(_run(config, directory, bundle))
+        summary = SavedScores.model_validate(_run(saved, directory, bundle))
         write_json(directory / "results.json", summary)
     except subprocess.CalledProcessError as error:
         write_json(

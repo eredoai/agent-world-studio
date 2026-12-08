@@ -14,14 +14,14 @@ The six scenarios form a live integration sample. The Stage 03 release gate call
 
 ## Reproduce the generation
 
-The saved YAML sets `generation.models.default.model` to `gpt-6-luna`, the local generation base URL to `http://127.0.0.1:18001/v1`, three task families, one plan per family, and two variants per plan. Start the generation endpoint described in the repository README and set its credential in `GENERATION_API_KEY`. The gate between world generation and task planning records the exact catalog revision reviewed by the operator. [Run YAML](../outputs/luna-live/world.yaml) · [Endpoint setup](../README.md#generate-a-world)
+For the recorded settings, set `generation.models.default.model` to `gpt-6-luna`, `tasks.families` to 3, `tasks.plans_per_family` to 1, and `scenarios.variants_per_plan` to 2 in the Atlas workflow TOML. Start the local generation endpoint and export `GENERATION_API_KEY`. Review the generated permissions before task planning. [Original generation settings](../outputs/luna-live/world.yaml) · [Atlas workflow](../configs/examples/atlas.toml) · [Endpoint setup](../README.md#generate-a-world)
 
 ```sh
 workspace=$(mktemp -d)
-config=outputs/luna-live/world.yaml
+config=configs/examples/atlas.toml
 agws_run() { uv run --locked --all-packages --all-extras agws "$@"; }
 
-agws_run generate-world --world "$config" --output "$workspace/worlds/atlas"
+agws_run generate-world --config "$config" --output "$workspace/worlds/atlas"
 # Review the generated domain and tool catalog before approving this revision.
 agws_run approve-permissions --world "$workspace/worlds/atlas" --revision "<reviewed-world-revision>"
 agws_run generate-tasks --world "$workspace/worlds/atlas" --config "$config" --output "$workspace/task-plans/atlas"
@@ -31,7 +31,7 @@ agws_run generate-scenarios --world "$workspace/worlds/atlas" --plans "$workspac
 agws_run validate --bundle "$workspace/bundles/atlas"
 ```
 
-Generation can produce different scenario IDs on another run. Point the evaluation TOML at the new bundle and select IDs from its published manifest. Each native runner uses the same Studio grader and a separate seeded session for each attempt. [Evaluation configuration and local Luna transport](evaluation-pilot.md)
+Generation can produce different scenario IDs on another run. Pass the new bundle to `agws evaluate --bundle` and omit scenario selection to run every published case. Each native runner uses the same Studio grader and a separate seeded session for each attempt. [Evaluation configuration and local Luna transport](evaluation-pilot.md)
 
 ## Live scores
 
@@ -47,7 +47,7 @@ On `invoice_billing_reply_001-v002`, Luna sent four matching replies in Halo. On
 
 Every run allowed 12 assistant turns. Inspect finished under the original five-minute deadline. The first Prime attempt suffered HTTP 504s from the loopback adapter’s 120-second inference timeout. The first Halo attempt exceeded the five-minute episode deadline. Both saved failure artifacts. Prime and Halo completed after removing the adapter timeout, limiting model concurrency to two, and allowing 20 minutes per scenario with one episode per runner at a time. The table reports completed evaluation runs. This six-scenario sample uses a CLI-to-Chat-Completions model transport and different wall-clock limits. [First settings](../outputs/luna-live/eval-first-attempt.toml) · [Final settings](../outputs/luna-live/eval.toml)
 
-To score the saved bundle again, sync the separate Halo environment and start the Luna endpoint in another terminal. The saved final TOML points to port 18733.
+To score the saved bundle again, sync the separate Halo environment and start the Luna endpoint in another terminal. In the Atlas workflow’s `[evaluation]` table, set `model` to `gpt-5.6-luna`, `base_url` to `http://127.0.0.1:18733/v1`, `max_turns` to 12, `timeout_seconds` to 1200, and `max_concurrency` to 1.
 
 ```sh
 uv sync --locked --python 3.12 --project environments/agent_world_studio_halo
@@ -58,7 +58,7 @@ uv run --locked --all-packages --extra inspect python examples/luna_eval_endpoin
 ```sh
 for backend in verifiers-v1 inspect-ai halo; do
   uv run --locked --all-packages --extra inspect agws evaluate \
-    --config outputs/luna-live/eval.toml --backend "$backend"
+    --config configs/examples/atlas.toml --bundle outputs/luna-live/bundles/atlas --backend "$backend"
 done
 ```
 

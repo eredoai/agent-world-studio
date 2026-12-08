@@ -23,7 +23,6 @@ def test_vf_run_scores_the_solvers_session(
 
     from agent_world_studio.runtime.bundle import load_bundle
 
-    root = Path(__file__).resolve().parents[3]
     for key in ("GENERATION_API_KEY", "EVAL_API_KEY", "PRIME_API_KEY"):
         monkeypatch.delenv(key, raising=False)
 
@@ -41,12 +40,23 @@ def test_vf_run_scores_the_solvers_session(
             for model, count, score in [("scripted", 2, 1), ("no-op", 1, 0)]:
                 process = await asyncio.create_subprocess_exec(
                     executable,
-                    "@",
-                    str(root / "configs/evaluation/atlas.toml"),
+                    "agent-world-studio-taskset",
                     "--env.taskset.world_path",
                     str(relocated_bundle),
+                    "--env.agent.harness.id",
+                    "null",
+                    "--env.agent.runtime.type",
+                    "subprocess",
+                    "--env.agent.max_turns",
+                    "6",
+                    "--env.timeout.episode",
+                    "300",
                     "--select.include.ids",
                     json.dumps([scenario.scenario.id]),
+                    "--client.type",
+                    "eval",
+                    "--client.api_key_var",
+                    "EVAL_API_KEY",
                     "--client.base_url",
                     f"http://127.0.0.1:{port}/v1",
                     "-m",

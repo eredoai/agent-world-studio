@@ -73,7 +73,7 @@ def test_create_requires_permission_and_scores_one_new_referenced_record(
     plan = menu.compile(choice, "follow_up_order")
     check_plan(contracts, family, plan)
     config = parse_world_config(
-        (Path(__file__).parents[2] / "configs/examples/logistics.yaml").read_bytes()
+        (Path(__file__).parents[2] / "configs/examples/atlas.toml").read_bytes()
     )
     report = BundleValidationReport(
         status="unverified",
@@ -161,7 +161,7 @@ def test_generated_slack_workflow_is_scoped_to_channel_and_thread(
     plan = menu.compile(choice, "announce_status")
     check_plan(contracts, family, plan)
     config = parse_world_config(
-        (Path(__file__).parents[2] / "configs/examples/logistics.yaml").read_bytes()
+        (Path(__file__).parents[2] / "configs/examples/atlas.toml").read_bytes()
     )
     report = BundleValidationReport(
         status="unverified",
@@ -294,7 +294,7 @@ def test_calculated_note_and_email_require_both_writes(
             )
 
     config = parse_world_config(
-        (Path(__file__).parents[2] / "configs/examples/logistics.yaml").read_bytes()
+        (Path(__file__).parents[2] / "configs/examples/atlas.toml").read_bytes()
     )
     report = BundleValidationReport(
         status="unverified",

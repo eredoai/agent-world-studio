@@ -1,6 +1,6 @@
 # First-provider world validation
 
-The current single-file YAML workflow generated two domains using `gpt-5.6-luna` and AutomationBench at `4a8e1061254004d9dac807054eed33fad7d1ff14`. Both runtime reports passed after the saved catalog was checked in a fresh session.
+The current single-file workflow generated two domains using `gpt-5.6-luna` and AutomationBench at `4a8e1061254004d9dac807054eed33fad7d1ff14`. Both runtime reports passed after the saved catalog was checked in a fresh session.
 
 | Domain | Entry point | World revision | Local artifact under `outputs/stage-03-review/worlds/` |
 |---|---|---|---|
@@ -11,9 +11,9 @@ The original local service on port 8000 closed model requests without a response
 
 ```sh
 uv run --locked --extra generation --extra automationbench agws generate-world \
-  --world configs/examples/logistics.yaml --output outputs/worlds/new_atlas
+  --config configs/examples/atlas.toml --output outputs/worlds/new_atlas
 uv run --locked --extra generation --extra automationbench python -c \
-  'import asyncio; from agent_world_studio import generate_world; print(asyncio.run(generate_world(config="configs/examples/retail.yaml", output_dir="outputs/worlds/new_retail")))'
+  'import asyncio; from agent_world_studio import generate_world; print(asyncio.run(generate_world(config="configs/examples/retail.toml", output_dir="outputs/worlds/new_retail")))'
 ```
 
 Downstream live planning used a separately reviewed Atlas test copy at revision `de28882f23bb139e572f8e567a2aea38556640cf0d6e9bf5c5880abec8b8bc17`. Review approval is bound to that exact catalog. See the [portability report](provider_integration.md) for W8.

@@ -151,10 +151,10 @@ For a Gmail reply task, the unrelated-mutation replay sends the required reply a
 If a valid solution requires a missing tool, inaccessible field, or unsupported mutation, report the capability gap and exclude the scenario from publication. Report invalid seed data and runtime errors separately. Stage 02 can replan around the approved tools. If we choose to expose an existing handler, publish and validate a new Stage 01 world revision and regenerate the affected plans. If we choose to support new behavior, add a reviewed handler before publishing that revision. Stage 03 uses the fixed catalog throughout replay.
 
 ```bash
-uv run agws generate-scenarios --world outputs/worlds/atlas_logistics \
-  --plans outputs/task-plans/atlas_logistics-v1 --config configs/examples/logistics.yaml \
-  --output outputs/bundles/atlas_logistics-v1
-uv run agws validate --bundle outputs/bundles/atlas_logistics-v1
+uv run --locked --extra generation --extra automationbench agws generate-scenarios \
+  --world outputs/worlds/atlas_logistics --plans outputs/task-plans/atlas_logistics-v1 \
+  --config configs/examples/atlas.toml
+uv run --locked --extra automationbench agws validate --bundle outputs/bundles/atlas
 ```
 
 State generation lives in `generation/state/` and verifier generation in `generation/verifiers/`. Each package keeps a shared `prompts/system.md` and selects an operation-specific Jinja2 user template from its own `prompts/` directory when it calls the LLM. Both use the shared renderer and client. Scoring lives in `verification/`, and scenario loading and lifecycle live in `runtime/`. Reuse the world models and Stage 01 baseline validators.

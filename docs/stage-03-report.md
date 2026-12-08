@@ -36,12 +36,12 @@ uv run --locked --extra dashboard agws dashboard --root outputs/stage-03-review
 
 The dashboard’s **Environment data** view shows the seeded records and their bindings. The **Verifiers** view shows the private assertion parameters, replay evidence and reference actions. A solver receives the rendered instruction and works through the scenario-scoped MCP server.
 
-To repeat the offline review of the original live output, choose a fresh destination.
+To repeat the offline review, add the `overdue_due_before_today` chronology rule from the README to the Atlas workflow TOML and choose a fresh destination. [Atlas chronology example](../README.md#generate-task-plans-and-runnable-scenarios)
 
 ```sh
 env -u GENERATION_API_KEY uv run --locked --extra automationbench agws revalidate-scenarios \
   --bundle outputs/stage-03-review/diagnostics/atlas_live_generation \
-  --config outputs/stage-03-review/config/atlas-reviewed-chronology.yaml \
+  --config configs/examples/atlas.toml \
   --output outputs/bundles/atlas-reviewed-repeat
 ```
 

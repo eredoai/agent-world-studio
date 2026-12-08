@@ -14,7 +14,7 @@ from pydantic import JsonValue, ValidationError, ValidationInfo, model_validator
 
 from ...artifacts import digest_json, write_json
 from ...chronology import ChronologyViolation, check_chronology, validate_rules
-from ...config import WorldConfig, parse_world_config
+from ...config import WorldConfig, parse_workflow_config
 from ...llm.client import (
     InvalidModelResponse,
     OpenAICompatibleGenerator,
@@ -372,7 +372,7 @@ async def generate_scenarios(
     world_path: str | Path,
     plans_path: str | Path,
     config: str | Path,
-    output_dir: str | Path,
+    output_dir: str | Path | None = None,
     generator: StructuredGenerator | None = None,
 ) -> Path:
     """Materialize variants, replay positive/negative cases, and publish accepted scenarios."""
@@ -387,11 +387,15 @@ async def generate_scenarios(
                 output_dir=output_dir,
                 generator=OpenAICompatibleGenerator(client),
             )
-    settings = parse_world_config(Path(config).read_bytes())
+    config_path = Path(config)
+    workflow = parse_workflow_config(config_path.read_bytes())
+    settings = workflow.world_config()
     root = begin_bundle(
         world_path=Path(world_path),
         plans_path=Path(plans_path),
-        output_dir=Path(output_dir),
+        output_dir=Path(output_dir)
+        if output_dir is not None
+        else workflow.bundle_path(config_path),
     )
     generation_models = {
         op: settings.generation.model_for(op) for op in ("state", "verifiers")

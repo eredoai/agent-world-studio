@@ -144,7 +144,7 @@ async def replay(rows: list[dict]) -> None:
     )
     family = next(f for f in plans.families if f.id == "dispatch_notes")
     world = load_world(fixtures / "worlds/atlas_logistics")
-    config = parse_world_config((ROOT / "configs/examples/logistics.yaml").read_bytes())
+    config = parse_world_config((ROOT / "configs/examples/atlas.toml").read_bytes())
     report = BundleValidationReport(
         status="unverified",
         attempted=0,

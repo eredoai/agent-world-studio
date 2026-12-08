@@ -18,6 +18,7 @@ from ..models import JsonObject, ToolSpec
 from ..runtime.bundle import EvaluationBundle
 from ..runtime.episode import StudioEpisode, open_episode
 from .config import EvaluationConfig
+from .results import SavedConfig
 
 
 class PublishedParameters(ToolParams):
@@ -67,7 +68,7 @@ def _task(episode: StudioEpisode, config: EvaluationConfig) -> Task:
 
 
 def run_inspect(
-    config: EvaluationConfig, directory: Path, bundle: EvaluationBundle
+    config: SavedConfig, directory: Path, bundle: EvaluationBundle
 ) -> list[dict]:
     model = get_model(
         f"openai-api/studio/{config.model}",

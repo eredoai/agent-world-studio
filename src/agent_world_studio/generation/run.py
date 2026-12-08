@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ..artifacts import write_json, write_text
-from ..config import parse_world_config
+from ..config import parse_workflow_config
 from ..llm.client import StructuredGenerator
 from ..pipeline import generate_world
 from ..runtime.world import approve_world_permissions, load_world
@@ -30,30 +30,33 @@ def generate(
     The synchronous review callback receives the world directory and revision.
     Returning None preserves the world and raises PermissionReviewRequired.
     """
-    source = Path(config).read_bytes()
-    settings = parse_world_config(source)
+    config_path = Path(config)
+    source = config_path.read_bytes()
+    workflow = parse_workflow_config(source)
+    settings = workflow.world_config()
     if settings.run.until != "runtime":
-        raise ValueError("Generating a scenario bundle requires run.until: runtime")
-    destination = (
-        Path(output_dir)
-        if output_dir is not None
-        else Path("outputs/bundles") / company_id(settings.business.name)
-    )
+        raise ValueError('Generating a scenario bundle requires run.until = "runtime"')
+    if output_dir is not None:
+        destination = Path(output_dir)
+    elif workflow.bundle is not None:
+        destination = workflow.bundle_path(config_path)
+    else:
+        destination = Path("outputs/bundles") / company_id(settings.business.name)
     if destination.exists() or destination.is_symlink():
         raise FileExistsError(f"Bundle destination already exists: {destination}")
     destination = destination.resolve()
     run = destination.with_name(destination.name + ".run")
     run.mkdir(parents=True, exist_ok=False)
-    config_path = run / "world.yaml"
+    snapshot = run / "config.toml"
     status_path = run / "generation_status.json"
     stage = "world"
     try:
         write_json(status_path, {"stage": stage, "status": "running"})
-        write_text(config_path, source.decode("utf-8"))
+        write_text(snapshot, source.decode("utf-8"))
         with asyncio.Runner() as runner:
             world = runner.run(
                 generate_world(
-                    config=config_path, output_dir=run / "world", generator=generator
+                    config=snapshot, output_dir=run / "world", generator=generator
                 )
             )
             stage = "permission_review"
@@ -76,7 +79,7 @@ def generate(
             write_json(status_path, {"stage": stage, "status": "running"})
             plans = runner.run(
                 generate_tasks(
-                    config=config_path,
+                    config=snapshot,
                     world_path=world,
                     output_dir=run / "task_plans",
                     generator=generator,
@@ -86,7 +89,7 @@ def generate(
             write_json(status_path, {"stage": stage, "status": "running"})
             bundle = runner.run(
                 generate_scenarios(
-                    config=config_path,
+                    config=snapshot,
                     world_path=world,
                     plans_path=plans,
                     output_dir=destination,

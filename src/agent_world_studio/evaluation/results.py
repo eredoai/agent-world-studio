@@ -2,12 +2,17 @@
 
 from typing import Literal
 
+from pydantic import Field
+
 from ..models import ContractModel, Sha256Digest
-from .config import Backend, EvaluationConfig
+from .config import Backend, EvaluationConfig, Harnesses, ScenarioIds
 
 
 class SavedConfig(EvaluationConfig):
     kind: Literal["evaluation_run"] = "evaluation_run"
+    scenario_ids: ScenarioIds
+    # Existing artifacts may contain the fixed backend-to-harness mapping.
+    harnesses: Harnesses | None = Field(default=None, exclude=True)
     # Earlier run configurations only recorded the revision in results.json.
     bundle_revision: Sha256Digest | None = None
 

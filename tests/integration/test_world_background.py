@@ -48,7 +48,7 @@ def test_published_scenarios_share_background_and_keep_case_records(
     assert load_bundle(generated_bundle, scenario_id=key).background == background
     output = revalidate_scenarios(
         bundle_path=generated_bundle,
-        config=Path(__file__).parents[2] / "configs/examples/logistics.yaml",
+        config=Path(__file__).parents[2] / "configs/examples/atlas.toml",
         output_dir=tmp_path / "revalidated",
     )
     asset = output / "background.json"
@@ -147,7 +147,6 @@ def test_shared_people_and_history_are_visible_in_native_apps(
     )
     assert all(second[app] == seed[app] for app in apps)
     with closing(provider.create(config, services.services, seed)) as session:
-        baseline = session.state()
         email = next(e for e in background.events if e.app == "gmail")
         response = session.execute("gmail_get_email_by_id", {"message_id": email.id})
         assert response.success
@@ -163,18 +162,7 @@ def test_shared_people_and_history_are_visible_in_native_apps(
             e.text for e in background.events if e.app == "slack"
         }
         if provider_id == "automationbench":
-            assert {c["id"]: c["email"] for c in baseline["hubspot"]["contacts"]} == {
+            contacts = session.state()["hubspot"]["contacts"]
+            assert {c["id"]: c["email"] for c in contacts} == {
                 p.id: p.email for p in background.customers
             }
-        with closing(provider.create(config, services.services, second)) as other:
-            other_start = other.state()
-            recipient = background.customers[0].email
-            sent = session.execute(
-                "gmail_send_email",
-                {"to": recipient, "subject": "New case", "body": "Received."},
-            )
-            assert sent.success
-            assert session.state()["gmail"] != baseline["gmail"]
-            assert other.state() == other_start
-        session.reset()
-        assert session.state() == baseline

@@ -4,7 +4,7 @@ Build a reusable business world with a business schema, one existing application
 
 ## Inputs and output
 
-Supply one world YAML file with a business brief, provider mappings, model settings, and a generation checkpoint. Choose an output directory or use `outputs/worlds/<world_id>/`. Use one external simulator provider per world, with email, messaging, and CRM where supported. Agent World Studio owns its business-record store. Start implementation at [W0](#w0-provider-feasibility).
+Supply one workflow TOML file with a business brief, provider mappings, model settings, and a generation checkpoint. Choose an output directory or use `outputs/worlds/<world_id>/`. Use one external simulator provider per world, with email, messaging, and CRM where supported. Agent World Studio owns its business-record store. Start implementation at [W0](#w0-provider-feasibility).
 
 ```text
 Business description + provider catalog → company, domain model, and services
@@ -30,11 +30,11 @@ The adapter handles app startup when a session opens. W0 uses a small hand-writt
 
 ## Orchestration
 
-After validating the YAML, the pipeline discovers a provider that can supply the required apps. It then starts company generation and any requested domain schema generation concurrently. Service planning uses the company and the discovered catalog. The runtime verifies both branches before publishing the world.
+After validating the TOML, the pipeline discovers a provider that can supply the required apps. It then starts company generation and any requested domain schema generation concurrently. Service planning uses the company and the discovered catalog. The runtime verifies both branches before publishing the world.
 
 ```mermaid
 flowchart LR
-    A[Validate YAML] --> B[Discover apps and tool schemas]
+    A[Validate TOML] --> B[Discover apps and tool schemas]
     B --> C[Generate company profile]
     B --> D[Generate domain schema]
     B --> E[Plan services and select apps]
@@ -51,7 +51,7 @@ Discovery provides tool argument schemas. The adapter builds the native seed sch
 
 ## Configuration
 
-Use Python with uv, Pydantic, PyYAML safe loading, the standard `sqlite3` module, and pytest. The `agent-world-studio` distribution provides the `agws` command.
+Use Python with uv, Pydantic, the standard TOML parser, the standard `sqlite3` module, and pytest. The `agent-world-studio` distribution provides the `agws` command.
 
 ### `business`
 
@@ -59,15 +59,15 @@ Only `name` and `description` are required. Validate the input as a `BusinessSpe
 
 List application categories in `business.applications.required` and `business.applications.preferred`. Set concrete provider and app choices under `application_mapping`.
 
-Use the optional `entities` list to name the business entities the world must include. Each item is either a name or a `name: description` pair. Reject duplicate names and malformed entries. Inline descriptions guide generation. Use `#` for notes that only humans need to read.
+Use the optional `entities` list to name the business entities the world must include. Each item is a name or an inline table such as `{ orders = "Each order belongs to a customer." }`. Reject duplicate names and malformed entries. Inline descriptions guide generation. Use `#` for notes that only humans need to read.
 
 Entities are read-only by default. Describe any permitted direct text edits in the entity description. The model translates those rules into `writable_fields` in `domain_model.json`. Review the saved permissions to confirm that the model interpreted the brief correctly.
 
-[Atlas Logistics example](../../configs/examples/logistics.yaml)
+[Atlas Logistics example](../../configs/examples/atlas.toml)
 
 ### `providers` and `application_mapping`
 
-List providers by ID under `providers`. Each entry defaults to `enabled: true` and an empty `config`. The adapter validates its own `config`. Under `application_mapping`, map a category to a `provider` and `app`.
+List providers by ID under `providers`. Each entry defaults to `enabled = true` and an empty `config`. The adapter validates its own `config`. Under `application_mapping`, map a category to a `provider` and `app`.
 
 Register implemented adapters explicitly and discover their available apps before service planning. After resolving explicit mappings, each required category must have its own app on a single provider. Among eligible providers, select the one that can supply the most distinct requested apps. Multiple categories mapped to Gmail count once. Fail on unresolved ambiguity and warn about unavailable preferred capabilities.
 
@@ -81,7 +81,7 @@ Set `api_key_env` to the name of the environment variable that holds the credent
 
 Set `run.until` to `services` to save the company and service plan, `domain-model` to add the verified schema, `domain-tools` to add the validated tool definitions, or `runtime` to add the verified tool catalog.
 
-Set `run.output` to a fresh destination or use the default `outputs/worlds/<world_id>/`. The CLI's `--output` takes precedence over the YAML. Relative paths resolve from the working directory. The manifest records the source file's SHA-256 digest under `input_hashes["world.yaml"]`.
+For `generate-world`, set `run.output` to a fresh directory or use the default `outputs/worlds/<world_id>/`. Relative world output paths resolve from the working directory. The CLI's `--output` takes precedence. The world manifest records the digest of the validated generation settings under `input_hashes["world_config"]`. For `generate` or `generate-scenarios`, set the top-level `bundle` path relative to the workflow TOML. Evaluation opens that same bundle.
 
 ## World bundle contracts
 
@@ -307,14 +307,14 @@ uv run agws providers list
 uv run agws apps list
 uv run agws apps inspect gmail --provider automationbench
 uv run --locked --extra generation --extra automationbench agws generate-world \
-  --world configs/examples/logistics.yaml
+  --config configs/examples/atlas.toml
 ```
 
-To generate the logistics world with env0, install the `env0` extra and pass its example. [env0 example](../../configs/examples/logistics.env0.yaml)
+To generate the logistics world with env0, install the `env0` extra and pass its example. [env0 example](../../configs/examples/logistics.env0.toml)
 
 ```bash
 uv run --locked --extra generation --extra env0 agws generate-world \
-  --world configs/examples/logistics.env0.yaml --output outputs/worlds/atlas_logistics_env0
+  --config configs/examples/logistics.env0.toml --output outputs/worlds/atlas_logistics_env0
 ```
 
 ```bash
@@ -349,7 +349,7 @@ agent-world-studio/
   pyproject.toml
   uv.lock
   configs/
-    examples/{logistics,logistics.env0,retail}.yaml
+    examples/{atlas,logistics.env0,retail}.toml
   src/agent_world_studio/
     config.py
     models.py
@@ -411,7 +411,7 @@ Save the runnable proof, fixture, exact revision, and license findings. Record c
 
 | Gate | Deliverable and observable pass condition |
 |---|---|
-| W1 · Config and contracts | Add the uv project, models, YAML loaders, and sample configs. Round-trip valid artifacts and reject invalid configs and unsupported versions without importing a simulator. |
+| W1 · Config and contracts | Add the uv project, models, TOML loaders, and sample configs. Round-trip valid artifacts and reject invalid configs and unsupported versions without importing a simulator. |
 | W2 · First provider adapter | Add the adapter and regression tests for W0 behaviors. A provider-neutral caller can discover, seed, and use it. Reject invalid native seeds and clean up owned resources on failure. |
 | W3 · Company and services | Add the client, renderer, prompt resources, `company.json`, and `services.json`. Run mocked and live smoke tests. Two business seeds yield distinct valid plans using real app capabilities. Missing required capabilities fail clearly. |
 | W4 · Domain schema | Generate `domain_model.json` and create SQLite tables through the hand-written builder. Verify that named entities are preserved and that generation works with the list omitted. A manual fixture proves valid references work and invalid references and duplicate IDs fail. |

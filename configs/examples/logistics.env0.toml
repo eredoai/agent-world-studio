@@ -1,0 +1,55 @@
+bundle = "../../outputs/bundles/atlas-env0"
+
+[business]
+name = "atlas_logistics"
+industry = "logistics"
+description = "A freight forwarder that handles shipments, billing, and support."
+business_activities = ["shipment management", "invoice management"]
+entities = [
+    "customers",
+    "products",
+    { orders = "Each order belongs to one customer. Dispatchers may directly edit only the delivery notes on an order." },
+    { order_lines = "Each line links an order to a product." },
+]
+
+[[business.policies]]
+id = "refund_approval"
+text = "Obtain manager approval before promising a refund to a customer."
+
+[business.applications]
+required = ["email", "team_messaging"]
+preferred = ["crm", "spreadsheets"]
+
+[business.scale]
+employees = 10
+customers = 20
+historical_days = 90
+events = 20
+
+[providers.env0]
+
+[application_mapping]
+email = { provider = "env0", app = "gmail" }
+team_messaging = { provider = "env0", app = "slack" }
+
+[generation]
+seed = 42
+
+[generation.models.default]
+model = "gpt-5.6-luna"
+base_url = "http://127.0.0.1:18001/v1"
+api_key_env = "GENERATION_API_KEY"
+temperature = 0.2
+
+[run]
+until = "runtime"
+
+[evaluation]
+backend = "verifiers-v1"
+model = "scripted"
+base_url = "http://127.0.0.1:18731/v1"
+api_key_env = "EVAL_API_KEY"
+max_turns = 6
+timeout_seconds = 300
+output_dir = "../../outputs/evaluations/atlas-env0"
+halo_executable = "../../environments/agent_world_studio_halo/.venv/bin/agws-halo"

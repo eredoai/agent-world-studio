@@ -1,6 +1,6 @@
 # Evaluate a Studio bundle with Prime, Inspect AI or Halo
 
-Choose the runner with `backend` in the evaluation TOML or pass `--backend` for one run. The bundle supplies the public task, approved tools, initial state and grading rules. The runner owns the model loop and records the score through its native interface. Each attempt starts in its own seeded Studio session. [Pilot TOML](../configs/evaluation/pilot.toml) · [Shared episode](../src/agent_world_studio/runtime/episode.py)
+Choose the runner with `evaluation.backend` in the workflow TOML or pass `--backend` for one run. The bundle supplies the public task, approved tools, initial state and grading rules. The runner owns the model loop and records the score through its native interface. Each attempt starts in its own seeded Studio session. [Atlas workflow](../configs/examples/atlas.toml) · [Shared episode](../src/agent_world_studio/runtime/episode.py)
 
 | Backend | Pilot harness | How the model acts | How the runner gets the reward |
 |---|---|---|---|
@@ -21,13 +21,13 @@ uv sync --locked --python 3.13 --all-packages --extra inspect
 uv sync --locked --python 3.12 --project environments/agent_world_studio_halo
 ```
 
-The example expects a published Atlas bundle at `outputs/stage-03-review/bundles/atlas_logistics`. For another bundle, set `bundle` and `scenario_ids` in the TOML. The bundle, output directory and Halo executable paths resolve relative to the TOML file. The three harness entries list the implemented pairings. [Atlas publication](stage-03-report.md)
+Generate the Atlas bundle first with `agws generate --config configs/examples/atlas.toml`. The root `bundle` path is relative to the workflow file, as are `evaluation.output_dir` and `evaluation.halo_executable`. Omitting `evaluation.scenario_ids` runs every published scenario in manifest order. Set a list to save a subset, or pass `--scenario-id` for a one-off run.
 
-Start the loopback Chat Completions fixture in one terminal. It uses the published reference actions for the `scripted` model and returns a single text answer for `no-op`. Both controls run without credentials.
+Start the loopback Chat Completions fixture in one terminal. It uses the published reference actions for the `scripted` model and returns a single text answer for `no-op`. Both controls run without credentials. To use another published bundle, pass the same `--bundle PATH` to the fixture and each `agws evaluate` invocation.
 
 ```sh
 uv run --locked --all-packages --extra inspect python \
-  tests/integration/prime/scripted_model.py configs/evaluation/pilot.toml
+  tests/integration/prime/scripted_model.py configs/examples/atlas.toml
 ```
 
 Run both controls from another terminal. For a single evaluation, run just one of the commands with the desired backend name. Stop the fixture with Ctrl+C when finished.
@@ -35,9 +35,9 @@ Run both controls from another terminal. For a single evaluation, run just one o
 ```sh
 for backend in verifiers-v1 inspect-ai halo; do
   uv run --locked --all-packages --extra inspect agws evaluate \
-    --config configs/evaluation/pilot.toml --backend "$backend"
+    --config configs/examples/atlas.toml --backend "$backend"
   uv run --locked --all-packages --extra inspect agws evaluate \
-    --config configs/evaluation/pilot.toml --backend "$backend" --model no-op
+    --config configs/examples/atlas.toml --backend "$backend" --model no-op
 done
 ```
 
@@ -45,7 +45,7 @@ Each invocation prints its artifact directory to stderr and a JSON summary to st
 
 ## Evaluate your model
 
-Set `model` to the served model ID, `base_url` to the OpenAI-compatible API base including its version prefix, and `api_key_env` to the **name** of the environment variable holding the credential. Export its value in the launching process. `--model` overrides the TOML for one run. Use an endpoint that accepts the published tool names and schemas, including dots in Atlas tool names. Prime’s harness also requires streaming Chat Completions. The supplied limits are six agent turns and 300 seconds per scenario. Each runner applies its native turn accounting. An optional positive `max_concurrency` caps simultaneous episodes. Prime passes it to `vf-run -c`. Inspect and Halo default to one episode and use separate sessions for concurrent episodes when the cap is higher. Endpoint URLs must omit credentials, query parameters and fragments.
+In `[evaluation]`, set `model` to the served model ID, `base_url` to the OpenAI-compatible API base including its version prefix, and `api_key_env` to the **name** of the environment variable holding the credential. Export its value in the launching process. `--model` overrides the TOML for one run. Use an endpoint that accepts the published tool names and schemas, including dots in Atlas tool names. Prime’s harness also requires streaming Chat Completions. The supplied limits are six agent turns and 300 seconds per scenario. Each runner applies its native turn accounting. An optional positive `max_concurrency` caps simultaneous episodes. Prime passes it to `vf-run -c`. Inspect and Halo default to one episode and use separate sessions for concurrent episodes when the cap is higher. Endpoint URLs must omit credentials, query parameters and fragments.
 
 ### Local Luna transport
 
@@ -55,11 +55,21 @@ For Luna through a locally authorized Codex CLI, start the loopback model endpoi
 uv run --locked --all-packages --extra inspect python examples/luna_eval_endpoint.py
 ```
 
-Set `model = "gpt-5.6-luna"` and `base_url = "http://127.0.0.1:18732/v1"` in the eval TOML. This local adapter sends the public chat history and function schemas to a fresh CLI turn and translates the model’s structured decision into Chat Completions tool calls or a final message. The runner executes the calls. The endpoint also emits buffered SSE for Prime. Set `--max-concurrency` on the endpoint to cap simultaneous Luna processes across runners (default 2). The runner’s episode deadline covers inference. It leaves sampling at the CLI defaults and reports the CLI token counts, including its prompt overhead. It reads no bundle, reference solution or verifier. [Luna transport](../examples/luna_eval_endpoint.py)
+Set `model = "gpt-5.6-luna"` and `base_url = "http://127.0.0.1:18732/v1"` under `[evaluation]`. This local adapter sends the public chat history and function schemas to a fresh CLI turn and translates the model’s structured decision into Chat Completions tool calls or a final message. The runner executes the calls. The endpoint also emits buffered SSE for Prime. Set `--max-concurrency` on the endpoint to cap simultaneous Luna processes across runners (default 2). The runner’s episode deadline covers inference. It leaves sampling at the CLI defaults and reports the CLI token counts, including its prompt overhead. It reads no bundle, reference solution or verifier. [Luna transport](../examples/luna_eval_endpoint.py)
 
 ## Pilot results
 
-All 18 completed episodes used Atlas revision `acc1dd83af6b97f38421e8ae848f58a6b66aca698ec7158ca260eef9143232db`. Each cell below covers the delivery note, invoice email and threaded reply scenarios in the order listed in the TOML. Every per-assertion result matched the corresponding published Stage 03 replay.
+To repeat the three-case pilot, start the scripted endpoint with `--bundle outputs/stage-03-review/bundles/atlas_logistics`. Select its three cases on the evaluation command. Use `--backend inspect-ai` to repeat the same selection with Inspect.
+
+```sh
+uv run --locked --all-packages --extra inspect agws evaluate --config configs/examples/atlas.toml \
+  --bundle outputs/stage-03-review/bundles/atlas_logistics \
+  --scenario-id gmail_evidence_delivery_note_001-v001 \
+  --scenario-id invoice_status_email_value_001-v002 \
+  --scenario-id threaded_customer_status_reply_002-v001
+```
+
+All 18 completed episodes used Atlas revision `acc1dd83af6b97f38421e8ae848f58a6b66aca698ec7158ca260eef9143232db`. Each cell below covers the delivery note, invoice email and threaded reply scenarios in their recorded selection order. Every per-assertion result matched the corresponding published Stage 03 replay.
 
 | Backend | Scripted reference scores | No-op scores |
 |---|---|---|

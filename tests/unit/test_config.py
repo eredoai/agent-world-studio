@@ -1,11 +1,14 @@
-import json
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
-from yaml.constructor import ConstructorError
 
-from agent_world_studio.config import BusinessSpec, parse_world_config
+from agent_world_studio.config import (
+    BusinessSpec,
+    parse_workflow_config,
+    parse_world_config,
+)
+from agent_world_studio.evaluation.config import EvaluationConfig
 from agent_world_studio.models import GenerationConfig
 
 CONFIGS = Path(__file__).resolve().parents[2] / "configs"
@@ -13,8 +16,8 @@ BRIEF = {"name": "Atlas", "description": "Freight forwarding."}
 
 
 def test_logistics_brief_round_trips_across_provider_configs() -> None:
-    world = parse_world_config((CONFIGS / "examples/logistics.yaml").read_bytes())
-    env0 = parse_world_config((CONFIGS / "examples/logistics.env0.yaml").read_bytes())
+    world = parse_world_config((CONFIGS / "examples/atlas.toml").read_bytes())
+    env0 = parse_world_config((CONFIGS / "examples/logistics.env0.toml").read_bytes())
     restored = BusinessSpec.model_validate_json(world.business.model_dump_json())
     assert restored == world.business == env0.business
     assert set(world.providers) == {"automationbench"}
@@ -60,25 +63,32 @@ def test_policies_keep_exact_text_and_require_unique_ids() -> None:
 def test_rejects_mapping_to_undeclared_provider() -> None:
     with pytest.raises(ValidationError, match="unknown provider 'typo'"):
         parse_world_config(
-            b"business: {name: Atlas, description: Freight forwarder.}\n"
-            b"providers: {sandbox: {}}\n"
-            b"application_mapping: {email: {provider: typo, app: gmail}}\n"
-            b"generation: {}\nrun: {until: services}\n"
+            b'business = {name = "Atlas", description = "Freight forwarder."}\n'
+            b"providers = {sandbox = {}}\n"
+            b'application_mapping.email = {provider = "typo", app = "gmail"}\n'
+            b'generation = {}\nrun.until = "services"\n'
         )
 
 
-def test_yaml_rejects_duplicate_mapping_keys() -> None:
-    with pytest.raises(ConstructorError, match="duplicate key 'orders'"):
-        parse_world_config(
-            b"business:\n  name: Atlas\n  description: Freight forwarder.\n"
-            b"  entities:\n    - orders: Original description.\n"
-            b"      orders: Duplicate description.\n"
-        )
+def test_workflow_rejects_unknown_top_level_settings() -> None:
+    with pytest.raises(ValueError, match="Unknown workflow config fields: evalution"):
+        parse_workflow_config(b"[evalution]\n")
 
 
-def test_yaml_rejects_python_specific_tags() -> None:
-    with pytest.raises(ConstructorError, match="could not determine a constructor"):
-        parse_world_config(b"!!python/tuple [Atlas, Freight forwarder]\n")
+def test_evaluation_rejects_secret_urls_without_echoing_credentials() -> None:
+    for url in (
+        "https://user:secret@example.test/v1",
+        "https://example.test/?key=secret",
+    ):
+        with pytest.raises(ValidationError, match="base_url") as error:
+            EvaluationConfig(
+                backend="inspect-ai",
+                bundle=Path("bundle"),
+                model="model",
+                base_url=url,
+                output_dir=Path("runs"),
+            )
+        assert "secret" not in str(error.value)
 
 
 def test_generation_defaults_and_complete_overrides() -> None:
@@ -89,18 +99,14 @@ def test_generation_defaults_and_complete_overrides() -> None:
     ):
         defaults.model_for("services")
 
-    world = parse_world_config((CONFIGS / "examples/logistics.yaml").read_bytes())
-    raw = world.model_dump(mode="json", exclude_none=True)
-    raw["generation"]["models"]["company"] = {
-        "model": "other-company-model",
-        "base_url": "https://models.example.test/v1",
-        "api_key_env": "COMPANY_MODEL_API_KEY",
-        "temperature": 0.4,
-    }
-    config = parse_world_config(json.dumps(raw).encode()).generation
+    source = (CONFIGS / "examples/atlas.toml").read_bytes()
+    company = b'\n[generation.models.company]\nmodel = "other-company-model"\n'
+    config = parse_world_config(
+        source + company + b'base_url = "https://models.example.test/v1"\n'
+        b'api_key_env = "COMPANY_MODEL_API_KEY"\ntemperature = 0.4\n'
+    ).generation
     assert config.model_for("company").api_key_env == "COMPANY_MODEL_API_KEY"
     assert config.model_for("services").api_key_env == "GENERATION_API_KEY"
 
-    raw["generation"]["models"]["company"] = {"model": "selected-model"}
     with pytest.raises(ValidationError, match=r"models\.company"):
-        parse_world_config(json.dumps(raw).encode())
+        parse_world_config(source + company)

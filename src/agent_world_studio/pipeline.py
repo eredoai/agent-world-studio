@@ -10,7 +10,7 @@ from pathlib import Path
 
 import httpx
 
-from .artifacts import write_text
+from .artifacts import digest_json, write_text
 from .config import WorldConfig, parse_world_config
 from .generation.world.company import company_id, generate_company
 from .generation.world.domain_model import generate_domain_model
@@ -43,10 +43,9 @@ async def generate_world(
     output_dir: str | Path | None = None,
     generator: StructuredGenerator | None = None,
 ) -> Path:
-    """Generate a world through the checkpoint specified in its YAML file."""
-    source = Path(config).read_bytes()
-    world = parse_world_config(source)
-    input_hashes = {"world.yaml": sha256(source).hexdigest()}
+    """Generate a world through the checkpoint in the workflow TOML."""
+    world = parse_world_config(Path(config).read_bytes())
+    input_hashes = {"world_config": digest_json(world.model_dump(mode="json"))}
     destination = output_dir if output_dir is not None else world.run.output
     output = (
         Path(destination)

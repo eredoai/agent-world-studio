@@ -15,7 +15,7 @@ The Stage 03 review run used the same logistics business seed as W7 and mapped t
 
 ```sh
 uv run --locked --extra generation --extra env0 agws generate-world \
-  --world configs/examples/logistics.env0.yaml --output outputs/worlds/new_atlas_env0
+  --config configs/examples/logistics.env0.toml --output outputs/worlds/new_atlas_env0
 uv run --locked --extra generation --extra automationbench --extra env0 --extra runtime \
   pytest tests/providers tests/integration/test_world_runtime.py tests/integration/test_world_services.py
 ```

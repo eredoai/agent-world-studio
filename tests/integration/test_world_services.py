@@ -1,14 +1,16 @@
 import asyncio
 import json
+import tomllib
 from hashlib import sha256
 from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
-import yaml
+import tomli_w
 from pydantic import BaseModel, JsonValue
 
 from agent_world_studio import load_world
+from agent_world_studio.artifacts import digest_json
 from agent_world_studio.config import parse_world_config
 from agent_world_studio.models import (
     CompanyProfile,
@@ -86,7 +88,9 @@ def write_world_config(
     output: Path | None = None,
     **business_updates: JsonValue,
 ) -> Path:
-    config = yaml.safe_load((CONFIGS / "examples" / f"{example}.yaml").read_bytes())
+    config = tomllib.loads(
+        (CONFIGS / "examples" / f"{example}.toml").read_text(encoding="utf-8")
+    )
     config["business"].update(business_updates)
     config["generation"]["models"]["default"] = {
         "model": "fixed-response",
@@ -97,7 +101,7 @@ def write_world_config(
     config["run"] = {"until": until}
     if output is not None:
         config["run"]["output"] = str(output)
-    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    path.write_text(tomli_w.dumps(config), encoding="utf-8")
     return path
 
 
@@ -125,7 +129,7 @@ def company_profile(name: str, department: str, process: str) -> JsonObject:
 def test_two_businesses_generate_distinct_service_plans(tmp_path: Path) -> None:
     cases = (
         (
-            "logistics",
+            "atlas",
             "Atlas Logistics",
             "dispatch",
             "schedule_shipments",
@@ -136,9 +140,10 @@ def test_two_businesses_generate_distinct_service_plans(tmp_path: Path) -> None:
     )
     for example, name, department, process, category, expected_app in cases:
         config = write_world_config(
-            tmp_path / f"{example}.yaml", example, "services", output=tmp_path / example
+            tmp_path / f"{example}.toml", example, "services", output=tmp_path / example
         )
-        business = parse_world_config(config.read_bytes()).business
+        world_settings = parse_world_config(config.read_bytes())
+        business = world_settings.business
         generator = FixedGenerator(
             company_profile(name, department, process),
             {
@@ -196,7 +201,7 @@ def test_two_businesses_generate_distinct_service_plans(tmp_path: Path) -> None:
         }
         assert manifest.status == "unverified"
         assert manifest.input_hashes == {
-            "world.yaml": sha256(config.read_bytes()).hexdigest()
+            "world_config": digest_json(world_settings.model_dump(mode="json"))
         }
         assert set(manifest.prompt_versions) == {"company", "services"}
         run = RunStatus.model_validate_json((output / "run_status.json").read_bytes())
@@ -205,8 +210,8 @@ def test_two_businesses_generate_distinct_service_plans(tmp_path: Path) -> None:
 
 def test_missing_required_app_stops_service_planning(tmp_path: Path) -> None:
     config = write_world_config(
-        tmp_path / "world.yaml",
-        "logistics",
+        tmp_path / "world.toml",
+        "atlas",
         "services",
         applications={"required": ["payroll"]},
     )
@@ -239,19 +244,19 @@ def test_missing_required_app_stops_service_planning(tmp_path: Path) -> None:
 def test_duplicate_app_rejected_in_service_proposals_and_saved_world(
     tmp_path, atlas_world_dir
 ):
-    config = write_world_config(tmp_path / "world.yaml", "logistics", "services")
+    config = write_world_config(tmp_path / "world.toml", "atlas", "services")
     spec = ServicesSpec.model_validate_json(
         (atlas_world_dir / "services.json").read_bytes()
     )
     duplicate = spec.services[0].model_copy(update={"id": "second_mail"})
     with pytest.raises(ValueError, match="one service per world"):
         ServicesSpec(services=[*spec.services, duplicate])
-    data = yaml.safe_load(config.read_text())
+    data = tomllib.loads(config.read_text())
     data["application_mapping"]["inbox"] = {
         "provider": "automationbench",
         "app": "gmail",
     }
-    config.write_text(yaml.safe_dump(data))
+    config.write_text(tomli_w.dumps(data))
     services = [
         {"id": name, "category": category, "purpose": name}
         for name, category in [
@@ -278,8 +283,8 @@ def test_provider_selection_counts_distinct_usable_preferred_apps(tmp_path: Path
 
     if not any(p.id == "env0" and p.available for p in list_providers()):
         pytest.skip("Install env0 to compare both real provider catalogs")
-    path = write_world_config(tmp_path / "world.yaml", "logistics", "services")
-    config = yaml.safe_load(path.read_bytes())
+    path = write_world_config(tmp_path / "world.toml", "atlas", "services")
+    config = tomllib.loads(path.read_text(encoding="utf-8"))
     config["providers"] = {"automationbench": {}, "env0": {}}
     config["business"]["applications"] = {
         "preferred": [
@@ -294,7 +299,7 @@ def test_provider_selection_counts_distinct_usable_preferred_apps(tmp_path: Path
         category: {"provider": "automationbench", "app": "gmail"}
         for category in ("support_mail", "billing_mail", "dispatch_mail")
     }
-    world = parse_world_config(yaml.safe_dump(config).encode())
+    world = parse_world_config(tomli_w.dumps(config).encode())
     discovery = discover_services(world.business, world)
     assert discovery.provider.id == "env0"
     assert {app.app_id for app in discovery.apps_by_category.values()} == {
@@ -307,7 +312,7 @@ def test_provider_selection_counts_distinct_usable_preferred_apps(tmp_path: Path
     ("example", "entities", "writable_fields"),
     [
         (
-            "logistics",
+            "atlas",
             ("customers", "products", "orders", "order_lines"),
             {"orders": ["delivery_notes"]},
         ),
@@ -322,7 +327,7 @@ def test_domain_checkpoint_writes_named_or_inferred_entities(
 ) -> None:
     configured_output = tmp_path / "configured-output"
     config = write_world_config(
-        tmp_path / f"{example}.yaml", example, "domain-model", output=configured_output
+        tmp_path / f"{example}.toml", example, "domain-model", output=configured_output
     )
     business = parse_world_config(config.read_bytes()).business
     generator = FixedGenerator(
@@ -383,7 +388,7 @@ def test_domain_checkpoint_writes_named_or_inferred_entities(
 
 
 def test_domain_checkpoint_rejects_omitted_required_entity(tmp_path: Path) -> None:
-    config = write_world_config(tmp_path / "world.yaml", "logistics", "domain-model")
+    config = write_world_config(tmp_path / "world.toml", "atlas", "domain-model")
     output = tmp_path / "missing-entities"
     generator = FixedGenerator(
         company_profile("Atlas", "dispatch", "schedule_shipments"),
@@ -406,7 +411,7 @@ def test_domain_checkpoint_rejects_omitted_required_entity(tmp_path: Path) -> No
 def test_domain_generation_rejects_writes_without_an_entity_description(
     tmp_path: Path,
 ) -> None:
-    config = write_world_config(tmp_path / "world.yaml", "retail", "domain-model")
+    config = write_world_config(tmp_path / "world.toml", "retail", "domain-model")
     generator = FixedGenerator(
         company_profile("Harbor Retail", "support", "help_customers"),
         {},
@@ -435,7 +440,7 @@ def retail_returns_inputs(
     tmp_path: Path, checkpoint: WorldGenerationCheckpoint
 ) -> tuple[Path, FixedGenerator]:
     config = write_world_config(
-        tmp_path / "world.yaml",
+        tmp_path / "world.toml",
         "retail",
         checkpoint,
         entities=[
@@ -613,7 +618,7 @@ def test_unified_bundle_publishes_and_revalidates_a_creation_and_slack_reply(tmp
     from agent_world_studio.runtime.revalidation import revalidate_scenarios
 
     config, author = retail_returns_inputs(tmp_path, "runtime")
-    settings = yaml.safe_load(config.read_text())
+    settings = tomllib.loads(config.read_text())
     settings["business"]["entities"] = [
         {
             "returns": "Staff may create returns with status and handling note and edit the handling note."
@@ -621,7 +626,7 @@ def test_unified_bundle_publishes_and_revalidates_a_creation_and_slack_reply(tmp
     ]
     settings["tasks"] = {"families": 1, "plans_per_family": 1}
     settings["scenarios"] = {"variants_per_plan": 1}
-    config.write_text(yaml.safe_dump(settings))
+    config.write_text(tomli_w.dumps(settings))
     author.domain["creatable_fields"] = {"returns": ["status", "handling_note"]}
     author.tools["tools"].append(
         {
@@ -694,10 +699,17 @@ def test_generated_world_to_replayed_retail_return(tmp_path: Path) -> None:
     from agent_world_studio.verification import validate_replays
 
     config, author = retail_returns_inputs(tmp_path, "runtime")
-    settings = yaml.safe_load(config.read_bytes())
+    settings = tomllib.loads(config.read_text(encoding="utf-8"))
+    settings["bundle"] = "unified"
+    settings["evaluation"] = {
+        "backend": "verifiers-v1",
+        "model": "scripted",
+        "base_url": "https://model.example.test/v1",
+        "output_dir": "results",
+    }
     settings["tasks"] = {"families": 1, "plans_per_family": 1}
     settings["scenarios"] = {"variants_per_plan": 1}
-    config.write_text(yaml.safe_dump(settings))
+    config.write_text(tomli_w.dumps(settings))
     responses = retail_task_replies()
 
     class RetailResponses:
@@ -755,22 +767,31 @@ def test_generated_world_to_replayed_retail_return(tmp_path: Path) -> None:
         "unrelated_mutation": 0,
     }
 
+    settings["evaluation"]["backend"] = "inspect-ai"
+    config.write_text(tomli_w.dumps(settings))
+    original = config.read_bytes()
+
     def review(path: Path, presented: str) -> str:
         assert presented == revision
+        assert (
+            load_world(path).manifest.input_hashes
+            == load_world(world).manifest.input_hashes
+        )
         assert (path / "tools.json").read_bytes() == (world / "tools.json").read_bytes()
         assert (path / "domain_model.json").read_bytes() == (
             world / "domain_model.json"
         ).read_bytes()
         # Editing the original input during review must not change later stages.
-        config.write_text("run: invalid\n")
+        config.write_text('run = "invalid"\n')
         return presented
 
     unified = generate(
         config=config,
-        output_dir=tmp_path / "unified",
         review_permissions=review,
         generator=runner,
     )
+    assert unified == tmp_path / "unified"
+    assert (tmp_path / "unified.run/config.toml").read_bytes() == original
     assert load_bundle(unified).manifest == bundle.manifest
     assert json.loads(
         (tmp_path / "unified.run/generation_status.json").read_bytes()
@@ -824,7 +845,7 @@ def test_unified_generation_preserves_world_when_review_stops(
 
 
 def test_cancelled_world_generation_records_terminal_state(tmp_path: Path) -> None:
-    config = write_world_config(tmp_path / "world.yaml", "logistics", "services")
+    config = write_world_config(tmp_path / "world.toml", "atlas", "services")
     output = tmp_path / "cancelled"
 
     async def run() -> None:

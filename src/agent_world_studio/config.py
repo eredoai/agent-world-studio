@@ -1,9 +1,9 @@
-"""Parse the YAML configuration for world generation."""
+"""Read Studio workflow TOML and validate the inputs used by generation."""
 
-from collections.abc import Hashable
+import tomllib
+from pathlib import Path
 from typing import Annotated, Literal, Self
 
-import yaml
 from pydantic import (
     BeforeValidator,
     Field,
@@ -14,8 +14,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from yaml.constructor import ConstructorError
-from yaml.nodes import MappingNode, Node
 
 from .chronology import ChronologyRule
 
@@ -165,33 +163,31 @@ class WorldConfig(ProvidersConfig):
     scenarios: ScenarioSettings = Field(default_factory=ScenarioSettings)
 
 
-class _UniqueKeySafeLoader(yaml.SafeLoader):
-    def construct_mapping(self, node: Node, deep: bool = False) -> dict[object, object]:
-        if not isinstance(node, MappingNode):
-            return super().construct_mapping(node, deep=deep)
-        self.flatten_mapping(node)
+class WorkflowConfig(ContractModel):
+    world_settings: dict[str, object]
+    bundle: NonBlankText | None = None
+    evaluation: dict[str, object] | None = None
 
-        mapping: dict[object, object] = {}
-        for key_node, value_node in node.value:
-            key = self.construct_object(key_node, deep=deep)
-            if not isinstance(key, Hashable):
-                raise ConstructorError(
-                    "while parsing a mapping",
-                    node.start_mark,
-                    "unhashable key",
-                    key_node.start_mark,
-                )
-            if key in mapping:
-                raise ConstructorError(
-                    "while parsing a mapping",
-                    node.start_mark,
-                    f"duplicate key {key!r}",
-                    key_node.start_mark,
-                )
-            mapping[key] = self.construct_object(value_node, deep=deep)
-        return mapping
+    def world_config(self) -> WorldConfig:
+        return WorldConfig.model_validate(self.world_settings)
+
+    def bundle_path(self, config_path: Path) -> Path:
+        if self.bundle is None:
+            raise ValueError("Set the top-level bundle path in the workflow TOML")
+        return (config_path.parent / self.bundle).resolve()
+
+
+def parse_workflow_config(source: bytes) -> WorkflowConfig:
+    fields = tomllib.loads(source.decode("utf-8"))
+    bundle = fields.pop("bundle", None)
+    evaluation = fields.pop("evaluation", None)
+    unknown = fields.keys() - WorldConfig.model_fields.keys()
+    if unknown:
+        raise ValueError(
+            f"Unknown workflow config fields: {', '.join(sorted(unknown))}"
+        )
+    return WorkflowConfig(world_settings=fields, bundle=bundle, evaluation=evaluation)
 
 
 def parse_world_config(source: bytes) -> WorldConfig:
-    data = yaml.load(source.decode("utf-8"), Loader=_UniqueKeySafeLoader)
-    return WorldConfig.model_validate(data)
+    return parse_workflow_config(source).world_config()

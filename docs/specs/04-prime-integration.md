@@ -43,8 +43,8 @@ agent-world-studio/
         taskset.py                 # config, discovery and task construction
         task.py                    # lifecycle and reward hooks if needed
         tools.py                   # Prime-specific tool exposure if needed
-  configs/evaluation/
-  configs/prime-rl/
+  configs/examples/atlas.toml
+  configs/evaluation/prime-rl-smoke.toml
   tests/integration/prime/
   outputs/                         # ignored; never package generated worlds into source
 ```
@@ -74,11 +74,10 @@ Expose only approved business operations. The solver must not receive raw privat
 
 ## 5. User-facing evaluation configuration
 
-The workspace package exposes `agent-world-studio-taskset` with an `env.taskset.world_path` setting for the published bundle. The checked-in example selects one scenario by its native Prime ID and runs a local `null` harness on the `subprocess` runtime. Relative bundle paths resolve from the evaluator's working directory. [Atlas TOML](../../configs/evaluation/atlas.toml) · [Local fixture and live settings](../../environments/agent_world_studio_taskset/README.md)
+The Atlas workflow selects `verifiers-v1`. Studio passes the published bundle to Prime's `agent-world-studio-taskset` using `env.taskset.world_path` and runs the `null` harness on the `subprocess` runtime. A relative `bundle` path resolves from the Studio TOML directory. By default, the selection includes every scenario in the published manifest. Set `evaluation.scenario_ids` for a fixed subset or pass `--scenario-id` for one run. [Atlas workflow](../../configs/examples/atlas.toml) · [Direct vf-run and local endpoint](../../environments/agent_world_studio_taskset/README.md)
 
 ```bash
-uv run --locked --package agent-world-studio-taskset vf-run @ configs/evaluation/atlas.toml --dry-run
-uv run --locked --package agent-world-studio-taskset vf-run @ configs/evaluation/atlas.toml
+uv run --locked --all-packages agws evaluate --config configs/examples/atlas.toml
 ```
 
 Resolve `world_path` against a documented location at load time. Prefer a bundle path or content-addressed asset identifier that can be resolved in each trusted worker. Never rely on the generation working directory or blindly send a client-only local path to remote workers. Select tasks with Prime's native selection support; do not reimplement filtering when the pinned framework provides it. For P3, hold the bundle revision, scenario set, scoring and limits fixed across the two evaluation configs. Store Prime-native traces and config plus recorded Agent World Studio bundle/provider versions. Keep credentials in environment variables and use local results by default.

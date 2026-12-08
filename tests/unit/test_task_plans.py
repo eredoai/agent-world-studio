@@ -1,6 +1,8 @@
+import tomllib
 from pathlib import Path
 
 import pytest
+import tomli_w
 from pydantic import ValidationError
 
 from agent_world_studio.artifacts import hash_file
@@ -330,17 +332,18 @@ def test_concurrent_task_proposals_repair_a_workflow_collision(
     tmp_path, reviewed_task_world, task_plans
 ):
     import asyncio
-    import yaml
     from agent_world_studio.generation.tasks import generate_tasks, validate_tasks
     from agent_world_studio.generation.tasks.generate import FamilyProposals
     from agent_world_studio.task_plans import TaskPlanReport
 
-    config = yaml.safe_load(
-        (Path(__file__).parents[2] / "configs/examples/logistics.yaml").read_bytes()
+    config = tomllib.loads(
+        (Path(__file__).parents[2] / "configs/examples/atlas.toml").read_text(
+            encoding="utf-8"
+        )
     )
     config["tasks"] = {"families": 2, "plans_per_family": 1, "max_concurrency": 2}
-    path = tmp_path / "task-config.yaml"
-    path.write_text(yaml.safe_dump(config))
+    path = tmp_path / "task-config.toml"
+    path.write_text(tomli_w.dumps(config))
     first_family = task_plans.families[0].model_dump(exclude={"plans"})
 
     class Generator:
@@ -410,17 +413,18 @@ def test_repair_unusable_family_service_and_report_unused_apps(
     import asyncio
     import json
     import httpx
-    import yaml
     from agent_world_studio.generation.tasks import generate_tasks, validate_tasks
     from agent_world_studio.llm.client import OpenAICompatibleGenerator
     from agent_world_studio.task_plans import TaskPlanReport
 
-    config = yaml.safe_load(
-        (Path(__file__).parents[2] / "configs/examples/logistics.yaml").read_bytes()
+    config = tomllib.loads(
+        (Path(__file__).parents[2] / "configs/examples/atlas.toml").read_text(
+            encoding="utf-8"
+        )
     )
     config["tasks"] = {"families": 1, "plans_per_family": 1}
-    config_file = tmp_path / "config.yaml"
-    config_file.write_text(yaml.safe_dump(config))
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(tomli_w.dumps(config))
     monkeypatch.setenv(
         config["generation"]["models"]["default"]["api_key_env"], "fixture"
     )
@@ -480,17 +484,16 @@ def test_generated_plans_reload_and_pin_reviewed_world(
 ):
     import asyncio
     import json
-    import yaml
     from agent_world_studio.generation.tasks import generate_tasks, validate_tasks
     from agent_world_studio.task_plans import TaskPlanReport
     from agent_world_studio.llm.client import InvalidModelResponse
 
-    cfg = yaml.safe_load(
-        (Path(__file__).parents[2] / "configs/examples/logistics.yaml").read_text()
+    cfg = tomllib.loads(
+        (Path(__file__).parents[2] / "configs/examples/atlas.toml").read_text()
     )
     cfg["tasks"] = {"families": 2, "plans_per_family": 1}
-    cfg_path = tmp_path / "config.yaml"
-    cfg_path.write_text(yaml.safe_dump(cfg))
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(tomli_w.dumps(cfg))
     out = tmp_path / "plans"
 
     class FixedGenerator:

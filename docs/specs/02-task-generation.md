@@ -100,20 +100,25 @@ The plan choice may include subsequent writes in `then`. The compiler binds each
 
 ## 4. Interface and ownership
 
-The proposed task generator reads model settings from the `generation` section of the world YAML.
+The task generator reads model settings from the `generation` section of the workflow TOML and task sampling settings from `tasks`.
 
 ```python
-plans_path = generate_tasks(
-    world_path="outputs/worlds/atlas_logistics",
-    config="configs/examples/logistics.yaml",
-    output_dir="outputs/task-plans/atlas_logistics-v1",
+import asyncio
+from agent_world_studio import generate_tasks
+
+plans_path = asyncio.run(
+    generate_tasks(
+        world_path="outputs/worlds/atlas_logistics",
+        config="configs/examples/atlas.toml",
+        output_dir="outputs/task-plans/atlas_logistics-v1",
+    )
 )
 ```
 
 ```bash
-uv run agws generate-tasks --world outputs/worlds/atlas_logistics \
-  --config configs/examples/logistics.yaml --output outputs/task-plans/atlas_logistics-v1
-uv run agws validate-tasks --world outputs/worlds/atlas_logistics \
+uv run --locked --extra automationbench --extra generation agws generate-tasks --world outputs/worlds/atlas_logistics \
+  --config configs/examples/atlas.toml --output outputs/task-plans/atlas_logistics-v1
+uv run --locked --extra automationbench agws validate-tasks --world outputs/worlds/atlas_logistics \
   --plans outputs/task-plans/atlas_logistics-v1
 ```
 

@@ -6,7 +6,6 @@ import json
 import sys
 from pathlib import Path
 
-import yaml
 from pydantic import JsonValue
 
 from .app_providers import ProviderUnavailable, get_provider, list_providers
@@ -57,7 +56,7 @@ def _generate_world(args: argparse.Namespace) -> JsonValue:
 
     path = asyncio.run(
         generate_world(
-            config=args.world,
+            config=args.config,
             output_dir=args.output,
         )
     )
@@ -79,7 +78,7 @@ def _generate_bundle(args: argparse.Namespace) -> JsonValue:
         return sys.stdin.readline().strip() or None
 
     path = generate(
-        config=args.world, output_dir=args.output, review_permissions=review
+        config=args.config, output_dir=args.output, review_permissions=review
     )
     return {"output": str(path)}
 
@@ -162,8 +161,12 @@ def _evaluate(args: argparse.Namespace) -> JsonValue:
     from .evaluation.run import evaluate
 
     overrides = {
-        k: v for k in ("backend", "model") if (v := getattr(args, k)) is not None
+        k: v
+        for k in ("backend", "model", "scenario_ids")
+        if (v := getattr(args, k)) is not None
     }
+    if args.bundle is not None:
+        overrides["bundle"] = args.bundle.resolve()
     return evaluate(EvaluationConfig.load(args.config, overrides))
 
 
@@ -189,11 +192,20 @@ def main(argv: list[str] | None = None) -> None:
     commands = parser.add_subparsers(dest="command", required=True)
 
     evaluate = commands.add_parser(
-        "evaluate", help="Score a published bundle with a pilot evaluation backend"
+        "evaluate", help="Score a published bundle with the selected backend"
     )
     evaluate.add_argument("--config", required=True, type=Path)
     evaluate.add_argument("--backend", choices=["verifiers-v1", "inspect-ai", "halo"])
     evaluate.add_argument("--model", help="Override the endpoint's served model ID")
+    evaluate.add_argument(
+        "--bundle", type=Path, help="Override the bundle in the workflow TOML"
+    )
+    evaluate.add_argument(
+        "--scenario-id",
+        dest="scenario_ids",
+        action="append",
+        help="Select a scenario for this run (repeat to select several)",
+    )
     evaluate.set_defaults(run=_evaluate)
 
     providers = commands.add_parser("providers", help="Discover registered providers")
@@ -218,7 +230,9 @@ def main(argv: list[str] | None = None) -> None:
     generate = commands.add_parser(
         "generate-world", help="Generate a world through a checkpoint"
     )
-    generate.add_argument("--world", required=True, type=Path, help="World YAML file")
+    generate.add_argument(
+        "--config", "--world", required=True, type=Path, help="Workflow TOML"
+    )
     generate.add_argument(
         "--output", type=Path, help="New output directory (overrides run.output)"
     )
@@ -229,12 +243,16 @@ def main(argv: list[str] | None = None) -> None:
         help="Generate a world, review its permissions, and publish a scenario bundle",
     )
     bundle.add_argument(
-        "--world", required=True, type=Path, help="Runtime-checkpoint world YAML"
+        "--config",
+        "--world",
+        required=True,
+        type=Path,
+        help="Workflow TOML with run.until set to runtime",
     )
     bundle.add_argument(
         "--output",
         type=Path,
-        help="Fresh bundle path (default: outputs/bundles/<company_id>)",
+        help="Override the workflow's bundle destination",
     )
     bundle.set_defaults(run=_generate_bundle)
 
@@ -273,7 +291,9 @@ def main(argv: list[str] | None = None) -> None:
     scenarios.add_argument("--world", required=True, type=Path)
     scenarios.add_argument("--plans", required=True, type=Path)
     scenarios.add_argument("--config", required=True, type=Path)
-    scenarios.add_argument("--output", required=True, type=Path)
+    scenarios.add_argument(
+        "--output", type=Path, help="Override the workflow's bundle destination"
+    )
     scenarios.set_defaults(run=_generate_scenarios)
 
     revalidate = commands.add_parser(
@@ -284,7 +304,10 @@ def main(argv: list[str] | None = None) -> None:
         "--bundle", required=True, type=Path, help="Source evaluation bundle"
     )
     revalidate.add_argument(
-        "--config", required=True, type=Path, help="World YAML with scenario settings"
+        "--config",
+        required=True,
+        type=Path,
+        help="Workflow TOML with scenario settings",
     )
     revalidate.add_argument(
         "--output", required=True, type=Path, help="Fresh output directory"
@@ -334,7 +357,6 @@ def main(argv: list[str] | None = None) -> None:
         ProviderInfrastructureError,
         ValueError,
         OSError,
-        yaml.YAMLError,
     ) as exc:
         parser.exit(1, f"{parser.prog}: {exc}\n")
     print(json.dumps(output, indent=2))

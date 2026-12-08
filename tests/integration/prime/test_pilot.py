@@ -7,6 +7,48 @@ import pytest
 
 
 @pytest.mark.provider
+def test_workflow_evaluation_selection_and_saved_config(generated_bundle, tmp_path):
+    from agent_world_studio.evaluation.config import EvaluationConfig
+    from agent_world_studio.evaluation.results import SavedConfig
+    from agent_world_studio.evaluation.run import evaluate
+
+    config = tmp_path / "atlas.toml"
+    workflow = (
+        f"bundle = {json.dumps(str(generated_bundle))}\n"
+        '[evaluation]\nbackend = "inspect-ai"\nmodel = "scripted"\n'
+        'base_url = "http://127.0.0.1:18731/v1"\noutput_dir = "runs"\n'
+    )
+    config.write_text(workflow)
+    assert EvaluationConfig.load(config, {}).scenario_ids is None
+    for invalid in ([], ["reply", "reply"]):
+        config.write_text(workflow + f"scenario_ids = {json.dumps(invalid)}\n")
+        with pytest.raises(ValueError, match="scenario_ids"):
+            EvaluationConfig.load(config, {})
+    config.write_text(workflow + 'scenario_ids = ["missing"]\n')
+    with pytest.raises(ValueError, match="Unknown scenario 'missing'"):
+        evaluate(EvaluationConfig.load(config, {}))
+    assert not (tmp_path / "runs").exists()
+    config.write_text(workflow + '[evaluation.harnesses]\ninspect-ai = "generate"\n')
+    with pytest.raises(ValueError, match="harnesses"):
+        EvaluationConfig.load(config, {})
+
+    historical = {
+        "backend": "inspect-ai",
+        "bundle": str(generated_bundle),
+        "scenario_ids": ["reply"],
+        "model": "scripted",
+        "base_url": "http://localhost/v1",
+        "output_dir": "runs",
+        "harnesses": {
+            "inspect-ai": "generate",
+            "verifiers-v1": "null",
+            "halo": "native-tool-use",
+        },
+    }
+    assert SavedConfig.model_validate(historical).harness == "generate"
+
+
+@pytest.mark.provider
 @pytest.mark.parametrize(
     "backend,harness",
     [
@@ -41,12 +83,8 @@ def test_pilot_native_scores_and_tool_schemas(
         monkeypatch.delenv(key, raising=False)
     bundle = load_bundle(relocated_bundle)
     scenario_id = "dispatch_thread_reply_001-v001"
-    scenario = bundle.scenario(scenario_id)
-    expected_tools = {
-        t.id: t.parameters
-        for t in bundle.world.catalog.tools
-        if t.id in scenario.task.allowed_tool_ids
-    }
+    scenarios = [bundle.scenario(key) for key in bundle.manifest.scenario_ids]
+    by_instruction = {item.task.instruction: item for item in scenarios}
     bodies = []
     overlap = None
     waiting = set()
@@ -70,7 +108,7 @@ def test_pilot_native_scores_and_tool_schemas(
         app = scripted_model(
             {
                 item.task.instruction: item.reference_solution.actions
-                for item in (scenario, second)
+                for item in scenarios
             }
         )
         app.middlewares.append(capture)
@@ -79,14 +117,19 @@ def test_pilot_native_scores_and_tool_schemas(
         try:
             await web.TCPSite(runner, "127.0.0.1", 0).start()
             port = runner.addresses[0][1]
-            config = tmp_path / "pilot.toml"
+            config = tmp_path / "atlas.toml"
             config.write_text(
-                f'backend = "verifiers-v1"\nbundle = "relocated"\nscenario_ids = ["{scenario_id}"]\n'
+                'bundle = "relocated"\n[evaluation]\nbackend = "verifiers-v1"\n'
                 f'model = "scripted"\nbase_url = "http://127.0.0.1:{port}/v1"\noutput_dir = "runs"\n'
                 f"halo_executable = {json.dumps(str(halo))}\n"
             )
             for model, case in [("scripted", "reference"), ("no-op", "no_op")]:
                 bodies.clear()
+                selected = (
+                    [scenario_id]
+                    if model == "scripted"
+                    else bundle.manifest.scenario_ids
+                )
                 proc = await asyncio.create_subprocess_exec(
                     str(Path(sys.executable).with_name("agws")),
                     "evaluate",
@@ -96,6 +139,7 @@ def test_pilot_native_scores_and_tool_schemas(
                     backend,
                     "--model",
                     model,
+                    *(["--scenario-id", scenario_id] if model == "scripted" else []),
                     cwd=tmp_path,
                     stdout=asyncio.subprocess.PIPE,
                 )
@@ -106,24 +150,36 @@ def test_pilot_native_scores_and_tool_schemas(
                 assert json.loads((directory / "results.json").read_bytes()) == summary
                 assert (summary["backend"], summary["harness"]) == (backend, harness)
                 assert summary["bundle_revision"] == bundle.manifest.bundle_revision
-                (episode,) = summary["episodes"]
-                expected = next(
-                    r for r in scenario.validation_report.replays if r.case == case
-                )
-                assert episode["scenario_id"] == scenario_id
-                assert episode["score"] == expected.score
-                assert episode["assertions"] == {
-                    a.id: a.passed for a in expected.assertions
-                }
+                saved = json.loads((directory / "config.json").read_bytes())
+                assert saved["scenario_ids"] == selected
+                assert saved["bundle_revision"] == summary["bundle_revision"]
+                assert [
+                    episode["scenario_id"] for episode in summary["episodes"]
+                ] == selected
+                for episode in summary["episodes"]:
+                    item = bundle.scenario(episode["scenario_id"])
+                    expected = next(
+                        r for r in item.validation_report.replays if r.case == case
+                    )
+                    assert episode["score"] == expected.score
+                    assert episode["assertions"] == {
+                        a.id: a.passed for a in expected.assertions
+                    }
                 assert bodies
                 for body in bodies:
-                    assert [
+                    (instruction,) = [
                         m["content"] for m in body["messages"] if m["role"] == "user"
-                    ] == [scenario.task.instruction]
+                    ]
+                    task = by_instruction[instruction].task
+                    assert task.scenario_id in selected
                     assert {
                         t["function"]["name"]: t["function"]["parameters"]
                         for t in body["tools"]
-                    } == expected_tools
+                    } == {
+                        t.id: t.parameters
+                        for t in bundle.world.catalog.tools
+                        if t.id in task.allowed_tool_ids
+                    }
             assert len(list((tmp_path / "runs").glob("*/results.json"))) == 2
             # The endpoint rejects this model with HTTP 400. An unhealthy runner
             # must not publish an ordinary zero-scored episode.
@@ -136,23 +192,23 @@ def test_pilot_native_scores_and_tool_schemas(
                 backend,
                 "--model",
                 "unknown",
+                "--scenario-id",
+                scenario_id,
                 cwd=tmp_path,
                 stdout=asyncio.subprocess.PIPE,
             )
             stdout, _ = await proc.communicate()
             assert proc.returncode != 0 and stdout == b""
             (failure,) = (tmp_path / "runs").glob("*/failure.json")
-            assert json.loads(failure.read_bytes())["backend"] == backend
+            report = json.loads(failure.read_bytes())
+            if backend == "inspect-ai":
+                assert report == {"backend": backend, "error": "ValueError"}
+            else:
+                assert report["backend"] == backend
             assert not (failure.parent / "results.json").exists()
             if backend in {"inspect-ai", "halo"}:
                 overlap = asyncio.Event()
-                config.write_text(
-                    config.read_text().replace(
-                        json.dumps([scenario_id]),
-                        json.dumps([scenario_id, second.scenario.id]),
-                    )
-                    + "max_concurrency = 2\n"
-                )
+                config.write_text(config.read_text() + "max_concurrency = 2\n")
                 proc = await asyncio.create_subprocess_exec(
                     str(Path(sys.executable).with_name("agws")),
                     "evaluate",
@@ -160,6 +216,10 @@ def test_pilot_native_scores_and_tool_schemas(
                     str(config),
                     "--backend",
                     backend,
+                    "--scenario-id",
+                    scenario_id,
+                    "--scenario-id",
+                    second.scenario.id,
                     cwd=tmp_path,
                     stdout=asyncio.subprocess.PIPE,
                 )

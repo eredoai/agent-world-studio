@@ -6,7 +6,7 @@ The installable taskset opens a Studio session for each episode. The local `null
 
 ## Run a Studio evaluation
 
-The checked-in TOML selects the Atlas scenario, one rollout, six agent turns and a five-minute episode deadline. The local controls need no credentials. The quickstart includes both commands and the model ID, base URL and key environment variable settings for live evaluation. The generation endpoint tested on localhost port 8000 rejected streamed requests with HTTP 400. The scripted endpoint listens on port 18731. A separate live run evaluated Luna 5.6 on six freshly generated scenarios. [Live evaluation report](stage-05-report.md) [Atlas eval TOML](../configs/evaluation/atlas.toml) · [Taskset quickstart](../environments/agent_world_studio_taskset/README.md)
+Studio reads the `[evaluation]` section of the Atlas workflow TOML. The native quickstart runs the published threaded-reply scenario with a six-turn limit and a five-minute deadline. The scripted endpoint listens on port 18731. A separate live run evaluated Luna on six freshly generated scenarios. [Live evaluation report](stage-05-report.md) · [Atlas workflow](../configs/examples/atlas.toml) · [Taskset quickstart](../environments/agent_world_studio_taskset/README.md)
 
 The provider integration test generates and relocates a small bundle from authored fixtures. It compares Prime’s assertion outcomes with the saved reference and no-op replays, checks the solver’s prompt and tool schemas and runs two concurrent reference rollouts. Both concurrent sessions scored 1. [Regression test](../tests/integration/prime/test_studio_evaluation.py)
 
@@ -17,14 +17,18 @@ scratch=$(mktemp -d)
 uv build --package agent-world-studio --wheel --out-dir "$scratch/wheels"
 uv build --package agent-world-studio-taskset --wheel --out-dir "$scratch/wheels"
 cp -R outputs/stage-03-review/bundles/atlas_logistics "$scratch/relocated"
-cp configs/evaluation/atlas.toml "$scratch/atlas.toml"
 cd "$scratch"
 env -u PRIME_API_KEY -u GENERATION_API_KEY -u EVAL_API_KEY -u PYTHONPATH \
   uv run --no-project --isolated --python 3.13 \
   --with ./wheels/agent_world_studio-0.1.0-py3-none-any.whl \
   --with ./wheels/agent_world_studio_taskset-0.1.0-py3-none-any.whl \
   --with 'automation-bench @ git+https://github.com/zapier/AutomationBench.git@4a8e1061254004d9dac807054eed33fad7d1ff14' \
-  vf-run @ atlas.toml --env.taskset.world_path relocated --run.dir relocated-wheels
+  vf-run agent-world-studio-taskset --env.taskset.world_path relocated \
+    --select.include.ids '["threaded_customer_status_reply_002-v001"]' \
+    --env.agent.harness.id null --env.agent.runtime.type subprocess \
+    --env.agent.max_turns 6 --env.timeout.episode 300 -r 1 -m scripted \
+    --client.type eval --client.base_url http://127.0.0.1:18731/v1 \
+    --client.api_key_var EVAL_API_KEY --run.dir relocated-wheels
 ```
 
 ## Revisions and observed results

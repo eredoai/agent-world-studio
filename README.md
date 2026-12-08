@@ -14,7 +14,7 @@ Open the URL printed in the terminal and select Atlas Logistics.
 
 ## Generate a world
 
-Set `generation.models.default.model` and `generation.models.default.base_url` for an OpenAI-compatible endpoint that supports Chat Completions JSON mode. Export the endpoint's API key as `GENERATION_API_KEY`. [Atlas Logistics config](configs/examples/logistics.yaml)
+Set `generation.models.default.model` and `generation.models.default.base_url` for an OpenAI-compatible endpoint that supports Chat Completions JSON mode. Export the endpoint's API key as `GENERATION_API_KEY`. [Atlas Logistics config](configs/examples/atlas.toml)
 
 Each world uses one provider and one service ID per resolved app. Teams that share Gmail use the same mail service. Optional `timeout_seconds` on a generation model controls the HTTP timeout and defaults to 60. The client retries HTTP 429, 502, 503 and 504 up to twice.
 
@@ -22,10 +22,10 @@ Each world uses one provider and one service ID per resolved app. Teams that sha
 # Any nonempty value works with the local example server.
 export GENERATION_API_KEY=local-test
 uv run --locked --extra generation --extra automationbench agws generate-world \
-  --world configs/examples/logistics.yaml
+  --config configs/examples/atlas.toml
 ```
 
-The YAML sets the generation checkpoint in `run.until`. The Atlas Logistics example writes a runtime bundle to `outputs/worlds/atlas_logistics/`. Use `--output` with a fresh path to rerun generation. To inspect generated worlds, start the dashboard with `--root outputs` and open `http://127.0.0.1:8501`. Use `--port` to select a different local port. The dashboard serves its templates, stylesheet, and HTMX locally.
+The TOML sets the generation checkpoint in `run.until`. The Atlas Logistics example writes a runtime bundle to `outputs/worlds/atlas_logistics/`. Use `--output` with a fresh path to rerun generation. To inspect generated worlds, start the dashboard with `--root outputs` and open `http://127.0.0.1:8501`. Use `--port` to select a different local port. The dashboard serves its templates, stylesheet, and HTMX locally.
 
 Configure your MCP client to launch this stdio command with the repository root as its working directory.
 
@@ -36,14 +36,14 @@ uv run --locked --extra automationbench --extra runtime \
 
 ## Generate task plans and runnable scenarios
 
-To generate a complete evaluation bundle from a runtime-checkpoint YAML, run:
+Generate a complete evaluation bundle from the Atlas workflow TOML.
 
 ```sh
 uv run --locked --extra generation --extra automationbench agws generate \
-  --world configs/examples/logistics.yaml --output outputs/bundles/atlas
+  --config configs/examples/atlas.toml
 ```
 
-The command shows the paths to the generated domain permissions and full tool catalog. Inspect those files and enter the displayed world revision to continue. Press Enter or end input to keep the world for separate review. The sibling `atlas.run/` directory holds the config snapshot (`world.yaml`), world, task plans as they become available, and `generation_status.json`. The published bundle goes in `atlas/`. Use a fresh output name for a new run. The Python SDK exposes the same pipeline with a review callback. [SDK example](docs/specs/05-end-to-end.md#2-complete-user-interface)
+The command shows the paths to the generated domain permissions and tool catalog. Inspect those files and enter the displayed world revision to continue. Press Enter or end input to keep the world for separate review. The root `bundle` setting gives the publication path relative to the TOML. For Atlas this is `outputs/bundles/atlas/`. The sibling `atlas.run/` directory holds the input snapshot (`config.toml`), world, task plans, and `generation_status.json`. Use a fresh destination for each generation run. The Python SDK accepts the same TOML and a review callback. [SDK example](docs/specs/05-end-to-end.md#2-complete-user-interface)
 
 Use a world generated through the `runtime` checkpoint. Inspect its domain write permissions and tool catalog in the dashboard, then approve the exact revision you reviewed. The earlier Atlas example writes the world used by these commands.
 
@@ -51,7 +51,7 @@ Use a world generated through the `runtime` checkpoint. Inspect its domain write
 world=outputs/worlds/atlas_logistics
 plans=outputs/task-plans/atlas
 bundle=outputs/bundles/atlas
-config=configs/examples/logistics.yaml
+config=configs/examples/atlas.toml
 
 uv run --locked --extra automationbench agws approve-permissions \
   --world "$world" --revision "<revision-you-reviewed>"
@@ -60,7 +60,7 @@ uv run --locked --extra automationbench --extra generation agws generate-tasks \
 uv run --locked --extra automationbench agws validate-tasks \
   --world "$world" --plans "$plans"
 uv run --locked --extra automationbench --extra generation agws generate-scenarios \
-  --world "$world" --plans "$plans" --config "$config" --output "$bundle"
+  --world "$world" --plans "$plans" --config "$config"
 uv run --locked --extra automationbench agws validate --bundle "$bundle"
 uv run --locked --extra dashboard agws dashboard --root outputs
 ```
@@ -77,30 +77,30 @@ The example configurations use `gpt-5.6-luna` at `http://127.0.0.1:18001/v1` wit
 uv run python codex_server/server.py --host 127.0.0.1 --port 18001
 ```
 
-`generation.seed` controls task sampling and scenario identifiers. Model output can vary between runs. The same world YAML accepts the following generation targets.
+`generation.seed` controls task sampling and scenario identifiers. Model output can vary between runs. The same workflow TOML accepts the following generation targets.
 
-```yaml
-tasks:
-  families: 5
-  plans_per_family: 2
-scenarios:
-  variants_per_plan: 2
-  backend: python
+```toml
+[tasks]
+families = 5
+plans_per_family = 2
+
+[scenarios]
+variants_per_plan = 2
+backend = "python"
 ```
 
 A reviewed schema can also declare time-based requirements. For an Atlas world with `invoices.status` and `invoices.due_date`, the following rule requires every overdue invoice to have a due date before the simulated UTC day.
 
-```yaml
-scenarios:
-  chronology:
-    - id: overdue_due_before_today
-      entity: invoices
-      when: {field: status, equals: overdue}
-      date_field: due_date
-      relation: before_clock_date
+```toml
+[[scenarios.chronology]]
+id = "overdue_due_before_today"
+entity = "invoices"
+when = { field = "status", equals = "overdue" }
+date_field = "due_date"
+relation = "before_clock_date"
 ```
 
-The default field format is `date` (`YYYY-MM-DD`). For a timezone-aware ISO timestamp field, set `format: datetime` on the rule. Its UTC calendar day must precede the scenario's UTC day. To apply additional rules to an existing bundle, replay it into a fresh output directory. This operation uses the saved cases and records which ones qualify.
+The default field format is `date` (`YYYY-MM-DD`). For a timezone-aware ISO timestamp field, set `format = "datetime"` on the rule. Its UTC calendar day must precede the scenario's UTC day. To apply additional rules to an existing bundle, replay it into a fresh output directory. This operation uses the saved cases and records which ones qualify.
 
 ```sh
 uv run --locked --extra automationbench agws revalidate-scenarios \
@@ -145,7 +145,14 @@ with bundle.open_session(scenario_id) as session:
 
 ## Evaluate a published bundle
 
-Use `agws evaluate` with Prime Verifiers V1, Inspect AI or White Circle Halo. One pilot TOML selects the bundle, scenarios, model endpoint and harness. Each runner uses Studio’s session and grading rules. The Atlas quickstart includes credential-free controls, live model settings and the native trace locations. [Evaluation pilot](docs/evaluation-pilot.md) · [Luna end-to-end run](docs/stage-05-report.md) · [Pilot TOML](configs/evaluation/pilot.toml) · [Native vf-run quickstart](environments/agent_world_studio_taskset/README.md)
+Use the same TOML you passed to `agws generate`. Set the model under test and its endpoint in `[evaluation]`, or start the documented scripted endpoint for the Atlas example. Both commands below score every scenario in the published bundle, using its saved starting state and grading rules. [Atlas workflow](configs/examples/atlas.toml) · [Scripted endpoint and live model setup](docs/evaluation-pilot.md)
+
+```sh
+uv run --locked --all-packages --extra inspect agws evaluate --config configs/examples/atlas.toml
+uv run --locked --all-packages --extra inspect agws evaluate --config configs/examples/atlas.toml --backend inspect-ai
+```
+
+Set `evaluation.scenario_ids` for a saved subset or pass `--scenario-id ID` for a one-off selection. Repeat the flag to select several cases. To evaluate an existing bundle elsewhere, pass `--bundle PATH`. Each run records the bundle revision and selected IDs. [Native Prime quickstart](environments/agent_world_studio_taskset/README.md)
 
 ## Development
 

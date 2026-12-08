@@ -70,26 +70,30 @@ def scripted_model(cases: dict[str, list[ToolCall]]) -> web.Application:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "config", type=Path, help="Pilot or native Prime evaluation TOML"
+        "config", type=Path, help="Studio workflow or native Prime TOML"
+    )
+    parser.add_argument(
+        "--bundle", type=Path, help="Serve an existing published bundle"
     )
     args = parser.parse_args()
     with args.config.open("rb") as source:
         config = tomllib.load(source)
-    if "backend" in config:
+    if "evaluation" in config:
         from agent_world_studio.evaluation.config import EvaluationConfig
 
-        pilot = EvaluationConfig.load(args.config, {})
+        overrides = {"bundle": args.bundle.resolve()} if args.bundle else {}
+        pilot = EvaluationConfig.load(args.config, overrides)
         endpoint = urlsplit(pilot.base_url)
         bundle = load_bundle(pilot.bundle)
-        ids = pilot.scenario_ids
+        ids = pilot.scenario_ids or bundle.manifest.scenario_ids
     elif "orchestrator" in config:
         (source,) = config["orchestrator"]["train"]["source"]
         endpoint = urlsplit(config["orchestrator"]["model"]["client"]["base_url"])
-        bundle = load_bundle(source["env"]["taskset"]["world_path"])
+        bundle = load_bundle(args.bundle or source["env"]["taskset"]["world_path"])
         ids = source["select"]["include"]["ids"]
     else:
         endpoint = urlsplit(config["client"]["base_url"])
-        bundle = load_bundle(config["env"]["taskset"]["world_path"])
+        bundle = load_bundle(args.bundle or config["env"]["taskset"]["world_path"])
         ids = config["select"]["include"]["ids"]
     if endpoint.hostname != "127.0.0.1" or endpoint.port is None:
         parser.error(

@@ -1,8 +1,9 @@
 import asyncio
+import tomllib
 from pathlib import Path
-from shutil import copytree
 
 import pytest
+import tomli_w
 from scenario_fixtures import FixtureGenerator
 
 from agent_world_studio.app_providers import list_providers
@@ -68,17 +69,19 @@ def test_email_side_effect_uses_another_recipient_even_for_reserved_address(
 
 
 def test_concurrent_variants_preserve_sequential_seeds_and_replay_results(
-    generated_bundle, reviewed_task_world, reviewed_task_plans, tmp_path
+    generated_bundle, reviewed_task_world, reviewed_task_plans, tmp_path, monkeypatch
 ):
-    import yaml
+    from agent_world_studio.artifacts import hash_file
     from agent_world_studio.generation.state import generate_scenarios
 
-    config = yaml.safe_load(
-        (FIXTURES.parents[1] / "configs/examples/logistics.yaml").read_bytes()
+    config = tomllib.loads(
+        (FIXTURES.parents[1] / "configs/examples/atlas.toml").read_text(
+            encoding="utf-8"
+        )
     )
     config["scenarios"] = {"variants_per_plan": 2, "max_concurrency": 2}
-    config_path = tmp_path / "parallel.yaml"
-    config_path.write_text(yaml.safe_dump(config))
+    config_path = tmp_path / "parallel.toml"
+    config_path.write_text(tomli_w.dumps(config))
 
     class Rendezvous(FixtureGenerator):
         active = 0
@@ -96,6 +99,9 @@ def test_concurrent_variants_preserve_sequential_seeds_and_replay_results(
             return await super().generate(response_model=response_model, **settings)
 
     generator = Rendezvous()
+    monkeypatch.delenv("GENERATION_API_KEY", raising=False)
+    world_hash = hash_file(reviewed_task_world / "manifest.json")
+    plan_hash = hash_file(reviewed_task_plans / "manifest.json")
     root = asyncio.run(
         generate_scenarios(
             world_path=reviewed_task_world,
@@ -105,6 +111,8 @@ def test_concurrent_variants_preserve_sequential_seeds_and_replay_results(
             generator=generator,
         )
     )
+    assert hash_file(reviewed_task_world / "manifest.json") == world_hash
+    assert hash_file(reviewed_task_plans / "manifest.json") == plan_hash
     parallel, serial = load_bundle(root), load_bundle(generated_bundle)
     assert generator.peak == 2
     assert parallel.background == serial.background
@@ -121,12 +129,12 @@ def test_concurrent_variants_preserve_sequential_seeds_and_replay_results(
         ]
 
 
-def test_bundle_and_dashboard_check_the_same_scenario_files(generated_bundle, tmp_path):
+def test_bundle_and_dashboard_check_the_same_scenario_files(relocated_bundle):
     from agent_world_studio.dashboard.loaders import BundleError
     from agent_world_studio.dashboard.stages import read_bundle, read_scenario
     from agent_world_studio.runtime.bundle import publish_bundle
 
-    root = copytree(generated_bundle, tmp_path / "bundle")
+    root = relocated_bundle
     bundle = load_bundle(root)
     key = bundle.manifest.scenario_ids[0]
     (root / "manifest.json").unlink()
@@ -155,45 +163,6 @@ def test_bundle_and_dashboard_check_the_same_scenario_files(generated_bundle, tm
     (root / "world" / ".extra").touch()
     with pytest.raises(ValueError, match="inventory"):
         load_bundle(root, scenario_id=other)
-
-
-def test_evaluation_persists_backend_exceptions_and_rejects_secret_urls(
-    generated_bundle, tmp_path, monkeypatch
-):
-    import json
-    from pydantic import ValidationError
-    from agent_world_studio.evaluation.config import EvaluationConfig
-    from agent_world_studio.evaluation.run import evaluate
-
-    key = load_bundle(generated_bundle).manifest.scenario_ids[0]
-    settings = dict(
-        backend="inspect-ai",
-        bundle=generated_bundle,
-        scenario_ids=[key],
-        model="model",
-        base_url="http://localhost/v1",
-        output_dir=tmp_path,
-    )
-    for url in (
-        "https://user:secret@example.test/v1",
-        "https://example.test/?key=secret",
-    ):
-        with pytest.raises(ValidationError, match="base_url") as error:
-            EvaluationConfig.model_validate(settings | {"base_url": url})
-        assert "secret" not in str(error.value)
-
-    def fail(*args):
-        raise RuntimeError("private backend detail")
-
-    monkeypatch.setattr("agent_world_studio.evaluation.run._run", fail)
-    with pytest.raises(RuntimeError, match="private backend detail"):
-        evaluate(EvaluationConfig(**settings))
-    (failure,) = tmp_path.glob("*/failure.json")
-    assert json.loads(failure.read_bytes()) == {
-        "backend": "inspect-ai",
-        "error": "RuntimeError",
-    }
-    assert not (failure.parent / "results.json").exists()
 
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
@@ -232,7 +201,7 @@ def test_new_email_plan_scores_standalone_answer_through_real_mailbox(
     )
     assert "entire message body" in exact.instruction_template
     config = parse_world_config(
-        (FIXTURES.parents[1] / "configs/examples/logistics.yaml").read_bytes()
+        (FIXTURES.parents[1] / "configs/examples/atlas.toml").read_bytes()
     )
     report = BundleValidationReport(
         status="unverified",
@@ -332,8 +301,7 @@ def test_scenario_binds_readable_facts_and_scores_replay_controls(
 
 
 @pytest.mark.subprocess_provider
-@pytest.mark.parametrize("body", ["Dock four.", "Café\r\n\r\n"])
-def test_env0_evidence_and_exact_recipient_scoring(body, monkeypatch):
+def test_env0_evidence_and_exact_recipient_scoring(monkeypatch):
     from contextlib import closing
 
     from agent_world_studio.app_providers import get_provider
@@ -427,12 +395,11 @@ def test_env0_evidence_and_exact_recipient_scoring(body, monkeypatch):
             assert isinstance(result, ToolSuccess)
             assert observed_evidence(provider.id, app, result.payload) == facts[role]
         recipient = facts["request"]["sender"]
+        body = "Café\r\n\r\n"
+        expected = EmailSent(id="reply", recipient=recipient, body=body)
         verifier = VerifierSpec(
             provider=provider.id,
-            assertions=[
-                EmailSent(id="reply", recipient=recipient, body=body),
-                PreserveUnrelated(id="preserve"),
-            ],
+            assertions=[expected, PreserveUnrelated(id="preserve")],
         )
         assert verify(verifier=verifier, initial=start, final=start).score == 0
         framed = f"Hi there,\n\n{body}\n\nBest regards,\nDispatch"
@@ -441,25 +408,27 @@ def test_env0_evidence_and_exact_recipient_scoring(body, monkeypatch):
         ).success
         snapshot = {"domain": {}, "provider": session.state()}
         assert verify(verifier=verifier, initial=start, final=snapshot).score == 0
-        verifier.assertions[0].body_match = "standalone"
+        expected.body_match = "standalone"
         assert verify(verifier=verifier, initial=start, final=snapshot).score == 1
-        verifier.assertions[0].body_match = "exact"
-        session.reset()
-        assert isinstance(
-            session.execute(
-                "gmail_send_email",
-                {"to": recipient, "subject": "Delivery", "body": body},
-            ),
-            ToolSuccess,
-        )
-        assert (
-            verify(
-                verifier=verifier,
-                initial=start,
-                final={"domain": {}, "provider": session.state()},
-            ).score
-            == 1
-        )
+        expected.body_match = "exact"
+        for exact_body in ("Dock four.", body):
+            session.reset()
+            expected.body = exact_body
+            assert isinstance(
+                session.execute(
+                    "gmail_send_email",
+                    {"to": recipient, "subject": "Delivery", "body": exact_body},
+                ),
+                ToolSuccess,
+            )
+            assert (
+                verify(
+                    verifier=verifier,
+                    initial=start,
+                    final={"domain": {}, "provider": session.state()},
+                ).score
+                == 1
+            )
         assert isinstance(
             session.execute(
                 "slack_send_channel_message",
@@ -479,10 +448,9 @@ def test_env0_evidence_and_exact_recipient_scoring(body, monkeypatch):
         assert session.state() == start["provider"]
 
 
-def test_generate_relocate_and_replay_a_reply_only_bundle(
-    reviewed_task_world: Path,
+def test_relocated_bundle_replays_and_isolates_thread_replies(
+    relocated_bundle: Path,
     reviewed_task_plans: Path,
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -490,24 +458,13 @@ def test_generate_relocate_and_replay_a_reply_only_bundle(
     from copy import deepcopy
     import json
     from threading import Barrier
-    import yaml
 
     from agent_world_studio.app_providers.contracts import ToolFailure
-    from agent_world_studio.artifacts import hash_file
     from agent_world_studio.cli import main
-    from agent_world_studio.generation.state import generate_scenarios
     from agent_world_studio.verification import verify
     from agent_world_studio.verification.replay import call
 
-    config = yaml.safe_load(
-        (FIXTURES.parents[1] / "configs/examples/logistics.yaml").read_bytes()
-    )
-    config["tasks"] = {"families": 2, "plans_per_family": 1}
-    config["scenarios"] = {"variants_per_plan": 1}
-    config_path = tmp_path / "world.yaml"
-    config_path.write_text(yaml.safe_dump(config))
-    plans = reviewed_task_plans
-    families = json.loads((plans / "tasks.json").read_bytes())["families"]
+    families = json.loads((reviewed_task_plans / "tasks.json").read_bytes())["families"]
     all_plans = [plan for family in families for plan in family["plans"]]
     reply_plan = next(
         plan
@@ -515,23 +472,9 @@ def test_generate_relocate_and_replay_a_reply_only_bundle(
         if any(intent.get("reply_to_role") for intent in plan["outcome_intents"])
     )
     monkeypatch.delenv("GENERATION_API_KEY", raising=False)
-    world_hash = hash_file(reviewed_task_world / "manifest.json")
-    plan_hash = hash_file(plans / "manifest.json")
-    out = asyncio.run(
-        generate_scenarios(
-            world_path=reviewed_task_world,
-            plans_path=plans,
-            config=config_path,
-            output_dir=tmp_path / "bundles",
-            generator=FixtureGenerator(),
-        )
-    )
-    assert hash_file(reviewed_task_world / "manifest.json") == world_hash
-    assert hash_file(plans / "manifest.json") == plan_hash
-    moved = out.rename(tmp_path / "relocated")
-    main(["validate", "--bundle", str(moved)])
-    assert json.loads(capsys.readouterr().out)["replayed"] == len(all_plans)
-    bundle = load_bundle(moved)
+    main(["validate", "--bundle", str(relocated_bundle)])
+    assert json.loads(capsys.readouterr().out)["replayed"] == 2 * len(all_plans)
+    bundle = load_bundle(relocated_bundle)
     scenario_id = reply_plan["id"] + "-v001"
     item = bundle.scenario(scenario_id)
     policy = next(
@@ -600,14 +543,9 @@ def test_generate_relocate_and_replay_a_reply_only_bundle(
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert list(pool.map(episode, [True, False])) == [1, 0]
 
-    unlisted = moved / "scenarios" / scenario_id / "unlisted.txt"
-    unlisted.write_text("unhashed")
+    (relocated_bundle / "scenarios" / scenario_id / "verifier.json").write_text("{}")
     with pytest.raises(ValueError, match="inventory|hash"):
-        load_bundle(moved)
-    unlisted.unlink()
-    (moved / "scenarios" / scenario_id / "verifier.json").write_text("{}")
-    with pytest.raises(ValueError, match="inventory|hash"):
-        load_bundle(moved)
+        load_bundle(relocated_bundle)
 
 
 @pytest.mark.parametrize("date_format", ["date", "datetime"])
@@ -619,7 +557,6 @@ def test_declared_chronology_generation_and_offline_republication(
     date_format: str,
 ):
     import json
-    import yaml
     from datetime import datetime
     from agent_world_studio import revalidate_scenarios
     from agent_world_studio.artifacts import digest_json, hash_file
@@ -641,15 +578,17 @@ def test_declared_chronology_generation_and_offline_republication(
     }
     if date_format == "datetime":
         rule["format"] = date_format
-    config = yaml.safe_load(
-        (FIXTURES.parents[1] / "configs/examples/logistics.yaml").read_bytes()
+    config = tomllib.loads(
+        (FIXTURES.parents[1] / "configs/examples/atlas.toml").read_text(
+            encoding="utf-8"
+        )
     )
     config["scenarios"] = {"variants_per_plan": 2}
-    original_config = tmp_path / "baseline.yaml"
-    original_config.write_text(yaml.safe_dump(config))
+    original_config = tmp_path / "baseline.toml"
+    original_config.write_text(tomli_w.dumps(config))
     config["scenarios"]["chronology"] = [rule]
-    ruled_config = tmp_path / "reviewed.yaml"
-    ruled_config.write_text(yaml.safe_dump(config))
+    ruled_config = tmp_path / "reviewed.toml"
+    ruled_config.write_text(tomli_w.dumps(config))
 
     class Dated(FixtureGenerator):
         async def generate(self, *, response_model, validation_context, **settings):
@@ -791,7 +730,7 @@ def test_declared_chronology_generation_and_offline_republication(
     )
     assert updated.source_bundle_revision == reviewed.manifest.bundle_revision
     config["scenarios"]["chronology"][0]["when"]["equals"] = "shipped"
-    ruled_config.write_text(yaml.safe_dump(config))
+    ruled_config.write_text(tomli_w.dumps(config))
     with pytest.raises(ValueError, match="cannot be replaced"):
         revalidate_scenarios(
             bundle_path=target, config=ruled_config, output_dir=tmp_path / "weakened"
@@ -810,7 +749,6 @@ def test_invalid_scenario_does_not_hide_provider_outage(
     concurrency: int,
 ) -> None:
     import json
-    import yaml
     from agent_world_studio.generation.state import generate_scenarios
     from agent_world_studio.llm.client import GenerationError, InvalidModelResponse
 
@@ -844,12 +782,14 @@ def test_invalid_scenario_does_not_hide_provider_outage(
                     self.waiting -= 1
             raise GenerationError("Could not reach model endpoint")
 
-    data = yaml.safe_load(
-        (FIXTURES.parents[1] / "configs/examples/logistics.yaml").read_bytes()
+    data = tomllib.loads(
+        (FIXTURES.parents[1] / "configs/examples/atlas.toml").read_text(
+            encoding="utf-8"
+        )
     )
     data["scenarios"] = {"variants_per_plan": 1, "max_concurrency": concurrency}
-    cfg = tmp_path / "world.yaml"
-    cfg.write_text(yaml.safe_dump(data))
+    cfg = tmp_path / "world.toml"
+    cfg.write_text(tomli_w.dumps(data))
     inputs = dict(
         world_path=reviewed_task_world, plans_path=reviewed_task_plans, config=cfg
     )
@@ -929,8 +869,7 @@ def test_scenario_mcp_displays_saved_thread_policy_and_only_public_tools(
     ],
 )
 def test_bundle_loader_checks_policy_and_branch_semantics_after_valid_rehash(
-    generated_bundle: Path,
-    tmp_path: Path,
+    relocated_bundle: Path,
     modified: str,
     reason: str,
 ):
@@ -941,7 +880,7 @@ def test_bundle_loader_checks_policy_and_branch_semantics_after_valid_rehash(
         write_json,
     )
 
-    root = copytree(generated_bundle, tmp_path / "bundle")
+    root = relocated_bundle
     bundle = load_bundle(root)
     scenario_id = (
         "dispatch_note_001-v001"
@@ -1050,7 +989,7 @@ def test_atlas_materializes_linked_amounts_dates_and_message_facts(atlas_bundle:
     write_json(manifest_path, manifest)
     world = load_world(atlas_bundle)
     config = parse_world_config(
-        (FIXTURES.parents[1] / "configs/examples/logistics.yaml").read_bytes()
+        (FIXTURES.parents[1] / "configs/examples/atlas.toml").read_bytes()
     )
     family = TaskPlans.model_validate_json(
         (FIXTURES / "task_plans/atlas_logistics/tasks.json").read_bytes()

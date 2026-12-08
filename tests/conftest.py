@@ -1,9 +1,11 @@
 import asyncio
 import json
 import shutil
+import tomllib
 from pathlib import Path
 
 import pytest
+import tomli_w
 
 from agent_world_studio.models import JsonObject
 
@@ -164,24 +166,26 @@ def generated_bundle(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Path:
     """Published scenarios shared by readers. Copy before changing bundle files."""
-    import yaml
     from scenario_fixtures import FixtureGenerator
     from agent_world_studio.generation.state import generate_scenarios
 
     root = tmp_path_factory.mktemp("scenario_generation")
-    config = yaml.safe_load(
-        (FIXTURES.parents[1] / "configs/examples/logistics.yaml").read_bytes()
+    config = tomllib.loads(
+        (FIXTURES.parents[1] / "configs/examples/atlas.toml").read_text(
+            encoding="utf-8"
+        )
     )
     config["scenarios"] = {"variants_per_plan": 2}
-    config_path = root / "world.yaml"
-    config_path.write_text(yaml.safe_dump(config))
+    config["bundle"] = "bundle"
+    config_path = root / "world.toml"
+    config_path.write_text(tomli_w.dumps(config))
     published = asyncio.run(
         generate_scenarios(
             world_path=reviewed_task_world,
             plans_path=reviewed_task_plans,
             config=config_path,
             generator=FixtureGenerator(),
-            output_dir=root / "bundle",
         )
     )
+    assert published == root / "bundle"
     return published.rename(root / "published")

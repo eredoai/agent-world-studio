@@ -1,0 +1,49 @@
+bundle = "../../outputs/bundles/retail"
+
+[business]
+name = "harbor_retail"
+industry = "retail"
+description = "A specialty retailer that tracks inventory and handles customer returns."
+business_activities = ["inventory management", "returns processing"]
+
+[[business.policies]]
+id = "returns_deadline"
+text = "Accept standard returns within 30 days of delivery."
+
+[business.applications]
+required = ["email", "team_messaging"]
+preferred = ["crm"]
+
+[business.scale]
+customers = 40
+historical_days = 30
+
+[providers.automationbench]
+
+[application_mapping]
+email = { provider = "automationbench", app = "gmail" }
+team_messaging = { provider = "automationbench", app = "slack" }
+crm = { provider = "automationbench", app = "hubspot" }
+spreadsheets = { provider = "automationbench", app = "google_sheets" }
+
+[generation]
+seed = 42
+
+[generation.models.default]
+model = "gpt-5.6-luna"
+base_url = "http://127.0.0.1:18001/v1"
+api_key_env = "GENERATION_API_KEY"
+temperature = 0.2
+
+[run]
+until = "runtime"
+
+[evaluation]
+backend = "verifiers-v1"
+model = "scripted"
+base_url = "http://127.0.0.1:18731/v1"
+api_key_env = "EVAL_API_KEY"
+max_turns = 6
+timeout_seconds = 300
+output_dir = "../../outputs/evaluations/retail"
+halo_executable = "../../environments/agent_world_studio_halo/.venv/bin/agws-halo"

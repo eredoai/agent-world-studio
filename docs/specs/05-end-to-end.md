@@ -4,7 +4,7 @@
 
 ## 1. Objective
 
-Connect the independently tested world, task, scenario/verifier and Prime integration components into a coherent SDK and CLI. A user supplies one world YAML and can choose an output directory. The pipeline produces a portable evaluation bundle. A separate Prime command evaluates any compatible agent without regenerating the bundle.
+A single Studio workflow TOML configures world, task, and scenario generation and evaluation. Generation publishes a portable bundle. Evaluation opens that bundle in Prime Verifiers, Inspect AI, or Halo.
 
 This stage is integration and hardening, not a second implementation of the individual generators or a redesign of their contracts. Do not introduce new simulators, mixed-provider worlds, arbitrary executable generation, or new evaluation infrastructure.
 
@@ -12,56 +12,44 @@ This stage is integration and hardening, not a second implementation of the indi
 
 Install from a released wheel when available; during development use `uv sync` in the repository. No fork is required for ordinary package users. Actual package publication is optional for the MVP; clean-install smoke testing is required.
 
-The proposed Stage 05 configuration extends the Stage 01 world YAML with task and scenario settings.
+The Atlas workflow defines the business, providers, generation model, task counts, scenario counts, evaluation model, and backend. The top-level `bundle` path is the output of `agws generate` and the input to `agws evaluate`. Relative bundle and evaluation output paths resolve from the TOML directory. [Atlas workflow](../../configs/examples/atlas.toml)
 
-```yaml
-# world.yaml
-business:
-  name: atlas_logistics
-  industry: logistics
-  description: A freight forwarding company managing shipments, billing and customer support.
-  applications:
-    required: [email, team_messaging]
-    preferred: [crm]
-  scale:
-    employees: 10
-    customers: 20
-    historical_days: 90
-    events: 20
-providers:
-  automationbench: {}
-application_mapping:
-  email: {provider: automationbench, app: gmail}
-  team_messaging: {provider: automationbench, app: slack}
-  crm: {provider: automationbench, app: hubspot}
-generation:
-  models:
-    default:
-      model: <model-id>
-      base_url: <openai-compatible-endpoint>
-      api_key_env: GENERATION_API_KEY
-      temperature: 0.2
-run:
-  until: runtime
-tasks:
-  families: 5
-  plans_per_family: 2
-scenarios:
-  variants_per_plan: 2
-  backend: python
+```toml
+# Excerpt from configs/examples/atlas.toml
+bundle = "../../outputs/bundles/atlas"
+
+[tasks]
+families = 5
+plans_per_family = 2
+
+[scenarios]
+variants_per_plan = 2
+
+[evaluation]
+backend = "verifiers-v1"
+model = "scripted"
+base_url = "http://127.0.0.1:18731/v1"
+output_dir = "../../outputs/evaluations/atlas"
 ```
 
-Set optional model overrides for `tasks`, `state`, and `verifiers` under `generation.models`. Document defaults for optional settings and report missing required provider or model credentials. Store the API key environment variable name and read the credential at runtime. Enable Data Designer only if Stage 03 accepts it. Report unsupported backend and model selections.
+From the repository root, set `generation.models.default.model` and `generation.models.default.base_url` to your generation endpoint and export its credential in `GENERATION_API_KEY`. The destination must be fresh. Review the world and enter its revision when prompted.
 
 ```bash
-uv run agws generate --world world.yaml \
-  --output outputs/bundles/atlas-logistics
-uv run agws validate --bundle outputs/bundles/atlas-logistics
-uv run agws inspect --bundle outputs/bundles/atlas-logistics
-uv run --locked --package agent-world-studio-taskset vf-run @ configs/evaluation/atlas.toml \
-  --env.taskset.world_path outputs/bundles/atlas-logistics \
-  --select.include.ids '["<published-scenario-id>"]' \
-  -m "$EVAL_MODEL" --client.base_url "$EVAL_BASE_URL"
+uv run --locked --extra generation --extra automationbench agws generate --config configs/examples/atlas.toml
+uv run --locked --extra automationbench agws validate --bundle outputs/bundles/atlas
+```
+
+For the scripted control, start the local evaluation endpoint in a separate terminal after generation finishes.
+
+```bash
+uv run --locked --all-packages python tests/integration/prime/scripted_model.py configs/examples/atlas.toml
+```
+
+Run Prime and Inspect AI against all published scenarios. An optional `evaluation.scenario_ids` list selects a fixed subset. Use `--scenario-id` to select a case for one run. The results record the bundle revision and evaluated IDs.
+
+```bash
+uv run --locked --all-packages --extra inspect agws evaluate --config configs/examples/atlas.toml
+uv run --locked --all-packages --extra inspect agws evaluate --config configs/examples/atlas.toml --backend inspect-ai
 ```
 
 ```python
@@ -77,8 +65,7 @@ def review(world: Path, revision: str) -> str | None:
 
 
 path = generate(
-    config="world.yaml",
-    output_dir="outputs/bundles/atlas-logistics",
+    config="configs/examples/atlas.toml",
     review_permissions=review,
 )
 bundle = load_bundle(path)
@@ -86,12 +73,12 @@ bundle = load_bundle(path)
 
 Keep the earlier commands (`generate-world`, `generate-tasks`, `generate-scenarios`) as independent steps. The unified command shows the generated world's revision and the locations of its domain permissions and tool catalog. The operator can enter that exact revision to continue or end input to review the saved world separately. In the SDK, the caller supplies a review function that receives the world directory and revision and returns the reviewed revision or `None`. Task planning starts only after the saved world passes the existing revision-specific approval check. [Stage 02 input contract](02-task-generation.md#2-input-and-output-contracts)
 
-Use a scenario ID from the published manifest and a streaming, tool-capable evaluation endpoint. Prime-RL rollout compatibility has its own gate. An optional `agws serve` wrapper can launch the shared MCP implementation. [Standalone taskset quickstart](../../environments/agent_world_studio_taskset/README.md) · [Tested Prime interfaces](../prime_integration.md)
+For a live Prime evaluation, set the model ID, streaming tool-capable endpoint, and credential environment variable under `[evaluation]`. Prime-RL rollout compatibility has its own gate. [Standalone taskset quickstart](../../environments/agent_world_studio_taskset/README.md) · [Tested Prime interfaces](../prime_integration.md)
 
 ## 3. Artifact organization and pipeline ownership
 
 ```text
-outputs/bundles/atlas-logistics/      # user-configurable destination
+outputs/bundles/atlas/              # user-configurable destination
   manifest.json                     # evaluation_bundle, hashes and revisions
   world/                            # Domain model, approved tools, and provider contracts
   task_plans/                       # Stage 02 immutable plans
@@ -140,9 +127,8 @@ agent-world-studio/
       server.py
   environments/agent_world_studio_taskset/         # independently installable Prime adapter
   configs/
-    examples/
-    evaluation/
-    prime-rl/
+    examples/atlas.toml
+    evaluation/prime-rl-smoke.toml
   tests/
   examples/
   docs/
@@ -169,7 +155,7 @@ Record the attempted/accepted scenario counts, failure causes, family and capabi
 | E0 | CLI/SDK orchestrator reusing stage APIs | One command completes world → plans → scenarios; unit tests verify call order and failure propagation. |
 | E1 | Artifact assembly and integrity | Interrupt after each major stage and inspect the saved diagnostics. Check that incomplete bundles, changed or corrupt inputs, and existing output directories are rejected. |
 | E2 | Clean installation and relocation | Install the wheel and render packaged prompts from outside the checkout. In a runtime-only environment with the taskset installed, load and score a relocated bundle without generation dependencies or credentials. |
-| E3 | Live end-to-end demonstration | Business YAML to validated bundle; run Prime evaluation on saved artifacts and preserve trace evidence. |
+| E3 | Live end-to-end demonstration | Publish a validated bundle from the workflow TOML, run Prime evaluation on the saved artifacts and preserve trace evidence. |
 | E4 | Comparison and compatibility demonstration | Two agent/model configs against same revision; reproduce Stage 04 Prime-RL smoke; record actual support. |
 | E5 | Documentation and release gate | README quickstart, examples, troubleshooting, pinned versions, test commands, capability matrix and limitations. |
 

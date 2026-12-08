@@ -48,7 +48,7 @@ To regenerate from the reviewed world with the live review's model settings, cho
 ```sh
 uv run --locked --extra generation --extra automationbench agws generate-tasks \
   --world outputs/stage-03-review/atlas_reviewed \
-  --config outputs/stage-03-review/config/logistics.yaml \
+  --config configs/examples/atlas.toml \
   --output outputs/task-plans/atlas-repeat
 ```
 

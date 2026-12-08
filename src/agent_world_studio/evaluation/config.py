@@ -1,12 +1,13 @@
-import tomllib
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import AnyHttpUrl, Field, PositiveInt, field_validator
 
+from ..config import parse_workflow_config
 from ..models import ContractModel, NonBlankText, check_endpoint
 
 Backend = Literal["verifiers-v1", "inspect-ai", "halo"]
+ScenarioIds = Annotated[list[NonBlankText], Field(min_length=1)]
 
 
 class Harnesses(ContractModel):
@@ -17,9 +18,8 @@ class Harnesses(ContractModel):
 
 class EvaluationConfig(ContractModel):
     backend: Backend
-    harnesses: Harnesses = Field(default_factory=Harnesses)
     bundle: Path
-    scenario_ids: list[NonBlankText] = Field(min_length=1)
+    scenario_ids: ScenarioIds | None = None
     model: NonBlankText
     base_url: NonBlankText
     api_key_env: NonBlankText = "EVAL_API_KEY"
@@ -37,20 +37,26 @@ class EvaluationConfig(ContractModel):
 
     @field_validator("scenario_ids")
     @classmethod
-    def unique_ids(cls, ids: list[str]) -> list[str]:
-        if len(ids) != len(set(ids)):
+    def unique_ids(cls, ids: list[str] | None) -> list[str] | None:
+        if ids is not None and len(ids) != len(set(ids)):
             raise ValueError("Duplicate evaluation scenario IDs")
         return ids
 
     @property
     def harness(self) -> str:
-        return self.harnesses.model_dump(by_alias=True)[self.backend]
+        return Harnesses().model_dump(by_alias=True)[self.backend]
 
     @classmethod
     def load(cls, path: Path, overrides: dict) -> "EvaluationConfig":
-        with path.open("rb") as source:
-            config = cls.model_validate(tomllib.load(source) | overrides)
-        config.bundle = (path.parent / config.bundle).resolve()
+        workflow = parse_workflow_config(path.read_bytes())
+        if workflow.evaluation is None:
+            raise ValueError("Evaluating requires an [evaluation] table")
+        if "bundle" in workflow.evaluation:
+            raise ValueError("Set bundle at the top level of the workflow TOML")
+        settings = workflow.evaluation | overrides
+        if "bundle" not in settings:
+            settings["bundle"] = workflow.bundle_path(path)
+        config = cls.model_validate(settings)
         config.output_dir = (path.parent / config.output_dir).resolve()
         if config.halo_executable is not None:
             config.halo_executable = (path.parent / config.halo_executable).absolute()
