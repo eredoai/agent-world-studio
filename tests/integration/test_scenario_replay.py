@@ -75,7 +75,7 @@ def test_concurrent_variants_preserve_sequential_seeds_and_replay_results(
     from agent_world_studio.generation.state import generate_scenarios
 
     config = tomllib.loads(
-        (FIXTURES.parents[1] / "configs/examples/atlas.toml").read_text(
+        (FIXTURES.parents[1] / "configs/examples/example.toml").read_text(
             encoding="utf-8"
         )
     )
@@ -201,7 +201,7 @@ def test_new_email_plan_scores_standalone_answer_through_real_mailbox(
     )
     assert "entire message body" in exact.instruction_template
     config = parse_world_config(
-        (FIXTURES.parents[1] / "configs/examples/atlas.toml").read_bytes()
+        (FIXTURES.parents[1] / "configs/examples/example.toml").read_bytes()
     )
     report = BundleValidationReport(
         status="unverified",
@@ -579,7 +579,7 @@ def test_declared_chronology_generation_and_offline_republication(
     if date_format == "datetime":
         rule["format"] = date_format
     config = tomllib.loads(
-        (FIXTURES.parents[1] / "configs/examples/atlas.toml").read_text(
+        (FIXTURES.parents[1] / "configs/examples/example.toml").read_text(
             encoding="utf-8"
         )
     )
@@ -783,7 +783,7 @@ def test_invalid_scenario_does_not_hide_provider_outage(
             raise GenerationError("Could not reach model endpoint")
 
     data = tomllib.loads(
-        (FIXTURES.parents[1] / "configs/examples/atlas.toml").read_text(
+        (FIXTURES.parents[1] / "configs/examples/example.toml").read_text(
             encoding="utf-8"
         )
     )
@@ -989,7 +989,7 @@ def test_atlas_materializes_linked_amounts_dates_and_message_facts(atlas_bundle:
     write_json(manifest_path, manifest)
     world = load_world(atlas_bundle)
     config = parse_world_config(
-        (FIXTURES.parents[1] / "configs/examples/atlas.toml").read_bytes()
+        (FIXTURES.parents[1] / "configs/examples/example.toml").read_bytes()
     )
     family = TaskPlans.model_validate_json(
         (FIXTURES / "task_plans/atlas_logistics/tasks.json").read_bytes()

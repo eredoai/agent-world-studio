@@ -16,8 +16,14 @@ BRIEF = {"name": "Atlas", "description": "Freight forwarding."}
 
 
 def test_logistics_brief_round_trips_across_provider_configs() -> None:
-    world = parse_world_config((CONFIGS / "examples/atlas.toml").read_bytes())
-    env0 = parse_world_config((CONFIGS / "examples/logistics.env0.toml").read_bytes())
+    workflow = parse_workflow_config((CONFIGS / "examples/example.toml").read_bytes())
+    world = workflow.world_config()
+    workflow.world_settings["providers"] = {"env0": {}}
+    workflow.world_settings["application_mapping"] = {
+        "email": {"provider": "env0", "app": "gmail"},
+        "team_messaging": {"provider": "env0", "app": "slack"},
+    }
+    env0 = workflow.world_config()
     restored = BusinessSpec.model_validate_json(world.business.model_dump_json())
     assert restored == world.business == env0.business
     assert set(world.providers) == {"automationbench"}
@@ -99,7 +105,7 @@ def test_generation_defaults_and_complete_overrides() -> None:
     ):
         defaults.model_for("services")
 
-    source = (CONFIGS / "examples/atlas.toml").read_bytes()
+    source = (CONFIGS / "examples/example.toml").read_bytes()
     company = b'\n[generation.models.company]\nmodel = "other-company-model"\n'
     config = parse_world_config(
         source + company + b'base_url = "https://models.example.test/v1"\n'

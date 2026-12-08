@@ -14,7 +14,7 @@ Open the URL printed in the terminal and select Atlas Logistics.
 
 ## Generate a world
 
-Set `generation.models.default.model` and `generation.models.default.base_url` for an OpenAI-compatible endpoint that supports Chat Completions JSON mode. Export the endpoint's API key as `GENERATION_API_KEY`. [Atlas Logistics config](configs/examples/atlas.toml)
+Set `generation.models.default.model` and `generation.models.default.base_url` for an OpenAI-compatible endpoint that supports Chat Completions JSON mode. Export the endpoint's API key as `GENERATION_API_KEY`. [Atlas Logistics config](configs/examples/example.toml)
 
 Each world uses one provider and one service ID per resolved app. Teams that share Gmail use the same mail service. Optional `timeout_seconds` on a generation model controls the HTTP timeout and defaults to 60. The client retries HTTP 429, 502, 503 and 504 up to twice.
 
@@ -22,7 +22,7 @@ Each world uses one provider and one service ID per resolved app. Teams that sha
 # Any nonempty value works with the local example server.
 export GENERATION_API_KEY=local-test
 uv run --locked --extra generation --extra automationbench agws generate-world \
-  --config configs/examples/atlas.toml
+  --config configs/examples/example.toml
 ```
 
 The TOML sets the generation checkpoint in `run.until`. The Atlas Logistics example writes a runtime bundle to `outputs/worlds/atlas_logistics/`. Use `--output` with a fresh path to rerun generation. To inspect generated worlds, start the dashboard with `--root outputs` and open `http://127.0.0.1:8501`. Use `--port` to select a different local port. The dashboard serves its templates, stylesheet, and HTMX locally.
@@ -40,10 +40,10 @@ Generate a complete evaluation bundle from the Atlas workflow TOML.
 
 ```sh
 uv run --locked --extra generation --extra automationbench agws generate \
-  --config configs/examples/atlas.toml
+  --config configs/examples/example.toml
 ```
 
-The command shows the paths to the generated domain permissions and tool catalog. Inspect those files and enter the displayed world revision to continue. Press Enter or end input to keep the world for separate review. The root `bundle` setting gives the publication path relative to the TOML. For Atlas this is `outputs/bundles/atlas/`. The sibling `atlas.run/` directory holds the input snapshot (`config.toml`), world, task plans, and `generation_status.json`. Use a fresh destination for each generation run. The Python SDK accepts the same TOML and a review callback. [SDK example](docs/specs/05-end-to-end.md#2-complete-user-interface)
+The command shows the paths to the generated domain permissions and tool catalog. Inspect those files and enter the displayed world revision to continue. Press Enter or end input to keep the world for separate review. The root `bundle` setting gives the publication path relative to the TOML. For Atlas this is `outputs/bundles/atlas/`. The sibling `atlas.run/` directory holds the input snapshot (`config.toml`), world, task plans, and `generation_status.json`. Use a fresh destination for each generation run. The Python SDK’s `generate(config=..., review_permissions=...)` calls the review function with the world path and revision. Return the reviewed revision to continue or `None` to stop for separate review.
 
 Use a world generated through the `runtime` checkpoint. Inspect its domain write permissions and tool catalog in the dashboard, then approve the exact revision you reviewed. The earlier Atlas example writes the world used by these commands.
 
@@ -51,7 +51,7 @@ Use a world generated through the `runtime` checkpoint. Inspect its domain write
 world=outputs/worlds/atlas_logistics
 plans=outputs/task-plans/atlas
 bundle=outputs/bundles/atlas
-config=configs/examples/atlas.toml
+config=configs/examples/example.toml
 
 uv run --locked --extra automationbench agws approve-permissions \
   --world "$world" --revision "<revision-you-reviewed>"
@@ -111,7 +111,7 @@ Open **Worlds** and select a revision to see its related task plans and scenario
 
 A task can update business text fields, create authorized records, send Gmail messages, post to Slack, and reply in a supported Gmail or Slack thread. A single workflow can require several writes and use a condition or decimal arithmetic on readable fields. Each required outcome has its own assertion. Every accepted scenario passes the reference trajectory and fails the no-op, wrong-outcome and unrelated-mutation trajectories.
 
-The planning report identifies configured apps with no supported task operation, including CRM and spreadsheets, and lists available services that no accepted task uses. [Planning and validation report](docs/stage-02-report.md)
+The generated task-plan `validation_report.json` identifies configured apps with no supported task operation, including CRM and spreadsheets, and lists available services that no accepted task uses. [World permissions and providers](docs/architecture.md#world-permissions-and-providers)
 
 New fact-sharing email tasks accept the exact answer on its own, optionally surrounded by a greeting and a conventional sign-off on separate lines. For example, `Hi Maya,`, the answer, and `Best regards,` followed by a signature can each occupy their own lines. Additional explanations or conflicting answers fail. Explicit exact-copy tasks and saved plans without a `body_match` setting require the original body verbatim.
 
@@ -145,11 +145,17 @@ with bundle.open_session(scenario_id) as session:
 
 ## Evaluate a published bundle
 
-Use the same TOML you passed to `agws generate`. Set the model under test and its endpoint in `[evaluation]`, or start the documented scripted endpoint for the Atlas example. Both commands below score every scenario in the published bundle, using its saved starting state and grading rules. [Atlas workflow](configs/examples/atlas.toml) · [Scripted endpoint and live model setup](docs/evaluation-pilot.md)
+Use the same TOML you passed to `agws generate`. Set the model under test and its endpoint in `[evaluation]`. To run the Atlas example with the default `scripted` model, start its reference endpoint in a separate terminal. [Atlas workflow](configs/examples/example.toml)
 
 ```sh
-uv run --locked --all-packages --extra inspect agws evaluate --config configs/examples/atlas.toml
-uv run --locked --all-packages --extra inspect agws evaluate --config configs/examples/atlas.toml --backend inspect-ai
+uv run --locked --all-packages python tests/integration/prime/scripted_model.py configs/examples/example.toml
+```
+
+Both commands below score every scenario in the published bundle, using its saved starting state and grading rules.
+
+```sh
+uv run --locked --all-packages --extra inspect agws evaluate --config configs/examples/example.toml
+uv run --locked --all-packages --extra inspect agws evaluate --config configs/examples/example.toml --backend inspect-ai
 ```
 
 Set `evaluation.scenario_ids` for a saved subset or pass `--scenario-id ID` for a one-off selection. Repeat the flag to select several cases. To evaluate an existing bundle elsewhere, pass `--bundle PATH`. Each run records the bundle revision and selected IDs. [Native Prime quickstart](environments/agent_world_studio_taskset/README.md)
@@ -168,4 +174,4 @@ uv run --locked --all-packages --all-extras pytest
 
 The hooks format staged Python and check for unused imports and undefined names. If Ruff reformats a file, review and re-stage it before retrying the commit. [GitHub Actions workflow](.github/workflows/python-checks.yml)
 
-The staged specifications describe the acceptance gates. The reports record the tested revisions, generation runs and replay results. [Project specifications](docs/specs/README.md) · [World validation](docs/w7-world-validation.md) · [Provider portability](docs/provider_integration.md) · [Task planning](docs/stage-02-report.md) · [Runnable scenarios](docs/stage-03-report.md)
+For the decisions behind world permissions, scenario generation, replay and runner compatibility, see the [architecture guide](docs/architecture.md).

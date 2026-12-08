@@ -1,0 +1,136 @@
+# Relative paths resolve from this TOML file.
+bundle = "../../outputs/bundles/atlas"
+
+[business]
+name = "atlas_logistics"
+industry = "logistics"
+description = "A freight forwarder that handles shipments, billing, and support."
+business_activities = ["shipment management", "invoice management"]
+# Use an entity name or a one-entry table with guidance for that entity.
+entities = [
+    "customers",
+    "products",
+    { orders = "Each order belongs to one customer. Dispatchers may directly edit only the delivery notes on an order." },
+    { order_lines = "Each line links an order to a product." },
+]
+
+[[business.policies]]
+id = "refund_approval"
+text = "Obtain manager approval before promising a refund to a customer."
+
+# Omit enforcement for policy text alone.
+# Allowed enforcement value: "reply_in_original_thread".
+# [[business.policies]]
+# id = "customer_reply"
+# text = "Reply to the customer in the original email thread."
+# enforcement = "reply_in_original_thread"
+
+[business.applications]
+# One provider must supply every required category. Unavailable preferred categories can be skipped.
+required = ["email", "team_messaging"]
+preferred = ["crm", "spreadsheets"]
+
+[business.scale]
+employees = 10
+customers = 20
+historical_days = 90
+events = 20
+
+# Provider IDs: "automationbench", "env0". Both accept only an empty config table.
+[providers.automationbench]
+enabled = true
+config = {}
+
+# For env0, disable AutomationBench and enable this table.
+# [providers.env0]
+# enabled = true
+# config = {}
+
+[application_mapping]
+# Keys are application categories. Values select a provider and one of its app IDs.
+# Run agws apps list to see the installed providers' app IDs and categories.
+email = { provider = "automationbench", app = "gmail" }
+team_messaging = { provider = "automationbench", app = "slack" }
+crm = { provider = "automationbench", app = "hubspot" }
+spreadsheets = { provider = "automationbench", app = "google_sheets" }
+# For env0, replace the mappings above with these two entries.
+# email = { provider = "env0", app = "gmail" }
+# team_messaging = { provider = "env0", app = "slack" }
+
+[generation]
+# Default seed for task planning and scenario materialization.
+seed = 42
+
+[generation.models.default]
+model = "gpt-5.6-luna"
+# OpenAI-compatible Chat Completions API base URL, including its version prefix.
+base_url = "http://127.0.0.1:18001/v1"
+# Name of the environment variable that holds the API key.
+api_key_env = "GENERATION_API_KEY"
+temperature = 0.2
+timeout_seconds = 60.0
+
+# Each operation can override the default model with a complete settings table.
+# timeout_seconds is optional in each override and defaults to 60 seconds.
+# [generation.models]
+# company = { model = "gpt-5.6-luna", base_url = "http://127.0.0.1:18001/v1", api_key_env = "GENERATION_API_KEY", temperature = 0.2 }
+# services = { model = "gpt-5.6-luna", base_url = "http://127.0.0.1:18001/v1", api_key_env = "GENERATION_API_KEY", temperature = 0.2 }
+# domain_model = { model = "gpt-5.6-luna", base_url = "http://127.0.0.1:18001/v1", api_key_env = "GENERATION_API_KEY", temperature = 0.2 }
+# domain_tools = { model = "gpt-5.6-luna", base_url = "http://127.0.0.1:18001/v1", api_key_env = "GENERATION_API_KEY", temperature = 0.2 }
+# tasks = { model = "gpt-5.6-luna", base_url = "http://127.0.0.1:18001/v1", api_key_env = "GENERATION_API_KEY", temperature = 0.2 }
+# state = { model = "gpt-5.6-luna", base_url = "http://127.0.0.1:18001/v1", api_key_env = "GENERATION_API_KEY", temperature = 0.2 }
+# verifiers = { model = "gpt-5.6-luna", base_url = "http://127.0.0.1:18001/v1", api_key_env = "GENERATION_API_KEY", temperature = 0.2 }
+
+[run]
+# Allowed checkpoints: "services", "domain-model", "domain-tools", "runtime".
+# agws generate requires "runtime" to publish a bundle.
+until = "runtime"
+# Destination for agws generate-world, relative to the working directory.
+# output = "outputs/worlds/atlas_logistics"
+
+[tasks]
+families = 5
+plans_per_family = 2
+max_concurrency = 1
+# Inherits generation.seed when omitted.
+# seed = 42
+# The current planner accepts these keys but derives choices from the world.
+# target_workflows = ["shipment management"]
+# target_capabilities = ["email"]
+
+[scenarios]
+variants_per_plan = 2
+max_concurrency = 1
+# Inherits generation.seed when omitted.
+# seed = 42
+# Allowed backend value: "python".
+backend = "python"
+
+# Optional rule for the initial state. Use fields declared in the generated domain.
+# [[scenarios.chronology]]
+# id = "shipped_before_today"
+# entity = "orders"
+# The condition's equals value can be a string, integer, or boolean.
+# when = { field = "status", equals = "shipped" }
+# date_field = "shipped_on"
+# Allowed formats: "date", "datetime". Datetimes must include a timezone.
+# format = "date"
+# Allowed relation: "before_clock_date". Compares dates in UTC.
+# relation = "before_clock_date"
+
+[evaluation]
+# Allowed backends: "verifiers-v1", "inspect-ai", "halo". Each run selects one.
+backend = "verifiers-v1"
+# Omit to evaluate every scenario. Set published IDs to select a subset.
+# scenario_ids = ["threaded_customer_status_reply_002-v001"]
+model = "scripted"
+base_url = "http://127.0.0.1:18731/v1"
+api_key_env = "EVAL_API_KEY"
+max_turns = 6
+timeout_seconds = 300
+# Maximum simultaneous episodes. Omit to use the selected runner's default.
+# max_concurrency = 1
+# Relative paths resolve from this TOML file.
+output_dir = "../../outputs/evaluations/atlas"
+# For Halo, use this path if agws-halo is not on PATH.
+# halo_executable = "../../environments/agent_world_studio_halo/.venv/bin/agws-halo"

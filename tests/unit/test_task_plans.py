@@ -337,7 +337,7 @@ def test_concurrent_task_proposals_repair_a_workflow_collision(
     from agent_world_studio.task_plans import TaskPlanReport
 
     config = tomllib.loads(
-        (Path(__file__).parents[2] / "configs/examples/atlas.toml").read_text(
+        (Path(__file__).parents[2] / "configs/examples/example.toml").read_text(
             encoding="utf-8"
         )
     )
@@ -418,7 +418,7 @@ def test_repair_unusable_family_service_and_report_unused_apps(
     from agent_world_studio.task_plans import TaskPlanReport
 
     config = tomllib.loads(
-        (Path(__file__).parents[2] / "configs/examples/atlas.toml").read_text(
+        (Path(__file__).parents[2] / "configs/examples/example.toml").read_text(
             encoding="utf-8"
         )
     )
@@ -489,7 +489,7 @@ def test_generated_plans_reload_and_pin_reviewed_world(
     from agent_world_studio.llm.client import InvalidModelResponse
 
     cfg = tomllib.loads(
-        (Path(__file__).parents[2] / "configs/examples/atlas.toml").read_text()
+        (Path(__file__).parents[2] / "configs/examples/example.toml").read_text()
     )
     cfg["tasks"] = {"families": 2, "plans_per_family": 1}
     cfg_path = tmp_path / "config.toml"

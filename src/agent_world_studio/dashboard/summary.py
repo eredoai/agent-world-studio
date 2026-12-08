@@ -34,7 +34,7 @@ _STAGE_STEP: dict[GenerationStage, int] = {
     "writing_artifacts": 5,
 }
 
-# Files a finished world bundle is specified to hold (docs/specs/01-world-system.md).
+# The manifest and runtime artifacts expected in a finished world.
 EXPECTED_ARTIFACTS = (
     "manifest.json",
     "company.json",

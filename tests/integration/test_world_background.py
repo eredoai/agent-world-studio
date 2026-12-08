@@ -48,7 +48,7 @@ def test_published_scenarios_share_background_and_keep_case_records(
     assert load_bundle(generated_bundle, scenario_id=key).background == background
     output = revalidate_scenarios(
         bundle_path=generated_bundle,
-        config=Path(__file__).parents[2] / "configs/examples/atlas.toml",
+        config=Path(__file__).parents[2] / "configs/examples/example.toml",
         output_dir=tmp_path / "revalidated",
     )
     asset = output / "background.json"

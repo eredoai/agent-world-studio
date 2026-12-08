@@ -89,8 +89,28 @@ def write_world_config(
     **business_updates: JsonValue,
 ) -> Path:
     config = tomllib.loads(
-        (CONFIGS / "examples" / f"{example}.toml").read_text(encoding="utf-8")
+        (CONFIGS / "examples/example.toml").read_text(encoding="utf-8")
     )
+    if example == "retail":
+        config["business"] = {
+            "name": "harbor_retail",
+            "industry": "retail",
+            "description": (
+                "A specialty retailer that tracks inventory and handles customer returns."
+            ),
+            "business_activities": ["inventory management", "returns processing"],
+            "policies": [
+                {
+                    "id": "returns_deadline",
+                    "text": "Accept standard returns within 30 days of delivery.",
+                }
+            ],
+            "applications": {
+                "required": ["email", "team_messaging"],
+                "preferred": ["crm"],
+            },
+            "scale": {"customers": 40, "historical_days": 30},
+        }
     config["business"].update(business_updates)
     config["generation"]["models"]["default"] = {
         "model": "fixed-response",

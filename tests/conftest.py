@@ -171,7 +171,7 @@ def generated_bundle(
 
     root = tmp_path_factory.mktemp("scenario_generation")
     config = tomllib.loads(
-        (FIXTURES.parents[1] / "configs/examples/atlas.toml").read_text(
+        (FIXTURES.parents[1] / "configs/examples/example.toml").read_text(
             encoding="utf-8"
         )
     )
