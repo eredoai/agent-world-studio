@@ -25,9 +25,9 @@
           {{ badge(run_label(world)) }}
         </dd>
         {% if world.manifest %}
-          <dt>Permission review</dt>
+          <dt>Permission approval</dt>
           <dd>
-            {{ 'Reviewed' if world.manifest.reviewed_permissions_revision==world.manifest.world_revision else 'Pending' }}
+            {{ 'Approved' if world.manifest.reviewed_permissions_revision==world.manifest.world_revision else 'Pending' }}
           </dd>
           <dt>File integrity</dt>
           <dd>

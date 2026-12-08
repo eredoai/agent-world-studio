@@ -43,9 +43,13 @@ uv run --locked --extra generation --extra automationbench agws generate \
   --config configs/examples/example.toml
 ```
 
-The command shows the paths to the generated domain permissions and tool catalog. Inspect those files and enter the displayed world revision to continue. Press Enter or end input to keep the world for separate review. The root `bundle` setting gives the publication path relative to the TOML. For Atlas this is `outputs/bundles/atlas/`. The sibling `atlas.run/` directory holds the input snapshot (`config.toml`), world, task plans, and `generation_status.json`. Use a fresh destination for each generation run. The Python SDK’s `generate(config=..., review_permissions=...)` calls the review function with the world path and revision. Return the reviewed revision to continue or `None` to stop for separate review.
+By default, `agws generate` automatically approves the runtime-validated world's permissions and continues through task planning and scenario generation. To pause for review, pass `--review-permissions` or set `review_permissions = true` under `[run]`. The prompt shows the domain permissions, tool catalog, and world revision. Enter the displayed revision to continue, or press Enter to save the world for separate review. Use `--no-review-permissions` to override a configured pause for one run.
 
-Use a world generated through the `runtime` checkpoint. Inspect its domain write permissions and tool catalog in the dashboard, then approve the exact revision you reviewed. The earlier Atlas example writes the world used by these commands.
+The Python SDK's `generate(config=...)` follows the same TOML setting. Pass `review_permissions=True` or `False` to override it, or supply a callback that receives the world path and revision. Return that revision to continue or `None` to stop for separate review.
+
+The root `bundle` setting gives the publication path relative to the TOML. For Atlas this is `outputs/bundles/atlas/`. The sibling `atlas.run/` directory holds the input snapshot (`config.toml`), world, task plans, and `generation_status.json`. Use a fresh destination for each generation run.
+
+To run the stages separately, use a world generated through the `runtime` checkpoint. Inspect its domain write permissions and tool catalog in the dashboard, then approve that revision. The earlier Atlas example writes the world used by these commands.
 
 ```sh
 world=outputs/worlds/atlas_logistics

@@ -85,6 +85,8 @@ timeout_seconds = 60.0
 # Allowed checkpoints: "services", "domain-model", "domain-tools", "runtime".
 # agws generate requires "runtime" to publish a bundle.
 until = "runtime"
+# Set true to pause agws generate for permission review before task planning.
+review_permissions = false
 # Destination for agws generate-world, relative to the working directory.
 # output = "outputs/worlds/atlas_logistics"
 

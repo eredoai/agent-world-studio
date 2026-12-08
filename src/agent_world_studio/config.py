@@ -128,6 +128,7 @@ class ProvidersConfig(ContractModel):
 class WorldRunConfig(ContractModel):
     until: WorldGenerationCheckpoint
     output: NonBlankText | None = None
+    review_permissions: StrictBool = False
 
 
 PositiveCount = Annotated[int, Field(strict=True, gt=0)]

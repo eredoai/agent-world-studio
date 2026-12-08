@@ -3,7 +3,6 @@
 import argparse
 import asyncio
 import json
-import sys
 from pathlib import Path
 
 from pydantic import JsonValue
@@ -66,19 +65,10 @@ def _generate_world(args: argparse.Namespace) -> JsonValue:
 def _generate_bundle(args: argparse.Namespace) -> JsonValue:
     from .generation.run import generate
 
-    def review(world: Path, revision: str) -> str | None:
-        print(
-            f"Domain write permissions: {world / 'domain_model.json'}\n"
-            f"Tool catalog: {world / 'tools.json'}\n"
-            f"World revision: {revision}\n"
-            "Enter the reviewed revision to continue, or leave blank for separate review.",
-            file=sys.stderr,
-            flush=True,
-        )
-        return sys.stdin.readline().strip() or None
-
     path = generate(
-        config=args.config, output_dir=args.output, review_permissions=review
+        config=args.config,
+        output_dir=args.output,
+        review_permissions=args.review_permissions,
     )
     return {"output": str(path)}
 
@@ -240,7 +230,7 @@ def main(argv: list[str] | None = None) -> None:
 
     bundle = commands.add_parser(
         "generate",
-        help="Generate a world, review its permissions, and publish a scenario bundle",
+        help="Generate a world and publish a scenario bundle",
     )
     bundle.add_argument(
         "--config",
@@ -253,6 +243,12 @@ def main(argv: list[str] | None = None) -> None:
         "--output",
         type=Path,
         help="Override the workflow's bundle destination",
+    )
+    bundle.add_argument(
+        "--review-permissions",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Pause before task planning to review world permissions (overrides run.review_permissions)",
     )
     bundle.set_defaults(run=_generate_bundle)
 

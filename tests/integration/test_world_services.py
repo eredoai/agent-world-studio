@@ -3,6 +3,7 @@ import json
 import tomllib
 from hashlib import sha256
 from importlib.util import find_spec
+from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,7 @@ class FixedGenerator:
         self.tools = tools
         self.domain_prompt: str | None = None
         self.plans_requested = 0
+        self.task_responses: dict[type[BaseModel], JsonObject] = {}
 
     async def generate[Response: BaseModel](
         self,
@@ -65,6 +67,10 @@ class FixedGenerator:
         settings: ModelSettings,
         validation_context: object | None = None,
     ) -> Response:
+        if response_model in self.task_responses:
+            return response_model.model_validate(
+                self.task_responses[response_model], context=validation_context
+            )
         if response_model is CompanyProfile:
             return response_model.model_validate(self.company)
         if issubclass(response_model, DomainModel):
@@ -670,17 +676,7 @@ def test_unified_bundle_publishes_and_revalidates_a_creation_and_slack_reply(tmp
         "slack_1_primary": "Check the packing slip."
     }
 
-    class Author:
-        async def generate(self, *, response_model, validation_context=None, **kwargs):
-            if response_model in responses:
-                return response_model.model_validate(
-                    responses[response_model], context=validation_context
-                )
-            return await author.generate(
-                response_model=response_model,
-                validation_context=validation_context,
-                **kwargs,
-            )
+    author.task_responses = responses
 
     def review(world_path, revision):
         world = load_world(world_path)
@@ -691,7 +687,7 @@ def test_unified_bundle_publishes_and_revalidates_a_creation_and_slack_reply(tmp
     original = generate(
         config=config,
         output_dir=tmp_path / "published",
-        generator=Author(),
+        generator=author,
         review_permissions=review,
     )
     offline = revalidate_scenarios(
@@ -730,29 +726,16 @@ def test_generated_world_to_replayed_retail_return(tmp_path: Path) -> None:
     settings["tasks"] = {"families": 1, "plans_per_family": 1}
     settings["scenarios"] = {"variants_per_plan": 1}
     config.write_text(tomli_w.dumps(settings))
-    responses = retail_task_replies()
-
-    class RetailResponses:
-        async def generate(self, *, response_model, validation_context=None, **kwargs):
-            if response_model not in responses:
-                return await author.generate(
-                    response_model=response_model,
-                    validation_context=validation_context,
-                    **kwargs,
-                )
-            return response_model.model_validate(
-                responses[response_model], context=validation_context
-            )
+    author.task_responses = retail_task_replies()
 
     world = asyncio.run(
         generate_world(config=config, output_dir=tmp_path / "world", generator=author)
     )
     plans = tmp_path / "plans"
-    runner = RetailResponses()
 
     async def plan() -> Path:
         return await generate_tasks(
-            config=config, world_path=world, output_dir=plans, generator=runner
+            config=config, world_path=world, output_dir=plans, generator=author
         )
 
     with pytest.raises(ValueError, match="reviewed for this exact revision"):
@@ -767,7 +750,7 @@ def test_generated_world_to_replayed_retail_return(tmp_path: Path) -> None:
             world_path=world,
             plans_path=plans,
             output_dir=tmp_path / "bundle",
-            generator=runner,
+            generator=author,
         )
     )
     bundle = load_bundle(published)
@@ -808,7 +791,7 @@ def test_generated_world_to_replayed_retail_return(tmp_path: Path) -> None:
     unified = generate(
         config=config,
         review_permissions=review,
-        generator=runner,
+        generator=author,
     )
     assert unified == tmp_path / "unified"
     assert (tmp_path / "unified.run/config.toml").read_bytes() == original
@@ -819,6 +802,57 @@ def test_generated_world_to_replayed_retail_return(tmp_path: Path) -> None:
         "stage": "scenarios",
         "status": "succeeded",
     }
+
+
+@pytest.mark.parametrize(
+    ("configured_review", "flags", "should_prompt"),
+    [
+        (None, [], False),
+        (True, [], True),
+        (False, ["--review-permissions"], True),
+        (True, ["--no-review-permissions"], False),
+    ],
+)
+def test_generate_cli_permission_review(
+    tmp_path, monkeypatch, capsys, configured_review, flags, should_prompt
+):
+    from agent_world_studio import load_bundle
+    from agent_world_studio.cli import main
+    from agent_world_studio.llm.client import OpenAICompatibleGenerator
+
+    config, author = retail_returns_inputs(tmp_path, "runtime")
+    settings = tomllib.loads(config.read_text())
+    settings["bundle"] = "published"
+    settings["tasks"] = {"families": 1, "plans_per_family": 1}
+    settings["scenarios"] = {"variants_per_plan": 1}
+    if configured_review is not None:
+        settings["run"]["review_permissions"] = configured_review
+    config.write_text(tomli_w.dumps(settings))
+    author.task_responses = retail_task_replies()
+    monkeypatch.setattr(OpenAICompatibleGenerator, "generate", author.generate)
+
+    args = ["generate", "--config", str(config), *flags]
+    if should_prompt:
+        monkeypatch.setattr("sys.stdin", StringIO(""))
+        with pytest.raises(SystemExit) as stopped:
+            main(args)
+        assert stopped.value.code == 1
+        assert "Enter the reviewed revision" in capsys.readouterr().err
+        run = tmp_path / "published.run"
+        status = json.loads((run / "generation_status.json").read_bytes())
+        assert status["status"] == "awaiting_review"
+        assert load_world(run / "world").manifest.reviewed_permissions_revision is None
+        assert not (tmp_path / "published").exists()
+    else:
+        main(args)
+        out = capsys.readouterr()
+        assert "Enter the reviewed revision" not in out.err
+        bundle = load_bundle(json.loads(out.out)["output"])
+        assert bundle.manifest.scenario_ids == ["return_notes_001-v001"]
+        assert (
+            bundle.world.manifest.reviewed_permissions_revision
+            == bundle.manifest.world_revision
+        )
 
 
 @pytest.mark.parametrize(

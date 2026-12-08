@@ -157,7 +157,7 @@ def load_world(path: str | Path) -> WorldDefinition:
 
 
 def approve_world_permissions(path: str | Path, revision: str) -> WorldManifest:
-    """Record an explicit permission review for one immutable runtime revision."""
+    """Record permission approval for one validated runtime revision."""
     root = Path(path).resolve()
     world = load_world(root)
     manifest = world.manifest
