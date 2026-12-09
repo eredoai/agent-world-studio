@@ -8,7 +8,7 @@ from random import Random
 from pydantic import Field, PrivateAttr, ValidationInfo, model_validator
 
 from ...models import ContractModel, DomainModel, EnumField, JsonObject, NonBlankText
-from ...chronology import ChronologyRule
+from ...initial_state import check_initial_state
 from ...runtime.domain_store import DomainRows, valid_seed_value
 from ...runtime.seeds import scenario_time, stable_id
 from ...scenarios import InfeasibleScenario
@@ -20,7 +20,6 @@ from ...task_plans import (
     ValueSource,
 )
 from .sampling import (
-    DateRange,
     SamplingGroup,
     sampled_rows,
     sampling_fields,
@@ -119,7 +118,6 @@ class ContentRequest:
     seed: str
     variant: int
     historical_days: int = 1
-    chronology: tuple[ChronologyRule, ...] = ()
 
 
 @dataclass
@@ -230,19 +228,11 @@ class ScenarioContent(ContractModel):
                         raise ValueError(
                             f"Declare a numeric sampling range for arithmetic input {source.role}.{source.field}"
                         )
-        for group in self.sampling:
-            if isinstance(group, DateRange):
-                for binding in group.bindings:
-                    for rule in request.chronology:
-                        if (
-                            rule.entity == layout.entities[binding.role]
-                            and rule.date_field == binding.field
-                            and binding.format != rule.format
-                            and rule.applies_to(facts[binding.role])
-                        ):
-                            raise ValueError(
-                                f"Use {rule.format} format for chronology field {binding.role}.{binding.field}"
-                            )
+        check_initial_state(
+            request.plan.initial_state_checks,
+            facts,
+            scenario_time(request.seed, request.historical_days),
+        )
         self._materialized = MaterializedContent(
             rows, ids, facts, bind_evidence(self.evidence, facts)
         )

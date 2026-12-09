@@ -1,6 +1,7 @@
 """Read Studio workflow TOML and validate the inputs used by generation."""
 
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -14,8 +15,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-
-from .chronology import ChronologyRule
 
 from .models import (
     ContractModel,
@@ -124,10 +123,6 @@ class ProvidersConfig(ContractModel):
         return self
 
 
-class WorldRunConfig(ContractModel):
-    output: NonBlankText | None = None
-
-
 PositiveCount = Annotated[int, Field(strict=True, gt=0)]
 
 
@@ -145,7 +140,6 @@ class ScenarioSettings(ContractModel):
     max_concurrency: PositiveCount = 1
     seed: StrictInt | None = None
     backend: Literal["python"] = "python"
-    chronology: list[ChronologyRule] = Field(default_factory=list)
 
 
 class GenerationSettings(GenerationConfig):
@@ -156,35 +150,62 @@ class GenerationSettings(GenerationConfig):
 class WorldConfig(ProvidersConfig):
     business: BusinessSpec
     generation: GenerationSettings
-    run: WorldRunConfig = Field(default_factory=WorldRunConfig)
     tasks: TaskSettings = Field(default_factory=TaskSettings)
     scenarios: ScenarioSettings = Field(default_factory=ScenarioSettings)
 
 
+@dataclass(frozen=True)
+class OutputLayout:
+    root: Path
+
+    @property
+    def world(self) -> Path:
+        return self.root / "world"
+
+    @property
+    def task_plans(self) -> Path:
+        return self.root / "task_plans"
+
+    @property
+    def bundles(self) -> Path:
+        return self.root / "bundles"
+
+    def bundle(self, name: str | None = None) -> Path:
+        if name is None:
+            name = "default"
+        if not name.strip() or name in {".", ".."} or "/" in name or "\\" in name:
+            raise ValueError("A bundle name must be a single directory name")
+        return self.bundles / name
+
+
 class WorkflowConfig(ContractModel):
     world_settings: dict[str, object]
-    bundle: NonBlankText | None = None
+    output_dir: NonBlankText
     evaluation: dict[str, object] | None = None
 
     def world_config(self) -> WorldConfig:
         return WorldConfig.model_validate(self.world_settings)
 
-    def bundle_path(self, config_path: Path) -> Path:
-        if self.bundle is None:
-            raise ValueError("Set the top-level bundle path in the workflow TOML")
-        return (config_path.parent / self.bundle).resolve()
+    def layout(
+        self, config_path: Path, *, output_dir: str | Path | None = None
+    ) -> OutputLayout:
+        if output_dir is not None:
+            return OutputLayout(Path(output_dir).resolve())
+        return OutputLayout((config_path.parent / self.output_dir).resolve())
 
 
 def parse_workflow_config(source: bytes) -> WorkflowConfig:
     fields = tomllib.loads(source.decode("utf-8"))
-    bundle = fields.pop("bundle", None)
+    output_dir = fields.pop("output_dir", "outputs")
     evaluation = fields.pop("evaluation", None)
     unknown = fields.keys() - WorldConfig.model_fields.keys()
     if unknown:
         raise ValueError(
             f"Unknown workflow config fields: {', '.join(sorted(unknown))}"
         )
-    return WorkflowConfig(world_settings=fields, bundle=bundle, evaluation=evaluation)
+    return WorkflowConfig(
+        world_settings=fields, output_dir=output_dir, evaluation=evaluation
+    )
 
 
 def parse_world_config(source: bytes) -> WorldConfig:

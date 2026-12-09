@@ -92,6 +92,12 @@ def is_evaluation_run(folder: Path, files: list[str]) -> bool:
     return False
 
 
+def _under_evaluations(root: Path, path: Path) -> bool:
+    parts = (root.name, *path.relative_to(root).parts)
+    # A published bundle can itself be named "eval".
+    return "evaluations" in parts or ("eval" in parts and "bundles" not in parts)
+
+
 def artifact_section(path: Path, root: Path) -> str:
     """Classify the documented artifact paths without interpreting future schemas."""
     parts = (root.name, *path.relative_to(root).parts)
@@ -106,7 +112,7 @@ def artifact_section(path: Path, root: Path) -> str:
         )
     ):
         return "Verifiers"
-    if "evaluations" in parts:
+    if _under_evaluations(root, path):
         return "Evaluations"
     if path.name in {"manifest.json", "validation_report.json"}:
         kind = saved_kind(path, root)
@@ -173,7 +179,7 @@ def list_artifacts(root: Path, *, evaluations_only: bool = False) -> list[Artifa
         if (
             evaluations_only
             and folder not in run_folders
-            and "evaluations" not in (root.name, *folder.relative_to(root).parts)
+            and not _under_evaluations(root, folder)
         ):
             continue
         for name in files:

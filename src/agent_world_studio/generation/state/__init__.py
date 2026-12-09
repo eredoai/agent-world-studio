@@ -13,7 +13,7 @@ import httpx
 from pydantic import JsonValue, ValidationError, ValidationInfo, model_validator
 
 from ...artifacts import digest_json, write_json
-from ...chronology import ChronologyViolation, check_chronology, validate_rules
+from ...chronology import ChronologyViolation
 from ...config import WorldConfig, parse_workflow_config
 from ...llm.client import (
     InvalidModelResponse,
@@ -119,7 +119,6 @@ async def _scenario(
         (world.company.scale.historical_days or 1) if world.company.scale else 1
     )
     clock = scenario_time(seed, historical_days)
-    rules = config.scenarios.chronology
     if decision is not None:
         layout.branch = plan_branch(
             world.domain, layout.entities, decision, variant, seed
@@ -148,18 +147,6 @@ async def _scenario(
             "task": plan.model_dump(mode="json"),
             "fields_by_role": field_specs,
             "scenario_clock": clock.isoformat(),
-            "chronology": [
-                {
-                    **rule.model_dump(mode="json"),
-                    "roles": [
-                        role
-                        for role, entity in layout.entities.items()
-                        if entity == rule.entity
-                    ],
-                }
-                for rule in rules
-                if rule.entity in layout.entities.values()
-            ],
             "evidence_roles": [x.role for x in evidence],
             "variant_branch": layout.branch.model_dump(mode="json")
             if layout.branch
@@ -181,7 +168,6 @@ async def _scenario(
             seed,
             variant,
             historical_days,
-            tuple(rules),
         ),
     )
     materialized = content._materialized
@@ -212,7 +198,6 @@ async def _scenario(
         if isinstance(effect, ResponseSent) and effect.reply_to_role
         else None,
     )
-    check_chronology(rules, clock, rows, provider, provider_seed)
     thread_timestamps = {}
     if any(isinstance(step, SlackPosted) for step in effects):
         thread_timestamps = {
@@ -319,8 +304,7 @@ async def _scenario(
         ),
         verifier_revision=digest_json(verifier.model_dump(mode="json")),
         parameters=parameters,
-        clock=clock if rules else None,
-        chronology=rules,
+        clock=clock,
         branch=RealizedBranch.from_effect(
             decision,
             facts[decision.condition.source.role][decision.condition.source.field],
@@ -349,6 +333,7 @@ async def _scenario(
             distractor_thread_ts=thread_timestamps.get(other_channel),
         )
     artifacts = ScenarioArtifacts(
+        plan=plan,
         scenario=scenario,
         task=task,
         domain_rows=rows,
@@ -369,15 +354,18 @@ async def _scenario(
 
 async def generate_scenarios(
     *,
-    world_path: str | Path,
-    plans_path: str | Path,
+    world_path: str | Path | None = None,
+    plans_path: str | Path | None = None,
     config: str | Path,
     output_dir: str | Path | None = None,
+    bundle_name: str | None = None,
     generator: StructuredGenerator | None = None,
 ) -> Path:
     """Materialize variants, replay positive/negative cases, and publish accepted scenarios."""
     from ...runtime.bundle import begin_bundle, publish_bundle, write_scenario
 
+    if output_dir is not None and bundle_name is not None:
+        raise ValueError("Specify either output_dir or bundle_name")
     if generator is None:
         async with httpx.AsyncClient() as client:
             return await generate_scenarios(
@@ -385,17 +373,19 @@ async def generate_scenarios(
                 plans_path=plans_path,
                 config=config,
                 output_dir=output_dir,
+                bundle_name=bundle_name,
                 generator=OpenAICompatibleGenerator(client),
             )
     config_path = Path(config)
     workflow = parse_workflow_config(config_path.read_bytes())
     settings = workflow.world_config()
+    layout = workflow.layout(config_path)
     root = begin_bundle(
-        world_path=Path(world_path),
-        plans_path=Path(plans_path),
+        world_path=Path(world_path) if world_path is not None else layout.world,
+        plans_path=Path(plans_path) if plans_path is not None else layout.task_plans,
         output_dir=Path(output_dir)
         if output_dir is not None
-        else workflow.bundle_path(config_path),
+        else layout.bundle(bundle_name),
     )
     generation_models = {
         op: settings.generation.model_for(op) for op in ("state", "verifiers")
@@ -409,7 +399,6 @@ async def generate_scenarios(
         rejections={},
         model_versions={op: model.model for op, model in generation_models.items()},
         prompt_versions={},
-        chronology=settings.scenarios.chronology,
         generation={
             "backend": settings.scenarios.backend,
             "variants_per_plan": settings.scenarios.variants_per_plan,
@@ -425,7 +414,6 @@ async def generate_scenarios(
     )
     try:
         world = load_world(root / "world")
-        validate_rules(report.chronology, world.domain)
         plans, _ = load_task_plans(world, root / "task_plans")
         background = build_background(
             world.manifest.world_revision, world.company, world.domain, world.services

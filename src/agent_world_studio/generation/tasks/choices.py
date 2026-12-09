@@ -19,6 +19,7 @@ from ...task_plans import (
     EmailBodyMatch,
     EvidencePresent,
     FieldChanged,
+    InitialStateCheck,
     RecordPresent,
     RecordCreated,
     ResponseSent,
@@ -55,6 +56,7 @@ class WriteChoice(ContractModel):
 
 class PlanChoice(WriteChoice):
     goal: NonBlankText
+    initial_state_checks: list[InitialStateCheck]
     then: list[WriteChoice] = Field(default_factory=list)
     evidence_subjects: dict[str, str] = Field(default_factory=dict)
     additional_tool_ids: list[str] = Field(default_factory=list)
@@ -508,6 +510,7 @@ class FamilyMenu:
             if conditional or used_evidence
             else "easy",
             initial_conditions=initial,
+            initial_state_checks=choice.initial_state_checks,
             required_tool_ids=sorted(required),
             allowed_tool_ids=sorted(required | set(choice.additional_tool_ids)),
             outcome_intents=[

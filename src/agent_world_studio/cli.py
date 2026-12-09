@@ -64,7 +64,9 @@ def _generate_world(args: argparse.Namespace) -> JsonValue:
 def _generate_bundle(args: argparse.Namespace) -> JsonValue:
     from .generation.run import generate
 
-    path = generate(config=args.config, output_dir=args.output)
+    path = generate(
+        config=args.config, output_dir=args.output, bundle_name=args.bundle_name
+    )
     return {"output": str(path)}
 
 
@@ -113,6 +115,7 @@ def _generate_scenarios(args: argparse.Namespace) -> JsonValue:
             plans_path=args.plans,
             config=args.config,
             output_dir=args.output,
+            bundle_name=args.bundle_name,
         )
     )
     return {"output": str(path)}
@@ -175,7 +178,9 @@ def main(argv: list[str] | None = None) -> None:
     evaluate.add_argument("--backend", choices=["verifiers-v1", "inspect-ai", "halo"])
     evaluate.add_argument("--model", help="Override the endpoint's served model ID")
     evaluate.add_argument(
-        "--bundle", type=Path, help="Override the bundle in the workflow TOML"
+        "--bundle",
+        type=Path,
+        help="Select a published bundle (defaults to the only bundle under output_dir/bundles)",
     )
     evaluate.add_argument(
         "--scenario-id",
@@ -212,7 +217,7 @@ def main(argv: list[str] | None = None) -> None:
         "--config", "--world", required=True, type=Path, help="Workflow TOML"
     )
     generate.add_argument(
-        "--output", type=Path, help="New output directory (overrides run.output)"
+        "--output", type=Path, help="World destination (default: output_dir/world)"
     )
     generate.set_defaults(run=_generate_world)
 
@@ -230,16 +235,26 @@ def main(argv: list[str] | None = None) -> None:
     bundle.add_argument(
         "--output",
         type=Path,
-        help="Override the workflow's bundle destination",
+        help="Override the workflow's output root",
+    )
+    bundle.add_argument(
+        "--bundle-name",
+        help="Directory name under output_dir/bundles (default: default)",
     )
     bundle.set_defaults(run=_generate_bundle)
 
     tasks = commands.add_parser(
         "generate-tasks", help="Generate task plans for a runtime-validated world"
     )
-    tasks.add_argument("--world", required=True, type=Path)
+    tasks.add_argument(
+        "--world", type=Path, help="World directory (default: output_dir/world)"
+    )
     tasks.add_argument("--config", required=True, type=Path)
-    tasks.add_argument("--output", required=True, type=Path)
+    tasks.add_argument(
+        "--output",
+        type=Path,
+        help="Task plan destination (default: output_dir/task_plans)",
+    )
     tasks.set_defaults(run=_generate_tasks)
 
     validate_plans = commands.add_parser(
@@ -253,11 +268,22 @@ def main(argv: list[str] | None = None) -> None:
         "generate-scenarios",
         help="Generate seeded scenarios and replay their verifiers",
     )
-    scenarios.add_argument("--world", required=True, type=Path)
-    scenarios.add_argument("--plans", required=True, type=Path)
-    scenarios.add_argument("--config", required=True, type=Path)
     scenarios.add_argument(
-        "--output", type=Path, help="Override the workflow's bundle destination"
+        "--world", type=Path, help="World directory (default: output_dir/world)"
+    )
+    scenarios.add_argument(
+        "--plans",
+        type=Path,
+        help="Task plan directory (default: output_dir/task_plans)",
+    )
+    scenarios.add_argument("--config", required=True, type=Path)
+    destination = scenarios.add_mutually_exclusive_group()
+    destination.add_argument(
+        "--bundle-name",
+        help="Directory name under output_dir/bundles (default: default)",
+    )
+    destination.add_argument(
+        "--output", type=Path, help="Publish to a specific directory"
     )
     scenarios.set_defaults(run=_generate_scenarios)
 
@@ -270,9 +296,8 @@ def main(argv: list[str] | None = None) -> None:
     )
     revalidate.add_argument(
         "--config",
-        required=True,
         type=Path,
-        help="Workflow TOML with scenario settings",
+        help="Also validate the supplied workflow TOML",
     )
     revalidate.add_argument(
         "--output", required=True, type=Path, help="Fresh output directory"

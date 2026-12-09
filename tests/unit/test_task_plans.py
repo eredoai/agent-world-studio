@@ -72,6 +72,7 @@ def test_multiple_records_require_an_explicit_evidence_subject(
     menu = FamilyMenu(world_contracts, family)
     choice = PlanChoice(
         goal="Update the dispatch note.",
+        initial_state_checks=[],
         action="update_record_1.note",
         value_from="gmail_1_primary.content",
     )
@@ -100,6 +101,7 @@ def test_plan_requires_only_readers_that_contribute(task_plans, world_contracts)
     menu = FamilyMenu(world_contracts, family)
     choice = PlanChoice(
         goal="Send dispatch instructions.",
+        initial_state_checks=[],
         action="send_email_1",
         recipient_from="gmail_1_primary.sender",
         value_from="record_1.note",
@@ -119,6 +121,48 @@ def test_plan_requires_only_readers_that_contribute(task_plans, world_contracts)
     plan.allowed_tool_ids.append("orders.brief")
     with pytest.raises(ValueError, match="unnecessary"):
         check_plan(world_contracts, family, plan)
+
+
+def test_plan_capacity_check_uses_both_roles_and_accepts_an_exact_fit(
+    task_plans, world_contracts
+):
+    from agent_world_studio.initial_state import (
+        check_initial_state,
+        validate_initial_state_checks,
+    )
+    from agent_world_studio.models import ScalarField
+    from agent_world_studio.scenarios import InfeasibleScenario
+    from agent_world_studio.task_plans import InitialStateCheck
+
+    plan = task_plans.families[0].plans[0]
+    plan.initial_conditions.append(
+        RecordPresent(type="record_present", role="other_order", entity="orders")
+    )
+    domain = world_contracts.domain
+    domain.entities["orders"].fields["weight_kg"] = ScalarField(
+        type="number", required=True
+    )
+    check = InitialStateCheck.model_validate(
+        {
+            "reason": "The replacement must weigh no more than the original order",
+            "left": {"role": "other_order", "field": "weight_kg"},
+            "op": "le",
+            "right": {"role": "order", "field": "weight_kg"},
+        }
+    )
+    plan.initial_state_checks = [check]
+    validate_initial_state_checks(plan, domain)
+    facts = {"order": {"weight_kg": 12}, "other_order": {"weight_kg": 12}}
+    check_initial_state(plan.initial_state_checks, facts, None)
+    facts["other_order"]["weight_kg"] = 12.5
+    with pytest.raises(InfeasibleScenario, match="replacement must weigh"):
+        check_initial_state(plan.initial_state_checks, facts, None)
+    check.right.field = "status"
+    with pytest.raises(ValueError, match="Incompatible initial state"):
+        validate_initial_state_checks(plan, domain)
+    check.right.field = "invented_field"
+    with pytest.raises(ValueError, match="order.invented_field"):
+        validate_initial_state_checks(plan, domain)
 
 
 def test_conditional_coverage_errors_can_be_repaired_in_the_proposal(
@@ -158,6 +202,7 @@ def test_conditional_coverage_errors_can_be_repaired_in_the_proposal(
     )
     choice = {
         "goal": "Update the note.",
+        "initial_state_checks": [],
         "action": "update_record_1.note",
         "value_from": "gmail_1_primary.content",
     }
@@ -363,6 +408,7 @@ def test_concurrent_task_proposals_repair_a_workflow_collision(
                 assert validation_context.excluded_structures
                 choice = {
                     "goal": "Send the order status.",
+                    "initial_state_checks": [],
                     "action": "send_email_1",
                     "recipient_from": "gmail_1_primary.sender",
                     "value_from": "record_1.status",
@@ -376,6 +422,7 @@ def test_concurrent_task_proposals_repair_a_workflow_collision(
                     await asyncio.wait_for(self.second_validated.wait(), 2)
                 choice = {
                     "goal": "Update the order note.",
+                    "initial_state_checks": [],
                     "action": "update_record_1.note",
                     "value_from": "gmail_1_primary.content",
                 }
@@ -435,6 +482,7 @@ def test_repair_unusable_family_service_and_report_unused_apps(
             {"families": [family | {"required_services": []}]},
             {
                 "goal": "Record the order status.",
+                "initial_state_checks": [],
                 "action": "update_record_1.note",
                 "value_from": "record_1.status",
             },
@@ -510,6 +558,7 @@ def test_generated_plans_reload_and_pin_world_revision(
             elif validation_context.family.id == "dispatch_notes":
                 raw = {
                     "goal": "Set the dispatch note using the customer's request.",
+                    "initial_state_checks": [],
                     "action": "update_record_1.note",
                     "value_from": "gmail_1_primary.content",
                 }
@@ -521,7 +570,15 @@ def test_generated_plans_reload_and_pin_world_revision(
                         raise InvalidModelResponse(str(exc)) from exc
             else:
                 raw = {
-                    "goal": "Return the current order status to the customer.",
+                    "goal": "Confirm the customer's order has shipped.",
+                    "initial_state_checks": [
+                        {
+                            "reason": "A shipping confirmation requires a shipped order",
+                            "left": {"role": "record_1", "field": "status"},
+                            "op": "eq",
+                            "right": "shipped",
+                        }
+                    ],
                     "action": "reply_email_1",
                     "policy_ids": ["thread_continuity"],
                     "recipient_from": "gmail_1_primary.sender",
@@ -547,6 +604,8 @@ def test_generated_plans_reload_and_pin_world_revision(
     assert {f.id for f in reloaded.families} == {f.id for f in task_plans.families}
     reply = next(f.plans[0] for f in reloaded.families if f.id == "dispatch_status")
     assert reply.policy_ids == ["thread_continuity"]
+    assert reply.initial_state_checks[0].right == "shipped"
+    assert reply.initial_state_checks[0].reason not in reply.instruction_template
     assert "existing thread" in reply.instruction_template
     assert set(reply.allowed_tool_ids) == {
         "orders.get",

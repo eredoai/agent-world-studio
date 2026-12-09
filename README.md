@@ -12,6 +12,19 @@ uv run --locked --extra dashboard agws dashboard --root tests/fixtures/worlds
 
 Open the URL printed in the terminal and select Atlas Logistics.
 
+## Output layout
+
+Set one top-level `output_dir` in the workflow TOML. Relative paths resolve from the TOML file and the default is `outputs/` beside it. The Atlas example uses `output_dir = "../../outputs/atlas"`.
+
+```text
+outputs/atlas/
+  generation/              # Full-run config snapshot and status
+  world/                   # Reusable, runtime-validated world
+  task_plans/              # Task plans for that world
+  bundles/<bundle-name>/   # Portable scenarios, world, plans, and verifiers
+  eval/<run-id>/           # Scores, run configuration, and backend traces
+```
+
 ## Generate a world
 
 Set `generation.models.default.model` and `generation.models.default.base_url` for an OpenAI-compatible endpoint that supports Chat Completions JSON mode. Export the endpoint's API key as `GENERATION_API_KEY`. [Atlas Logistics config](configs/examples/example.toml)
@@ -25,18 +38,18 @@ uv run --locked --extra generation --extra automationbench agws generate-world \
   --config configs/examples/example.toml
 ```
 
-`agws generate-world` builds the world and verifies its tool catalog in a runtime session. The Atlas Logistics example saves the world to `outputs/worlds/atlas_logistics/`. Use `--output` with a fresh path to rerun generation. To inspect generated worlds, start the dashboard with `--root outputs` and open `http://127.0.0.1:8501`. Use `--port` to select a different local port. The dashboard serves its templates, stylesheet, and HTMX locally.
+`agws generate-world` builds the world and verifies its tool catalog in a runtime session. The Atlas Logistics example saves the world to `outputs/atlas/world/`. Use `--output` with a fresh path to rerun generation. To inspect generated worlds, start the dashboard with `--root outputs` and open `http://127.0.0.1:8501`. Use `--port` to select a different local port. The dashboard serves its templates, stylesheet, and HTMX locally.
 
 Configure your MCP client to launch this stdio command with the repository root as its working directory.
 
 ```sh
 uv run --locked --extra automationbench --extra runtime \
-  python -m agent_world_studio.runtime.server --world outputs/worlds/atlas_logistics
+  python -m agent_world_studio.runtime.server --world outputs/atlas/world
 ```
 
 ## Generate task plans and runnable scenarios
 
-Generate a complete evaluation bundle from the Atlas workflow TOML.
+To generate a world, its task plans, and a bundle together, start with a fresh output root. If you already generated the world, continue with the individual stages below.
 
 ```sh
 uv run --locked --extra generation --extra automationbench agws generate \
@@ -45,27 +58,29 @@ uv run --locked --extra generation --extra automationbench agws generate \
 
 `agws generate` and the Python SDK's `generate(config=...)` generate a runtime-validated world, plan its tasks, and publish the scenario bundle in one run.
 
-The root `bundle` setting gives the publication path relative to the TOML. For Atlas this is `outputs/bundles/atlas/`. The sibling `atlas.run/` directory holds the input snapshot (`config.toml`), world, task plans, and `generation_status.json`. Use a fresh destination for each generation run.
+The full run publishes to `bundles/default/` and stores its config snapshot and status in `generation/`. Use `agws generate --output PATH` to choose a fresh root for another full run.
 
-To run the stages individually, pass the world directory from `agws generate-world` directly to `agws generate-tasks`. Between stages, you can inspect the world’s write permissions in `domain_model.json`, its tool catalog in `tools.json`, and the generated plans in `tasks.json`.
+The individual stages find their inputs under the same root. Between stages you can inspect the world’s write permissions in `world/domain_model.json`, its tools in `world/tools.json`, and the plans in `task_plans/tasks.json`.
 
 ```sh
-world=outputs/worlds/atlas_logistics
-plans=outputs/task-plans/atlas
-bundle=outputs/bundles/atlas
+world=outputs/atlas/world
+plans=outputs/atlas/task_plans
+bundle=outputs/atlas/bundles/default
 config=configs/examples/example.toml
 
 uv run --locked --extra automationbench --extra generation agws generate-tasks \
-  --world "$world" --config "$config" --output "$plans"
+  --config "$config"
 uv run --locked --extra automationbench agws validate-tasks \
   --world "$world" --plans "$plans"
 uv run --locked --extra automationbench --extra generation agws generate-scenarios \
-  --world "$world" --plans "$plans" --config "$config"
+  --config "$config"
 uv run --locked --extra automationbench agws validate --bundle "$bundle"
 uv run --locked --extra dashboard agws dashboard --root outputs
 ```
 
-Use a fresh output directory for each generation attempt. The validation report preserves rejected candidates and their reasons. A task plan binds symbolic roles, tools, and outcomes to the exact world revision used for planning. Scenario generation creates concrete business rows and native application seeds, then runs the reference solution and negative cases in independent sessions. Validation of a saved bundle replays the cases with the generation endpoint disabled.
+To publish another bundle from the same world and plans, run `agws generate-scenarios --config "$config" --bundle-name experiment`. This creates `bundles/experiment/`. To use a different set of plans, generate them with `generate-tasks --output PATH` and select them with `generate-scenarios --plans PATH`. Each generation command requires a fresh destination for the artifacts it creates.
+
+The validation report preserves rejected candidates and their reasons. A task plan binds symbolic roles, tools, and outcomes to the exact world revision used for planning. Scenario generation creates concrete business rows and native application seeds, then runs the reference solution and negative cases in independent sessions. Validation of a saved bundle replays the cases with the generation endpoint disabled.
 
 Set `tasks.max_concurrency` to propose plans for multiple families at once. Each family sees its earlier accepted plans. If two families propose the same workflow for their first plan, the generator accepts the first in seeded family order and asks the other for a replacement. Set `scenarios.max_concurrency` to generate and replay multiple independent variants at once. Both settings default to one.
 
@@ -89,22 +104,13 @@ variants_per_plan = 2
 backend = "python"
 ```
 
-The workflow TOML can also declare time-based requirements. For an Atlas world with `invoices.status` and `invoices.due_date`, the following rule requires every overdue invoice to have a due date before the simulated UTC day.
+Each generated task plan records its starting assumptions in `initial_state_checks` in `tasks.json`. An overdue-invoice follow-up can require a past due date. A vehicle booking can require that the parcel’s weight fits within the vehicle’s available capacity. The scenario generator uses these checks to choose the starting data and verifies the resulting records before replay. Each check applies to the roles named in its plan.
 
-```toml
-[[scenarios.chronology]]
-id = "overdue_due_before_today"
-entity = "invoices"
-when = { field = "status", equals = "overdue" }
-date_field = "due_date"
-relation = "before_clock_date"
-```
-
-The default field format is `date` (`YYYY-MM-DD`). For a timezone-aware ISO timestamp field, set `format = "datetime"` on the rule. Its UTC calendar day must precede the scenario's UTC day. To apply additional rules to an existing bundle, replay it into a fresh output directory. This operation uses the saved cases and records which ones qualify.
+The following command replays the saved plans and scenarios offline into a fresh bundle.
 
 ```sh
 uv run --locked --extra automationbench agws revalidate-scenarios \
-  --bundle "$bundle" --config "$config" --output outputs/bundles/atlas-reviewed
+  --bundle "$bundle" --output outputs/atlas/bundles/revalidated
 ```
 
 Open **Worlds** and select a revision to see its related task plans and scenario bundles. Within **Scenarios**, switch between **Instruction**, **Initial state**, and **Verifier replays**. Copy the URL to reopen the selected scenario or replay. **Evaluations** shows model, backend, harness and scores by bundle revision. Open a run to see each assertion and native trace. **Activity** shows generation progress, and **Artifacts** lets you search, preview, and download saved files. This local dashboard is a trusted author view. Give a solver the MCP stdio interface and rendered instruction. The bundle directory contains private scoring and solution data.
@@ -133,7 +139,7 @@ The Python SDK also exports the async `generate_world`, `generate_tasks`, and `g
 ```python
 from agent_world_studio import load_bundle, verify
 
-bundle = load_bundle("outputs/bundles/atlas")
+bundle = load_bundle("outputs/atlas/bundles/default")
 scenario_id = bundle.manifest.scenario_ids[0]
 scenario = bundle.scenario(scenario_id)
 with bundle.open_session(scenario_id) as session:
@@ -158,7 +164,7 @@ uv run --locked --all-packages --extra inspect agws evaluate --config configs/ex
 uv run --locked --all-packages --extra inspect agws evaluate --config configs/examples/example.toml --backend inspect-ai
 ```
 
-Set `evaluation.scenario_ids` for a saved subset or pass `--scenario-id ID` for a one-off selection. Repeat the flag to select several cases. To evaluate an existing bundle elsewhere, pass `--bundle PATH`. Each run records the bundle revision and selected IDs. [Native Prime quickstart](environments/agent_world_studio_taskset/README.md)
+Set `evaluation.scenario_ids` for a saved subset or pass `--scenario-id ID` for a one-off selection. Repeat the flag to select several cases. Evaluation automatically selects the only published bundle in `bundles/`. If there are several bundles or you want one stored elsewhere, pass `--bundle PATH` to both the scripted endpoint and `agws evaluate`. Each evaluation writes its own directory under `eval/`, including the resolved configuration, bundle revision, selected scenario IDs, and results. [Native Prime quickstart](environments/agent_world_studio_taskset/README.md)
 
 ## Development
 

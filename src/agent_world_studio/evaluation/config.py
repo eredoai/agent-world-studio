@@ -51,13 +51,27 @@ class EvaluationConfig(ContractModel):
         workflow = parse_workflow_config(path.read_bytes())
         if workflow.evaluation is None:
             raise ValueError("Evaluating requires an [evaluation] table")
-        if "bundle" in workflow.evaluation:
-            raise ValueError("Set bundle at the top level of the workflow TOML")
+        if "bundle" in workflow.evaluation or "output_dir" in workflow.evaluation:
+            raise ValueError(
+                "Set output_dir at the top level of the workflow TOML and use --bundle to select a bundle"
+            )
+        layout = workflow.layout(path)
         settings = workflow.evaluation | overrides
+        settings["output_dir"] = layout.root / "eval"
         if "bundle" not in settings:
-            settings["bundle"] = workflow.bundle_path(path)
+            published = sorted(
+                p.parent for p in layout.bundles.glob("*/manifest.json") if p.is_file()
+            )
+            if len(published) > 1:
+                raise ValueError(
+                    f"Multiple bundles in {layout.bundles}. Select one with --bundle PATH"
+                )
+            if not published:
+                raise ValueError(
+                    f"No published bundle in {layout.bundles}. Generate a bundle or pass --bundle PATH"
+                )
+            settings["bundle"] = published[0]
         config = cls.model_validate(settings)
-        config.output_dir = (path.parent / config.output_dir).resolve()
         if config.halo_executable is not None:
             config.halo_executable = (path.parent / config.halo_executable).absolute()
         return config

@@ -171,20 +171,23 @@ def test_scenario_repairs_branch_bounds_and_missing_evidence_fields(
     assert "outside sampling group" in repairs[1]
     assert "unavailable scalar order.missing" in repairs[2]
     assert content._materialized.evidence["request"] == "Pack 3 items"
-    from dataclasses import replace
     from pydantic import ValidationError
-    from agent_world_studio.chronology import ChronologyRule
+    from agent_world_studio.task_plans import InitialStateCheck
 
-    rule = ChronologyRule.model_validate(
-        {
-            "id": "order_date",
-            "entity": "orders",
-            "when": {"field": "status", "equals": "paid"},
-            "date_field": "note",
-            "relation": "before_clock_date",
-        }
+    plan.initial_state_checks.append(
+        InitialStateCheck.model_validate(
+            {
+                "reason": "Paid orders in this task were booked before today",
+                "when": {
+                    "source": {"role": "order", "field": "status"},
+                    "equals": "paid",
+                },
+                "left": {"role": "order", "field": "note"},
+                "op": "lt",
+                "right": {"type": "scenario_date", "format": "date"},
+            }
+        )
     )
-    dated = replace(request, chronology=(rule,))
     binding = {"role": "order", "field": "note", "format": "datetime"}
     good["sampling"].append(
         {
@@ -195,12 +198,12 @@ def test_scenario_repairs_branch_bounds_and_missing_evidence_fields(
             "bindings": [binding],
         }
     )
-    with pytest.raises(ValidationError, match="Use date format"):
-        ScenarioContent.model_validate(good, context=dated)
+    with pytest.raises(ValidationError, match="Expected an ISO date"):
+        ScenarioContent.model_validate(good, context=request)
     binding["format"] = "date"
     assert (
         len(
-            ScenarioContent.model_validate(good, context=dated)._materialized.facts[
+            ScenarioContent.model_validate(good, context=request)._materialized.facts[
                 "order"
             ]["note"]
         )

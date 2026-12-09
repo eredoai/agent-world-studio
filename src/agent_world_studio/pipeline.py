@@ -10,8 +10,8 @@ from pathlib import Path
 import httpx
 
 from .artifacts import digest_json, hash_file, write_text
-from .config import WorldConfig, parse_world_config
-from .generation.world.company import company_id, generate_company
+from .config import WorldConfig, parse_workflow_config
+from .generation.world.company import generate_company
 from .generation.world.domain_model import generate_domain_model
 from .generation.world.domain_tools import generate_domain_tools
 from .generation.world.services import discover_services, generate_services
@@ -42,13 +42,14 @@ async def generate_world(
     generator: StructuredGenerator | None = None,
 ) -> Path:
     """Generate a world and verify its saved tool catalog in a runtime session."""
-    world = parse_world_config(Path(config).read_bytes())
+    config_path = Path(config)
+    workflow = parse_workflow_config(config_path.read_bytes())
+    world = workflow.world_config()
     input_hashes = {"world_config": digest_json(world.model_dump(mode="json"))}
-    destination = output_dir if output_dir is not None else world.run.output
     output = (
-        Path(destination)
-        if destination is not None
-        else Path("outputs/worlds") / company_id(world.business.name)
+        Path(output_dir)
+        if output_dir is not None
+        else workflow.layout(config_path).world
     )
     output.mkdir(parents=True, exist_ok=False)
     run = _RunRecorder(output, "company_discovery_and_domain")

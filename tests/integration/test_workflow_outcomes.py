@@ -63,6 +63,7 @@ def test_create_requires_permission_and_scores_one_new_referenced_record(
     menu = FamilyMenu(contracts, family)
     choice = PlanChoice(
         goal="Create a follow-up order using the customer's request.",
+        initial_state_checks=[],
         action="create_orders.create.note",
         value_from="gmail_1_primary.content",
         fields_from={
@@ -155,6 +156,7 @@ def test_generated_slack_workflow_is_scoped_to_channel_and_thread(
     menu = FamilyMenu(contracts, family)
     choice = PlanChoice(
         goal="Communicate the current order status.",
+        initial_state_checks=[],
         action=f"{action}_1_primary",
         value_from="record_1.status",
     )
@@ -231,6 +233,7 @@ def test_calculated_note_and_email_require_both_writes(
     choice = PlanChoice.model_validate(
         {
             "goal": "Record the total and send it to the customer.",
+            "initial_state_checks": [],
             "action": "update_record_1.note",
             "value_from": "record_1.unit_price",
             "calculation": calculation,

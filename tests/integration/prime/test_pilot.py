@@ -7,19 +7,25 @@ import pytest
 
 
 @pytest.mark.provider
-def test_workflow_evaluation_selection_and_saved_config(generated_bundle, tmp_path):
+def test_workflow_evaluation_selection_and_saved_config(relocated_bundle, tmp_path):
     from agent_world_studio.evaluation.config import EvaluationConfig
     from agent_world_studio.evaluation.results import SavedConfig
     from agent_world_studio.evaluation.run import evaluate
 
     config = tmp_path / "atlas.toml"
+    bundles = tmp_path / "workspace/bundles"
+    bundles.mkdir(parents=True)
+    bundle_path = relocated_bundle.rename(bundles / "atlas")
     workflow = (
-        f"bundle = {json.dumps(str(generated_bundle))}\n"
+        'output_dir = "workspace"\n'
         '[evaluation]\nbackend = "inspect-ai"\nmodel = "scripted"\n'
-        'base_url = "http://127.0.0.1:18731/v1"\noutput_dir = "runs"\n'
+        'base_url = "http://127.0.0.1:18731/v1"\n'
     )
     config.write_text(workflow)
-    assert EvaluationConfig.load(config, {}).scenario_ids is None
+    selected = EvaluationConfig.load(config, {})
+    assert selected.scenario_ids is None
+    assert selected.bundle == bundle_path
+    assert selected.output_dir == tmp_path / "workspace/eval"
     for invalid in ([], ["reply", "reply"]):
         config.write_text(workflow + f"scenario_ids = {json.dumps(invalid)}\n")
         with pytest.raises(ValueError, match="scenario_ids"):
@@ -27,14 +33,14 @@ def test_workflow_evaluation_selection_and_saved_config(generated_bundle, tmp_pa
     config.write_text(workflow + 'scenario_ids = ["missing"]\n')
     with pytest.raises(ValueError, match="Unknown scenario 'missing'"):
         evaluate(EvaluationConfig.load(config, {}))
-    assert not (tmp_path / "runs").exists()
+    assert not selected.output_dir.exists()
     config.write_text(workflow + '[evaluation.harnesses]\ninspect-ai = "generate"\n')
     with pytest.raises(ValueError, match="harnesses"):
         EvaluationConfig.load(config, {})
 
     historical = {
         "backend": "inspect-ai",
-        "bundle": str(generated_bundle),
+        "bundle": str(bundle_path),
         "scenario_ids": ["reply"],
         "model": "scripted",
         "base_url": "http://localhost/v1",
@@ -119,8 +125,8 @@ def test_pilot_native_scores_and_tool_schemas(
             port = runner.addresses[0][1]
             config = tmp_path / "atlas.toml"
             config.write_text(
-                'bundle = "relocated"\n[evaluation]\nbackend = "verifiers-v1"\n'
-                f'model = "scripted"\nbase_url = "http://127.0.0.1:{port}/v1"\noutput_dir = "runs"\n'
+                'output_dir = "workspace"\n[evaluation]\nbackend = "verifiers-v1"\n'
+                f'model = "scripted"\nbase_url = "http://127.0.0.1:{port}/v1"\n'
                 f"halo_executable = {json.dumps(str(halo))}\n"
             )
             for model, case in [("scripted", "reference"), ("no-op", "no_op")]:
@@ -135,6 +141,8 @@ def test_pilot_native_scores_and_tool_schemas(
                     "evaluate",
                     "--config",
                     str(config),
+                    "--bundle",
+                    str(relocated_bundle),
                     "--backend",
                     backend,
                     "--model",
@@ -180,7 +188,7 @@ def test_pilot_native_scores_and_tool_schemas(
                         for t in bundle.world.catalog.tools
                         if t.id in task.allowed_tool_ids
                     }
-            assert len(list((tmp_path / "runs").glob("*/results.json"))) == 2
+            assert len(list((tmp_path / "workspace/eval").glob("*/results.json"))) == 2
             # The endpoint rejects this model with HTTP 400. An unhealthy runner
             # must not publish an ordinary zero-scored episode.
             proc = await asyncio.create_subprocess_exec(
@@ -188,6 +196,8 @@ def test_pilot_native_scores_and_tool_schemas(
                 "evaluate",
                 "--config",
                 str(config),
+                "--bundle",
+                str(relocated_bundle),
                 "--backend",
                 backend,
                 "--model",
@@ -199,7 +209,7 @@ def test_pilot_native_scores_and_tool_schemas(
             )
             stdout, _ = await proc.communicate()
             assert proc.returncode != 0 and stdout == b""
-            (failure,) = (tmp_path / "runs").glob("*/failure.json")
+            (failure,) = (tmp_path / "workspace/eval").glob("*/failure.json")
             report = json.loads(failure.read_bytes())
             if backend == "inspect-ai":
                 assert report == {"backend": backend, "error": "ValueError"}
@@ -214,6 +224,8 @@ def test_pilot_native_scores_and_tool_schemas(
                     "evaluate",
                     "--config",
                     str(config),
+                    "--bundle",
+                    str(relocated_bundle),
                     "--backend",
                     backend,
                     "--scenario-id",

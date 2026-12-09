@@ -17,7 +17,7 @@ from .models import (
     ValidationReport,
 )
 from .runtime.domain_store import DomainRows
-from .task_plans import EmailBodyMatch, ValueSource, WriteIntent
+from .task_plans import EmailBodyMatch, TaskPlan, ValueSource, WriteIntent
 
 
 class BackgroundPerson(ContractModel):
@@ -328,6 +328,7 @@ class BundleValidationReport(ValidationReport):
 
 
 class ScenarioArtifacts(ContractModel):
+    plan: TaskPlan = Field(exclude=True)
     scenario: ScenarioSpec
     task: TaskSpec
     domain_rows: DomainRows

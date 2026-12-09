@@ -1,7 +1,6 @@
-# agws generate publishes the world, task plans, and scenarios here.
-# This path is relative to the TOML file. To inspect the outputs between stages,
-# run generate-world, generate-tasks, and generate-scenarios separately.
-bundle = "../../outputs/bundles/atlas"
+# Paths under this root hold the world, task plans, bundles, and evaluation runs.
+# A relative output_dir resolves from this TOML file.
+output_dir = "../../outputs/atlas"
 
 [business]
 name = "atlas_logistics"
@@ -83,11 +82,6 @@ timeout_seconds = 60.0
 # state = { model = "gpt-5.6-luna", base_url = "http://127.0.0.1:18001/v1", api_key_env = "GENERATION_API_KEY", temperature = 0.2 }
 # verifiers = { model = "gpt-5.6-luna", base_url = "http://127.0.0.1:18001/v1", api_key_env = "GENERATION_API_KEY", temperature = 0.2 }
 
-# agws generate-world saves a runtime-validated world. To change its destination,
-# set the output path relative to the working directory.
-# [run]
-# output = "outputs/worlds/atlas_logistics"
-
 [tasks]
 families = 5
 plans_per_family = 2
@@ -106,18 +100,6 @@ max_concurrency = 1
 # Allowed backend value: "python".
 backend = "python"
 
-# Optional rule for the initial state. Use fields declared in the generated domain.
-# [[scenarios.chronology]]
-# id = "shipped_before_today"
-# entity = "orders"
-# The condition's equals value can be a string, integer, or boolean.
-# when = { field = "status", equals = "shipped" }
-# date_field = "shipped_on"
-# Allowed formats: "date", "datetime". Datetimes must include a timezone.
-# format = "date"
-# Allowed relation: "before_clock_date". Compares dates in UTC.
-# relation = "before_clock_date"
-
 [evaluation]
 # Allowed backends: "verifiers-v1", "inspect-ai", "halo". Each run selects one.
 backend = "verifiers-v1"
@@ -130,7 +112,5 @@ max_turns = 6
 timeout_seconds = 300
 # Maximum simultaneous episodes. Omit to use the selected runner's default.
 # max_concurrency = 1
-# Relative paths resolve from this TOML file.
-output_dir = "../../outputs/evaluations/atlas"
 # For Halo, use this path if agws-halo is not on PATH.
 # halo_executable = "../../environments/agent_world_studio_halo/.venv/bin/agws-halo"

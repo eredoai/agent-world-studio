@@ -12,12 +12,23 @@ For an email that communicates a fact, use body_match "standalone". A greeting a
 Write a short natural business goal. Do not specify concrete answers, policy judgments, extra operations, role IDs, or template placeholders. The compiler supplies exact decision instructions and locators. Use a materially different goal or action from previous plans.
 For each evidence role you use, set evidence_subjects to map it to the record role that correspondence concerns. A Gmail message uses the email address on its subject when present.
 Use policy_ids only for listed policies whose enforcement matches the selected action. A reply_in_original_thread policy requires a reply to the seeded original message; the exact authored policy text is supplied at rollout.
+
+Before finalizing the goal, ask which starting facts would make the request false or impossible. Record those assumptions in initial_state_checks. For each check, give the business reason and use scalar fields on record roles from this menu. The checks apply to the seeded records before the agent acts. Use an empty list when the goal needs no extra assumptions. If an essential premise cannot be checked with the available fields and comparisons, choose a feasible goal. Keep checks private and preserve both branches of a conditional task.
+
+Adapt these examples to the roles, fields, units and enum values in your menu.
+- A task to chase an overdue invoice requires the overdue status and a due date before the simulated UTC day.
+  [{"reason":"This follow-up concerns an overdue invoice","left":{"role":"record_1","field":"status"},"op":"eq","right":"overdue"},{"reason":"The due date has already passed","left":{"role":"record_1","field":"due_date"},"op":"lt","right":{"type":"scenario_date","format":"date"}}]
+  For a workflow that handles several statuses, make the date check conditional with "when":{"source":{"role":"record_1","field":"status"},"equals":"overdue"} and leave the status free to vary. Use format "datetime" for timezone-aware timestamps.
+- Booking a parcel onto a particular vehicle requires enough available capacity for that parcel.
+  [{"reason":"The vehicle must have capacity for the parcel","left":{"role":"record_1","field":"weight_kg"},"op":"le","right":{"role":"record_2","field":"available_capacity_kg"}}]
+- For a task that simply reports a shipment's current status, initial_state_checks can be []. A shipment may legitimately have shipped today.
+
 {% if context.other_workflows %}This is the first case of a new family. Produce a distinct observable workflow from the ones below. Changing fields read by the same tools, adding unrelated initial records or rewording the goal does not create a distinct workflow. Choose a different write, retrieve facts from a different store, or introduce a data-dependent branch. Previous workflows: {{ context.other_workflows | tojson }}{% endif %}
 {% if context.conditional %}This plan must include a condition choosing between two different readable sources.{% endif %}
 {% if context.previous_failure %}The previous proposal failed these checks. Try a different valid combination: {{ context.previous_failure }}{% endif %}
 
 Example shape only, using an illustrative menu:
-{"goal":"Confirm the shipment status to the customer who asked.","action":"reply_email_1","recipient_from":"gmail_1_primary.sender","value_from":"record_1.status","additional_tool_ids":[]}
+{"goal":"Confirm the shipment status to the customer who asked.","action":"reply_email_1","recipient_from":"gmail_1_primary.sender","value_from":"record_1.status","initial_state_checks":[],"additional_tool_ids":[]}
 
 Menu for this task (use only keys actually present):
 {{ context.choices | tojson }}

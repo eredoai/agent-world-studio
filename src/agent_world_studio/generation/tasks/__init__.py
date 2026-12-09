@@ -11,9 +11,9 @@ if TYPE_CHECKING:
 
 async def generate_tasks(
     *,
-    world_path: str | Path,
+    world_path: str | Path | None = None,
     config: str | Path,
-    output_dir: str | Path,
+    output_dir: str | Path | None = None,
     generator: "StructuredGenerator | None" = None,
 ) -> Path:
     from .generate import generate_tasks as run

@@ -150,7 +150,7 @@ def evaluate(config: EvaluationConfig) -> dict:
     for scenario_id in scenario_ids:
         if scenario_id not in known_ids:
             raise ValueError(f"Unknown scenario {scenario_id!r}")
-    if config.output_dir.is_relative_to(config.bundle):
+    if config.output_dir.resolve().is_relative_to(config.bundle.resolve()):
         raise ValueError("Evaluation output must be outside the published bundle")
     config.output_dir.mkdir(parents=True, exist_ok=True)
     directory = Path(mkdtemp(prefix=f"{config.backend}-", dir=config.output_dir))

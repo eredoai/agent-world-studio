@@ -16,6 +16,7 @@ from ..artifacts import (
 )
 from ..bundle_manifest import BundleManifest
 from ..chronology import check_chronology, validate_rules
+from ..initial_state import bound_record, check_seeded_initial_state
 from ..generation.tasks.validation import (
     load_task_plans,
     resolve_policies,
@@ -204,7 +205,9 @@ class EvaluationBundle:
         )
 
 
-def _read_scenario(folder: Path) -> ScenarioArtifacts:
+def _read_scenario(
+    folder: Path, definition: ScenarioSpec, plan: TaskPlan
+) -> ScenarioArtifacts:
     seed = folder / "seed_data"
     domain: dict[EntityName, list] = {}
     for path in sorted((seed / "domain").glob("*.jsonl")):
@@ -212,9 +215,8 @@ def _read_scenario(folder: Path) -> ScenarioArtifacts:
             json.loads(line) for line in path.read_bytes().splitlines()
         ]
     return ScenarioArtifacts(
-        scenario=ScenarioSpec.model_validate_json(
-            (folder / "scenario.json").read_bytes()
-        ),
+        scenario=definition,
+        plan=plan,
         task=TaskSpec.model_validate_json((folder / "task.json").read_bytes()),
         verifier=VerifierSpec.model_validate_json(
             (folder / "verifier.json").read_bytes()
@@ -314,23 +316,10 @@ def _check_realized_branch(plan: TaskPlan, item: ScenarioArtifacts) -> None:
         for r in plan.initial_conditions
         if isinstance(r, RecordPresent) and r.role == source.role
     )
-    roles = item.references.get("roles")
-    records = item.references.get("records")
-    record_id = roles.get(source.role) if isinstance(roles, dict) else None
-    if (
-        not isinstance(record_id, str)
-        or not isinstance(records, dict)
-        or records.get(source.role) != {"entity": record.entity, "id": record_id}
-    ):
-        raise ValueError(f"Invalid realized branch record for {plan.id!r}")
-    rows = [
-        row
-        for row in item.domain_rows.get(record.entity, [])
-        if row.get("id") == record_id
-    ]
-    if len(rows) != 1 or source.field not in rows[0]:
+    row = bound_record(record, item.references, item.domain_rows)
+    if source.field not in row:
         raise ValueError(f"Missing realized branch source for {plan.id!r}")
-    expected = RealizedBranch.from_effect(effect, rows[0][source.field])
+    expected = RealizedBranch.from_effect(effect, row[source.field])
     if digest_json(branch.model_dump(mode="json")) != digest_json(
         expected.model_dump(mode="json")
     ):
@@ -383,7 +372,14 @@ def _load_contents(
     validate_rules(report.chronology, world.domain)
     scenarios = {}
     for key in manifest.scenario_ids if scenario_id is None else [scenario_id]:
-        item = _read_scenario(root / "scenarios" / key)
+        folder = root / "scenarios" / key
+        definition = ScenarioSpec.model_validate_json(
+            (folder / "scenario.json").read_bytes()
+        )
+        plan = plan_index.get((definition.family_id, definition.task_plan_id))
+        if plan is None:
+            raise ValueError(f"Scenario {key!r} references an unknown task plan")
+        item = _read_scenario(folder, definition, plan)
         if background is not None:
             for entity, shared_rows in background.domain_rows.items():
                 by_id = {
@@ -395,14 +391,11 @@ def _load_contents(
                     raise ValueError(
                         f"Scenario {key} differs from the shared background for {entity}"
                     )
-        definition = item.scenario
         task = item.task
-        plan = plan_index.get((definition.family_id, definition.task_plan_id))
         if (
             definition.id != key
             or task.scenario_id != key
             or definition.world_revision != manifest.world_revision
-            or plan is None
             or (task.family_id, task.task_plan_id)
             != (definition.family_id, definition.task_plan_id)
             or item.verifier.provider not in manifest.provider_versions
@@ -431,6 +424,9 @@ def _load_contents(
                 f"Email grading differs from the published task plan for {key!r}"
             )
         _check_realized_branch(plan, item)
+        check_seeded_initial_state(
+            item, world.domain, item.domain_rows, item.provider_seed
+        )
         if [rule.model_dump_json() for rule in definition.chronology] != [
             rule.model_dump_json() for rule in report.chronology
         ]:

@@ -188,6 +188,7 @@ def test_new_email_plan_scores_standalone_answer_through_real_mailbox(
     menu = FamilyMenu(contracts, family)
     choice = PlanChoice(
         goal="Tell the requester the order status.",
+        initial_state_checks=[],
         action=action,
         recipient_from="gmail_1_primary.sender",
         value_from="record_1.status",
@@ -549,7 +550,7 @@ def test_relocated_bundle_replays_and_isolates_thread_replies(
 
 
 @pytest.mark.parametrize("date_format", ["date", "datetime"])
-def test_declared_chronology_generation_and_offline_republication(
+def test_plan_checks_during_generation_and_offline_replay(
     reviewed_task_world: Path,
     reviewed_task_plans: Path,
     tmp_path: Path,
@@ -557,162 +558,119 @@ def test_declared_chronology_generation_and_offline_republication(
     date_format: str,
 ):
     import json
-    from datetime import datetime
+    import shutil
     from agent_world_studio import revalidate_scenarios
-    from agent_world_studio.artifacts import digest_json, hash_file
+    from agent_world_studio.artifacts import artifact_revision, hash_file, write_json
     from agent_world_studio.cli import main
     from agent_world_studio.generation.state import generate_scenarios
     from agent_world_studio.llm.client import InvalidModelResponse
-    from agent_world_studio.runtime.bundle import (
-        begin_bundle,
-        publish_bundle,
-        write_scenario,
-    )
+    from agent_world_studio.scenarios import InfeasibleScenario
 
-    rule = {
-        "id": "paid_booked_before_today",
-        "entity": "orders",
-        "when": {"field": "status", "equals": "paid"},
-        "date_field": "note",
-        "relation": "before_clock_date",
+    plans = shutil.copytree(reviewed_task_plans, tmp_path / "plans")
+    task_data = json.loads((plans / "tasks.json").read_bytes())
+    check = {
+        "reason": "The booking date on a paid order must precede the task date",
+        "when": {"source": {"role": "order", "field": "status"}, "equals": "paid"},
+        "left": {"role": "order", "field": "note"},
+        "op": "lt",
+        "right": {"type": "scenario_date", "format": date_format},
     }
-    if date_format == "datetime":
-        rule["format"] = date_format
-    config = tomllib.loads(
-        (FIXTURES.parents[1] / "configs/examples/example.toml").read_text(
-            encoding="utf-8"
-        )
-    )
-    config["scenarios"] = {"variants_per_plan": 2}
-    original_config = tmp_path / "baseline.toml"
-    original_config.write_text(tomli_w.dumps(config))
-    config["scenarios"]["chronology"] = [rule]
-    ruled_config = tmp_path / "reviewed.toml"
-    ruled_config.write_text(tomli_w.dumps(config))
+    for family in task_data["families"]:
+        if family["id"] in {"dispatch_notes", "dispatch_thread_reply"}:
+            family["plans"][0]["initial_state_checks"] = [check]
+    write_json(plans / "tasks.json", task_data)
+    manifest = json.loads((plans / "manifest.json").read_bytes())
+    manifest["artifact_hashes"]["tasks.json"] = hash_file(plans / "tasks.json")
+    manifest["task_plans_revision"] = artifact_revision(manifest["artifact_hashes"])
+    write_json(plans / "manifest.json", manifest)
 
     class Dated(FixtureGenerator):
         async def generate(self, *, response_model, validation_context, **settings):
-            content = await super().generate(
-                response_model=response_model,
-                validation_context=validation_context,
-                **settings,
-            )
-            if response_model is not ScenarioContent:
-                return content
+            if (
+                response_model is not ScenarioContent
+                or not validation_context.plan.initial_state_checks
+            ):
+                return await super().generate(
+                    response_model=response_model,
+                    validation_context=validation_context,
+                    **settings,
+                )
+            assert check["reason"] in settings["user_prompt"]
+            assert "scenario_clock" in settings["user_prompt"]
             if "dispatch_thread_reply_001-v002" in settings["user_prompt"]:
                 raise InvalidModelResponse("model rejected one case")
-            if rule["id"] in settings["user_prompt"]:
-                assert "scenario_clock" in settings["user_prompt"]
-                assert "before_clock_date" in settings["user_prompt"]
-            layout = validation_context.layout
-            content.records["order"].pop("note")
-            offset = 1 if layout.branch and not layout.branch.matches else -1
-            values = content.model_dump()
-            values["sampling"] = [
+            branch = validation_context.layout.branch
+            offset = 1 if branch else -1
+            return response_model.model_validate(
                 {
-                    "name": "booked",
-                    "type": "date",
-                    "minimum": offset,
-                    "maximum": offset,
-                    "bindings": [
-                        {"role": "order", "field": "note", "format": date_format}
+                    "records": {
+                        "order": {"status": branch.current_value if branch else "paid"},
+                        "_related_customers": {"name": "Nora Campos"},
+                    },
+                    "evidence": {
+                        role: f"Use {role} entrance"
+                        for role in validation_context.evidence_roles
+                    },
+                    "sampling": [
+                        {
+                            "type": "date",
+                            "name": "booked",
+                            "minimum": offset,
+                            "maximum": offset,
+                            "bindings": [
+                                {
+                                    "role": "order",
+                                    "field": "note",
+                                    "format": date_format,
+                                }
+                            ],
+                        }
                     ],
-                }
-            ]
-            return response_model.model_validate(values, context=validation_context)
-
-    def generate(config_path, name):
-        return asyncio.run(
-            generate_scenarios(
-                world_path=reviewed_task_world,
-                plans_path=reviewed_task_plans,
-                config=config_path,
-                output_dir=tmp_path / name,
-                generator=Dated(),
+                },
+                context=validation_context,
             )
+
+    original = asyncio.run(
+        generate_scenarios(
+            world_path=reviewed_task_world,
+            plans_path=plans,
+            config=FIXTURES.parents[1] / "configs/examples/example.toml",
+            output_dir=tmp_path / "original",
+            generator=Dated(),
         )
-
-    generated = load_bundle(generate(original_config, "generated"))
-    original = begin_bundle(
-        world_path=reviewed_task_world,
-        plans_path=reviewed_task_plans,
-        output_dir=tmp_path / "legacy_source",
     )
-    legacy_clock = datetime.fromisoformat("2027-02-11T12:00:00+00:00")
-    for key in generated.manifest.scenario_ids:
-        item = generated.scenario(key)
-        if key == "dispatch_thread_reply_001-v001":
-            # Legacy bundles can carry their own clock solely in the native seed.
-            item.provider_seed["meta"]["current_time"] = legacy_clock.isoformat()
-            item.scenario.state_revision = digest_json(
-                {
-                    "domain": item.domain_rows,
-                    "provider": item.provider_seed,
-                    "references": item.references,
-                }
-            )
-            item.validation_report = validate_replays(generated.world, item)
-        write_scenario(original, item)
-    publish_bundle(original, generated.report)
+    source = load_bundle(original)
+    assert (
+        source.report.attempted,
+        source.report.accepted,
+        source.report.rejected,
+    ) == (6, 4, 2)
+    assert check["reason"] in source.report.rejections["dispatch_note_001-v002"]
+    assert (
+        source.report.rejections["dispatch_thread_reply_001-v002"]
+        == "model rejected one case"
+    )
+    assert "dispatch_note_001-v001" in source.manifest.scenario_ids
+    proof = source.scenario("dispatch_thread_reply_001-v001")
+    assert proof.plan.initial_state_checks[0].reason == check["reason"]
+    assert proof.scenario.clock is not None
     snapshot = {
         p.relative_to(original): hash_file(p)
         for p in original.rglob("*")
         if p.is_file()
     }
-    source = load_bundle(original)
-    assert source.report.accepted == 5 and source.report.rejected == 1
-    direct = load_bundle(generate(ruled_config, "generated_with_rule"))
+
     target = tmp_path / "reviewed"
-    main(
-        [
-            "revalidate-scenarios",
-            "--bundle",
-            str(original),
-            "--config",
-            str(ruled_config),
-            "--output",
-            str(target),
-        ]
-    )
+    main(["revalidate-scenarios", "--bundle", str(original), "--output", str(target)])
     assert json.loads(capsys.readouterr().out)["output"] == str(target)
     reviewed = load_bundle(target)
-    assert reviewed.manifest.scenario_ids == direct.manifest.scenario_ids
-    assert reviewed.report.rejections == direct.report.rejections
-    assert (
-        reviewed.report.attempted,
-        reviewed.report.accepted,
-        reviewed.report.rejected,
-    ) == (6, 4, 2)
     assert reviewed.report.source_bundle_revision == source.manifest.bundle_revision
-    assert (
-        reviewed.report.prompt_versions,
-        reviewed.report.model_versions,
-        reviewed.report.seed,
-        reviewed.report.generation,
-    ) == (
-        source.report.prompt_versions,
-        source.report.model_versions,
-        source.report.seed,
-        source.report.generation,
-    )
-    required = (
-        "an ISO date"
-        if date_format == "date"
-        else "a timezone-aware ISO timestamp with a UTC date"
-    )
-    assert (
-        f"expected {required} before"
-        in reviewed.report.rejections["dispatch_note_001-v002"]
-    )
-    proof = reviewed.scenario(
-        "dispatch_thread_reply_001-v001"
-    ).validation_report.chronology[0]
-    assert proof.rule_id == rule["id"] and proof.observed_date < proof.clock_date
-    assert proof.clock_date == legacy_clock.date()
-    assert (
-        reviewed.scenario("dispatch_thread_reply_001-v001").scenario.clock
-        == legacy_clock
-    )
+    assert reviewed.manifest.scenario_ids == source.manifest.scenario_ids
+    assert reviewed.report.rejections == source.report.rejections
+    assert reviewed.report.generation == source.report.generation
+    assert reviewed.report.prompt_versions == source.report.prompt_versions
+    assert reviewed.report.model_versions == source.report.model_versions
+    assert reviewed.report.seed == source.report.seed
     main(["validate", "--bundle", str(target)])
     assert json.loads(capsys.readouterr().out)["replayed"] == 4
     assert {
@@ -720,25 +678,12 @@ def test_declared_chronology_generation_and_offline_republication(
         for p in original.rglob("*")
         if p.is_file()
     } == snapshot
-    successor = revalidate_scenarios(
-        bundle_path=target, config=original_config, output_dir=tmp_path / "successor"
-    )
-    updated = load_bundle(successor).report
-    assert (
-        updated.chronology == reviewed.report.chronology
-        and updated.rejections == reviewed.report.rejections
-    )
-    assert updated.source_bundle_revision == reviewed.manifest.bundle_revision
-    config["scenarios"]["chronology"][0]["when"]["equals"] = "shipped"
-    ruled_config.write_text(tomli_w.dumps(config))
-    with pytest.raises(ValueError, match="cannot be replaced"):
-        revalidate_scenarios(
-            bundle_path=target, config=ruled_config, output_dir=tmp_path / "weakened"
-        )
     with pytest.raises(ValueError, match="outside"):
-        revalidate_scenarios(
-            bundle_path=original, config=ruled_config, output_dir=original / "nested"
-        )
+        revalidate_scenarios(bundle_path=original, output_dir=original / "nested")
+
+    proof.provider_seed["meta"]["current_time"] = "2030-01-01T00:00:00Z"
+    with pytest.raises(InfeasibleScenario, match="provider clock"):
+        validate_replays(source.world, proof)
 
 
 @pytest.mark.parametrize("concurrency", [1, 2])

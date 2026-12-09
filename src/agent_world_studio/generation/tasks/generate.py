@@ -17,7 +17,7 @@ from pydantic import (
 )
 
 from ...artifacts import artifact_revision, check_new_output, hash_file, write_json
-from ...config import WorldConfig, parse_world_config
+from ...config import WorldConfig, parse_workflow_config
 from ...llm.client import (
     InvalidModelResponse,
     OpenAICompatibleGenerator,
@@ -427,16 +427,22 @@ async def _generate(
 
 async def generate_tasks(
     *,
-    world_path: str | Path,
+    world_path: str | Path | None = None,
     config: str | Path,
-    output_dir: str | Path,
+    output_dir: str | Path | None = None,
     generator: StructuredGenerator | None = None,
 ) -> Path:
-    world = load_world(world_path)
+    config_path = Path(config)
+    workflow = parse_workflow_config(config_path.read_bytes())
+    settings = workflow.world_config()
+    layout = workflow.layout(config_path)
+    source = Path(world_path) if world_path is not None else layout.world
+    world = load_world(source)
     require_runtime_validation(world)
-    settings = parse_world_config(Path(config).read_bytes())
     model = settings.generation.model_for("tasks")
-    output = check_new_output(Path(output_dir), [Path(world_path)])
+    output = check_new_output(
+        Path(output_dir) if output_dir is not None else layout.task_plans, [source]
+    )
     report = TaskPlanReport(
         world_id=world.manifest.world_id,
         world_revision=world.manifest.world_revision,

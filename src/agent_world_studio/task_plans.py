@@ -2,7 +2,16 @@
 
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, JsonValue, field_validator, model_validator
+from pydantic import (
+    Field,
+    JsonValue,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
 from .models import (
     ContractModel,
@@ -35,6 +44,27 @@ Condition = Annotated[RecordPresent | EvidencePresent, Field(discriminator="type
 class ValueSource(ContractModel):
     role: FieldName
     field: FieldName
+
+
+Scalar = StrictStr | StrictInt | StrictFloat | StrictBool
+
+
+class ScenarioDate(ContractModel):
+    type: Literal["scenario_date"]
+    format: Literal["date", "datetime"] = "date"
+
+
+class FieldMatch(ContractModel):
+    source: ValueSource
+    equals: Scalar
+
+
+class InitialStateCheck(ContractModel):
+    reason: NonBlankText
+    when: FieldMatch | None = None
+    left: ValueSource
+    op: Literal["eq", "lt", "le", "gt", "ge"]
+    right: ValueSource | ScenarioDate | Scalar
 
 
 class ValueCondition(ContractModel):
@@ -123,6 +153,7 @@ class TaskPlan(ContractModel):
     target_capabilities: Annotated[list[NonBlankText], Field(min_length=1)]
     difficulty_target: Literal["easy", "medium", "hard"]
     initial_conditions: Annotated[list[Condition], Field(min_length=1)]
+    initial_state_checks: list[InitialStateCheck] = Field(default_factory=list)
     required_tool_ids: Annotated[list[NonBlankText], Field(min_length=1)]
     allowed_tool_ids: Annotated[list[NonBlankText], Field(min_length=1)]
     outcome_intents: Annotated[list[Outcome], Field(min_length=1)]

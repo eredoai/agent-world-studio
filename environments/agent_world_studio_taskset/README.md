@@ -21,17 +21,17 @@ Once the fixture prints its listening address, run the two controls in a second 
 ```sh
 atlas_eval() {
   uv run --locked --package agent-world-studio-taskset vf-run agent-world-studio-taskset \
-    --env.taskset.world_path outputs/bundles/atlas \
+    --env.taskset.world_path outputs/atlas/bundles/default \
     --env.agent.harness.id null --env.agent.runtime.type subprocess \
     --env.agent.max_turns 6 --env.timeout.episode 300 \
     --client.type eval --client.api_key_var EVAL_API_KEY \
-    -r 1 -o outputs/evaluations/atlas "$@"
+    -r 1 -o outputs/atlas/eval "$@"
 }
 atlas_eval -m scripted --client.base_url http://127.0.0.1:18731/v1 --run.dir atlas-reference
 atlas_eval -m no-op --client.base_url http://127.0.0.1:18731/v1 --run.dir atlas-no-op
 ```
 
-Each run writes `traces.jsonl` and `configs/resolved/run.json` under `outputs/evaluations/atlas/<run-dir>/`. Allow enough turns for each reference trajectory and its final response. The reference control should finish with `studio=1` and the no-op with `studio=0`. Check the episode's `ok` and `errors` fields to distinguish a completed no-op from a failed model request.
+Each run writes `traces.jsonl` and `configs/resolved/run.json` under `outputs/atlas/eval/<run-dir>/`. Allow enough turns for each reference trajectory and its final response. The reference control should finish with `studio=1` and the no-op with `studio=0`. Check the episode's `ok` and `errors` fields to distinguish a completed no-op from a failed model request.
 
 ## Live model
 

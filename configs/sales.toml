@@ -1,4 +1,4 @@
-bundle = "../outputs/bundles/sales"
+output_dir = "../outputs/sales"
 
 [business]
 name = "Fieldstone Sales"
@@ -76,4 +76,3 @@ backend = "python"
 # model = "scripted"
 # base_url = "http://127.0.0.1:18731/v1"
 # max_turns = 3
-# output_dir = "../outputs/evaluations/sales"

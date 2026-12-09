@@ -91,8 +91,8 @@ def native_clock(provider: str, seed: JsonObject) -> datetime | None:
     return moment.astimezone(UTC)
 
 
-def _calendar_date(value: str, rule: ChronologyRule) -> date:
-    if rule.format == "datetime":
+def calendar_date(value: str, date_format: Literal["date", "datetime"]) -> date:
+    if date_format == "datetime":
         moment = datetime.fromisoformat(value)
         if moment.utcoffset() is None:
             raise ValueError("Timestamp needs a timezone offset")
@@ -135,7 +135,7 @@ def check_chronology(
             if not isinstance(value, str):
                 raise ChronologyViolation(description)
             try:
-                observed = _calendar_date(value, rule)
+                observed = calendar_date(value, rule.format)
             except (ValueError, OverflowError) as error:
                 raise ChronologyViolation(description) from error
             if observed >= today:

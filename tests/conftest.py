@@ -174,7 +174,7 @@ def generated_bundle(
         )
     )
     config["scenarios"] = {"variants_per_plan": 2}
-    config["bundle"] = "bundle"
+    config["output_dir"] = "workflow"
     config_path = root / "world.toml"
     config_path.write_text(tomli_w.dumps(config))
     published = asyncio.run(
@@ -185,5 +185,5 @@ def generated_bundle(
             generator=FixtureGenerator(),
         )
     )
-    assert published == root / "bundle"
+    assert published == root / "workflow/bundles/default"
     return published.rename(root / "published")

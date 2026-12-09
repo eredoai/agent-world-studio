@@ -121,8 +121,7 @@ def write_world_config(
         "api_key_env": "GENERATION_API_KEY",
         "temperature": 0.2,
     }
-    if output is not None:
-        config["run"] = {"output": str(output)}
+    config["output_dir"] = str(output) if output is not None else "outputs"
     path.write_text(tomli_w.dumps(config), encoding="utf-8")
     return path
 
@@ -211,7 +210,7 @@ def test_two_businesses_generate_distinct_service_plans(tmp_path: Path) -> None:
         )
         output = asyncio.run(generate_world(config=config, generator=generator))
 
-        assert output == tmp_path / example
+        assert output == tmp_path / example / "world"
         company = CompanySpec.model_validate_json(
             (output / "company.json").read_bytes()
         )
@@ -655,6 +654,7 @@ def retail_task_replies() -> dict[type[BaseModel], JsonObject]:
         },
         ProposedPlan: {
             "goal": "Record the customer's return handling instructions.",
+            "initial_state_checks": [],
             "action": "update_record_1.handling_note",
             "value_from": "gmail_1_primary.content",
         },
@@ -699,6 +699,7 @@ def test_unified_bundle_publishes_and_revalidates_a_creation_and_slack_reply(tmp
     responses[FamilyProposals]["families"][0]["required_services"] = ["chat"]
     responses[ProposedPlan] = {
         "goal": "Open a follow-up return and confirm its status in the discussion.",
+        "initial_state_checks": [],
         "action": "create_returns.create.handling_note",
         "value_from": "slack_1_primary.content",
         "fields_from": {"status": "record_1.status"},
@@ -741,42 +742,29 @@ def test_generated_world_to_replayed_retail_return(tmp_path: Path) -> None:
         load_bundle,
     )
     from agent_world_studio.verification import validate_replays
+    from agent_world_studio.evaluation.config import EvaluationConfig
 
     config, author = retail_returns_inputs(tmp_path)
     settings = tomllib.loads(config.read_text(encoding="utf-8"))
-    settings["bundle"] = "unified"
+    settings["output_dir"] = "staged"
     settings["evaluation"] = {
         "backend": "verifiers-v1",
         "model": "scripted",
         "base_url": "https://model.example.test/v1",
-        "output_dir": "results",
     }
     settings["tasks"] = {"families": 1, "plans_per_family": 1}
     settings["scenarios"] = {"variants_per_plan": 1}
     config.write_text(tomli_w.dumps(settings))
     author.task_responses = retail_task_replies()
 
-    world = asyncio.run(
-        generate_world(config=config, output_dir=tmp_path / "world", generator=author)
-    )
+    world = asyncio.run(generate_world(config=config, generator=author))
+    assert world == tmp_path / "staged/world"
     revision = load_world(world).manifest.world_revision
-    plans = asyncio.run(
-        generate_tasks(
-            config=config,
-            world_path=world,
-            output_dir=tmp_path / "plans",
-            generator=author,
-        )
-    )
-    published = asyncio.run(
-        generate_scenarios(
-            config=config,
-            world_path=world,
-            plans_path=plans,
-            output_dir=tmp_path / "bundle",
-            generator=author,
-        )
-    )
+    plans = asyncio.run(generate_tasks(config=config, generator=author))
+    assert plans == tmp_path / "staged/task_plans"
+    published = asyncio.run(generate_scenarios(config=config, generator=author))
+    assert published == tmp_path / "staged/bundles/default"
+    assert EvaluationConfig.load(config, {}).bundle == published
     bundle = load_bundle(published)
     assert bundle.manifest.world_revision == revision
     assert bundle.manifest.scenario_ids == ["return_notes_001-v001"]
@@ -794,6 +782,33 @@ def test_generated_world_to_replayed_retail_return(tmp_path: Path) -> None:
         "unrelated_mutation": 0,
     }
 
+    settings["scenarios"]["variants_per_plan"] = 2
+    config.write_text(tomli_w.dumps(settings))
+    second = asyncio.run(
+        generate_scenarios(config=config, bundle_name="experiment", generator=author)
+    )
+    assert second == tmp_path / "staged/bundles/experiment"
+    other = load_bundle(second)
+    assert other.manifest.scenario_ids == [
+        "return_notes_001-v001",
+        "return_notes_001-v002",
+    ]
+    assert other.manifest.world_revision == revision
+    assert other.manifest.task_plans_revision == bundle.manifest.task_plans_revision
+    assert load_bundle(published).manifest == bundle.manifest
+    with pytest.raises(ValueError, match="Multiple bundles.*--bundle"):
+        EvaluationConfig.load(config, {})
+    selected = EvaluationConfig.load(config, {"bundle": second})
+    assert selected.bundle == second and selected.output_dir == tmp_path / "staged/eval"
+    with pytest.raises(FileExistsError):
+        asyncio.run(
+            generate_scenarios(
+                config=config, bundle_name="experiment", generator=author
+            )
+        )
+
+    settings["scenarios"]["variants_per_plan"] = 1
+    settings["output_dir"] = "unified"
     settings["evaluation"]["backend"] = "inspect-ai"
     config.write_text(tomli_w.dumps(settings))
     original = config.read_bytes()
@@ -804,14 +819,14 @@ def test_generated_world_to_replayed_retail_return(tmp_path: Path) -> None:
         generated.world.manifest.input_hashes == load_world(world).manifest.input_hashes
     )
     for name in ("tools.json", "domain_model.json"):
-        assert (tmp_path / "unified.run/world" / name).read_bytes() == (
+        assert (tmp_path / "unified/world" / name).read_bytes() == (
             world / name
         ).read_bytes()
-    assert unified == tmp_path / "unified"
-    assert (tmp_path / "unified.run/config.toml").read_bytes() == original
+    assert unified == tmp_path / "unified/bundles/default"
+    assert (tmp_path / "unified/generation/config.toml").read_bytes() == original
     assert generated.manifest == bundle.manifest
     assert json.loads(
-        (tmp_path / "unified.run/generation_status.json").read_bytes()
+        (tmp_path / "unified/generation/generation_status.json").read_bytes()
     ) == {
         "stage": "scenarios",
         "status": "succeeded",
@@ -825,7 +840,7 @@ def test_generate_cli_publishes_from_its_config_snapshot(tmp_path, monkeypatch, 
 
     config, author = retail_returns_inputs(tmp_path)
     settings = tomllib.loads(config.read_text())
-    settings["bundle"] = "published"
+    settings["output_dir"] = "published"
     settings["tasks"] = {"families": 1, "plans_per_family": 1}
     settings["scenarios"] = {"variants_per_plan": 1}
     config.write_text(tomli_w.dumps(settings))
@@ -852,18 +867,18 @@ def test_unified_generation_preserves_world_when_task_planning_fails(tmp_path):
 
     config, author = retail_returns_inputs(tmp_path)
     author.task_responses[FamilyProposals] = {"families": []}
-    bundle = tmp_path / "bundle"
-    run = tmp_path / "bundle.run"
+    run = tmp_path / "workflow"
+    bundle = run / "bundles/default"
     with pytest.raises(ValueError, match="Propose exactly"):
-        generate(config=config, output_dir=bundle, generator=author)
+        generate(config=config, output_dir=run, generator=author)
 
     manifest = load_world(run / "world").manifest
     assert manifest.status == "passed"
     assert not bundle.exists()
-    status = json.loads((run / "generation_status.json").read_bytes())
+    status = json.loads((run / "generation/generation_status.json").read_bytes())
     assert (status["stage"], status["status"]) == ("task_plans", "failed")
     with pytest.raises(FileExistsError):
-        generate(config=config, output_dir=bundle, generator=author)
+        generate(config=config, output_dir=run, generator=author)
 
 
 def test_cancelled_world_generation_records_terminal_state(tmp_path: Path) -> None:

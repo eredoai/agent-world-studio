@@ -7,6 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from ...artifacts import artifact_revision
+from ...initial_state import validate_initial_state_checks
 from ...models import (
     DomainField,
     EnumField,
@@ -106,6 +107,7 @@ def check_plan(
     _require_known(
         [r.entity for r in records.values()], set(domain.entities), "entities"
     )
+    validate_initial_state_checks(plan, domain)
     _require_known(
         family.required_entities,
         {r.entity for r in records.values()},

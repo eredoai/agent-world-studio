@@ -2,6 +2,7 @@
 
 from ..app_providers.contracts import ToolFailure
 from ..chronology import check_chronology, validate_rules
+from ..initial_state import check_seeded_initial_state
 from ..models import JsonObject
 from ..runtime.session import WorldSession
 from ..runtime.world import WorldDefinition
@@ -59,6 +60,9 @@ def validate_replays(
             initial = session.state()
             if baseline is None:
                 baseline = initial
+                check_seeded_initial_state(
+                    artifacts, world.domain, initial["domain"], initial["provider"]
+                )
                 chronology = check_chronology(
                     artifacts.scenario.chronology,
                     artifacts.scenario.clock,
