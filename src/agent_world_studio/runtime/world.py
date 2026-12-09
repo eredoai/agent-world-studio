@@ -150,6 +150,7 @@ def load_world(path: str | Path) -> WorldDefinition:
         ServicesSpec.model_validate_json(artifacts["services.json"]),
         config,
         paginate_search=manifest.format_version >= 2,
+        inline_inputs=manifest.format_version >= 3,
     )
     catalog = ToolCatalog.model_validate_json(artifacts["tools.json"])
     return WorldDefinition(manifest, company, runtime, catalog)

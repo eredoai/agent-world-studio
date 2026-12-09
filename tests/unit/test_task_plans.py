@@ -377,6 +377,8 @@ def test_concurrent_task_proposals_repair_a_workflow_collision(
     tmp_path, reviewed_task_world, task_plans
 ):
     import asyncio
+    from io import StringIO
+    from agent_world_studio.generation.progress import console_progress
     from agent_world_studio.generation.tasks import generate_tasks, validate_tasks
     from agent_world_studio.generation.tasks.generate import FamilyProposals
     from agent_world_studio.task_plans import TaskPlanReport
@@ -431,13 +433,22 @@ def test_concurrent_task_proposals_repair_a_workflow_collision(
             return result
 
     generator = Generator()
-    output = asyncio.run(
-        generate_tasks(
-            world_path=reviewed_task_world,
-            config=path,
-            output_dir=tmp_path / "plans",
-            generator=generator,
+    logs = StringIO()
+    with console_progress(logs) as progress:
+        output = asyncio.run(
+            generate_tasks(
+                world_path=reviewed_task_world,
+                config=path,
+                output_dir=tmp_path / "plans",
+                generator=generator,
+                progress=progress,
+            )
         )
+    assert logs.getvalue().count("Started retrying task plan ") == 1
+    assert "Task plans: 2 | Families: 2 | Rejected proposals: 1" in logs.getvalue()
+    assert (
+        f"Finished retrying task plan {generator.first_proposals[1]}_001"
+        in logs.getvalue()
     )
     saved = validate_tasks(world_path=reviewed_task_world, plans_path=output)
     assert [family.id for family in saved.families] == generator.first_proposals

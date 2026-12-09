@@ -3,6 +3,7 @@
 import asyncio
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AsyncExitStack, nullcontext
 from dataclasses import dataclass
 from itertools import batched
 from pathlib import Path
@@ -51,6 +52,7 @@ from ...verification import validate_replays
 from ...verification.email import email_body_matches
 from ...verification.slack import slack_messages
 from .. import gather_batch
+from ..progress import StageProgress, generation_stage
 from ..tasks.validation import load_task_plans, resolve_policies
 from ..verifiers import compile_verifier
 from .applications import build_evidence, gmail_sender_bindings, validate_evidence
@@ -98,257 +100,278 @@ async def _scenario(
     report: BundleValidationReport,
     replay_pool: ThreadPoolExecutor | None = None,
     background: WorldBackground | None = None,
+    progress: StageProgress = nullcontext,
 ) -> ScenarioArtifacts:
     scenario_id = f"{plan.id}-v{variant:03}"
-    policies = resolve_policies(world, plan)
-    effects = plan.writes
-    if not effects:
-        raise InfeasibleScenario("The verifier needs a substantive write outcome")
-    effect = effects[0]
-    decision = next((step for step in effects if step.condition is not None), None)
-    seed = f"{report.seed}:{world.manifest.world_revision}:{scenario_id}"
-    sample = Random(seed)
-    parameters = {
-        param.name: sample.choice(param.values)
-        if isinstance(param, CategoryParameter)
-        else sample.randint(param.min, param.max)
-        for param in family.parameter_definitions
-    }
-    layout = layout_for(world.domain, plan)
-    historical_days = (
-        (world.company.scale.historical_days or 1) if world.company.scale else 1
-    )
-    clock = scenario_time(seed, historical_days)
-    if decision is not None:
-        layout.branch = plan_branch(
-            world.domain, layout.entities, decision, variant, seed
+    with progress(f"generating initial state for {scenario_id}"):
+        policies = resolve_policies(world, plan)
+        effects = plan.writes
+        if not effects:
+            raise InfeasibleScenario("The verifier needs a substantive write outcome")
+        effect = effects[0]
+        decision = next((step for step in effects if step.condition is not None), None)
+        seed = f"{report.seed}:{world.manifest.world_revision}:{scenario_id}"
+        sample = Random(seed)
+        parameters = {
+            param.name: sample.choice(param.values)
+            if isinstance(param, CategoryParameter)
+            else sample.randint(param.min, param.max)
+            for param in family.parameter_definitions
+        }
+        layout = layout_for(world.domain, plan)
+        historical_days = (
+            (world.company.scale.historical_days or 1) if world.company.scale else 1
         )
-    evidence = [
-        item for item in plan.initial_conditions if isinstance(item, EvidencePresent)
-    ]
-    field_specs = {
-        role: {
-            k: v.model_dump(mode="json")
-            for k, v in world.domain.entities[entity].fields.items()
-            if v.type != "reference"
-        }
-        for role, entity in layout.entities.items()
-    }
-    prompt = render_prompt(
-        __package__,
-        "content.jinja2",
-        context={
-            "scenario_id": scenario_id,
-            "seed": report.seed,
-            "parameters": parameters,
-            "company": world.company.name,
-            "scale": world.company.scale.model_dump() if world.company.scale else {},
-            "family": family.description,
-            "task": plan.model_dump(mode="json"),
-            "fields_by_role": field_specs,
-            "scenario_clock": clock.isoformat(),
-            "evidence_roles": [x.role for x in evidence],
-            "variant_branch": layout.branch.model_dump(mode="json")
-            if layout.branch
-            else None,
-        },
-        response_model=ScenarioContent,
-    )
-    report.prompt_versions["state"] = prompt.revision
-    content = await generator.generate(
-        system_prompt=prompt.system,
-        user_prompt=prompt.user,
-        response_model=ScenarioContent,
-        settings=config.generation.model_for("state"),
-        validation_context=ContentRequest(
-            world.domain,
-            layout,
-            {x.role for x in evidence},
-            plan,
-            seed,
-            variant,
-            historical_days,
-        ),
-    )
-    materialized = content._materialized
-    rows, ids, facts = materialized.rows, materialized.ids, materialized.facts
-    if background is not None:
-        for entity, records in background.domain_rows.items():
-            rows.setdefault(entity, []).extend(records)
-    provider = next(iter(world.manifest.provider_versions))
-    sender_bindings = gmail_sender_bindings(
-        world.domain, layout.entities, facts, world.services, evidence
-    )
-    distractor_id = stable_id(seed, "_distractor")
-    other_channel = (
-        f"C{distractor_id[:10]}" if isinstance(effect, SlackPosted) else None
-    )
-    provider_seed, signals = build_evidence(
-        provider,
-        world.services,
-        evidence,
-        materialized.evidence,
-        ids,
-        seed,
-        historical_days=historical_days,
-        sender_bindings=sender_bindings,
-        background=background,
-        unrelated_slack_channel=other_channel,
-        unrelated_message_id=distractor_id
-        if isinstance(effect, ResponseSent) and effect.reply_to_role
-        else None,
-    )
-    thread_timestamps = {}
-    if any(isinstance(step, SlackPosted) for step in effects):
-        thread_timestamps = {
-            m["channel_id"]: m["ts"]
-            for m in slack_messages(provider_seed["slack"], provider)
-        }
-    verifier = compile_verifier(
-        effect,
-        additional=tuple(effects[1:]),
-        thread_timestamps=thread_timestamps,
-        ordering=tuple(date_ordering(content.sampling, layout.entities, ids, effects)),
-        provider=provider,
-        entities=layout.entities,
-        ids=ids,
-        facts={**facts, **signals},
-        rows=rows,
-        references=layout.references,
-        policies=policies,
-    )
-    target = verifier.assertions[0]
-    assert isinstance(target, (FieldEquals, EmailSent, SlackMessageAdded, NewRecord))
-    if isinstance(target, FieldEquals):
-        expected = target.expected
-    elif isinstance(target, SlackMessageAdded):
-        expected = target.text
-    elif isinstance(target, NewRecord):
-        expected = target.values[effect.field]
-    else:
-        expected = target.body
-    current = (
-        facts[effect.role].get(effect.field)
-        if isinstance(effect, FieldChanged)
-        else None
-    )
-    negative_prompt = render_prompt(
-        "agent_world_studio.generation.verifiers",
-        "negative.jinja2",
-        context={
-            "instruction": plan.instruction_template,
-            "required_value": expected,
-            "current_value": current,
-            "family": family.description,
-        },
-        response_model=NegativeCase,
-    )
-    report.prompt_versions["verifiers"] = negative_prompt.revision
-    negative = await generator.generate(
-        system_prompt=negative_prompt.system,
-        user_prompt=negative_prompt.user,
-        settings=config.generation.model_for("verifiers"),
-        response_model=NegativeCase,
-        validation_context=NegativeRequest(
-            expected,
-            current,
-            target.body_match if isinstance(target, EmailSent) else "exact",
-        ),
-    )
-    public_ids = {req.role: ids[req.role] for req in plan.initial_conditions}
-    app_names = {svc.id: svc.app for svc in world.services.services}
-    task = render_task(
-        plan=plan,
-        family_id=family.id,
-        scenario_id=scenario_id,
-        public_ids=public_ids,
-        app_names=app_names,
-        policies=policies,
-    )
-    references = {
-        "roles": dict(ids),
-        "records": {
-            role: {"entity": entity, "id": ids[role]}
-            for role, entity in layout.entities.items()
-        },
-        "applications": {
-            req.role: {
-                "service_id": req.service_id,
-                "resource": "gmail_message"
-                if app_names[req.service_id] == "gmail"
-                else "slack_channel",
-                "id": ids[req.role],
-                "subject_id": ids[req.subject_role],
-                **(
-                    {
-                        "sender_binding": {
-                            "role": req.subject_role,
-                            "id": ids[req.subject_role],
-                            "field": "email",
-                        }
-                    }
-                    if req.role in sender_bindings
-                    else {}
-                ),
+        clock = scenario_time(seed, historical_days)
+        if decision is not None:
+            layout.branch = plan_branch(
+                world.domain, layout.entities, decision, variant, seed
+            )
+        evidence = [
+            item
+            for item in plan.initial_conditions
+            if isinstance(item, EvidencePresent)
+        ]
+        field_specs = {
+            role: {
+                k: v.model_dump(mode="json")
+                for k, v in world.domain.entities[entity].fields.items()
+                if v.type != "reference"
             }
-            for req in evidence
-        },
-    }
-    scenario = ScenarioSpec(
-        id=scenario_id,
-        task_plan_id=plan.id,
-        family_id=family.id,
-        world_revision=world.manifest.world_revision,
-        state_revision=digest_json(
-            {"domain": rows, "provider": provider_seed, "references": references}
-        ),
-        verifier_revision=digest_json(verifier.model_dump(mode="json")),
-        parameters=parameters,
-        clock=clock,
-        branch=RealizedBranch.from_effect(
-            decision,
-            facts[decision.condition.source.role][decision.condition.source.field],
+            for role, entity in layout.entities.items()
+        }
+        prompt = render_prompt(
+            __package__,
+            "content.jinja2",
+            context={
+                "scenario_id": scenario_id,
+                "seed": report.seed,
+                "parameters": parameters,
+                "company": world.company.name,
+                "scale": world.company.scale.model_dump()
+                if world.company.scale
+                else {},
+                "family": family.description,
+                "task": plan.model_dump(mode="json"),
+                "fields_by_role": field_specs,
+                "scenario_clock": clock.isoformat(),
+                "evidence_roles": [x.role for x in evidence],
+                "variant_branch": layout.branch.model_dump(mode="json")
+                if layout.branch
+                else None,
+            },
+            response_model=ScenarioContent,
         )
-        if decision is not None
-        else None,
-        sampling=[group.model_dump(mode="json") for group in content.sampling],
-    )
-    with world.open_session(
-        domain_seed=rows,
-        provider_seed=provider_seed,
-        allowed_tool_ids=task.allowed_tool_ids,
-    ) as session:
-        validate_evidence(
-            session, provider, app_names, evidence, signals, ids, plan.required_tool_ids
+        report.prompt_versions["state"] = prompt.revision
+        content = await generator.generate(
+            system_prompt=prompt.system,
+            user_prompt=prompt.user,
+            response_model=ScenarioContent,
+            settings=config.generation.model_for("state"),
+            validation_context=ContentRequest(
+                world.domain,
+                layout,
+                {x.role for x in evidence},
+                plan,
+                seed,
+                variant,
+                historical_days,
+            ),
         )
-        solution = build_solution(
-            world=world,
-            plan=plan,
-            effect=effect,
+        materialized = content._materialized
+        rows, ids, facts = materialized.rows, materialized.ids, materialized.facts
+        if background is not None:
+            for entity, records in background.domain_rows.items():
+                rows.setdefault(entity, []).extend(records)
+        provider = next(iter(world.manifest.provider_versions))
+        sender_bindings = gmail_sender_bindings(
+            world.domain, layout.entities, facts, world.services, evidence
+        )
+        distractor_id = stable_id(seed, "_distractor")
+        other_channel = (
+            f"C{distractor_id[:10]}" if isinstance(effect, SlackPosted) else None
+        )
+        provider_seed, signals = build_evidence(
+            provider,
+            world.services,
+            evidence,
+            materialized.evidence,
+            ids,
+            seed,
+            historical_days=historical_days,
+            sender_bindings=sender_bindings,
+            background=background,
+            unrelated_slack_channel=other_channel,
+            unrelated_message_id=distractor_id
+            if isinstance(effect, ResponseSent) and effect.reply_to_role
+            else None,
+        )
+        thread_timestamps = {}
+        if any(isinstance(step, SlackPosted) for step in effects):
+            thread_timestamps = {
+                m["channel_id"]: m["ts"]
+                for m in slack_messages(provider_seed["slack"], provider)
+            }
+    with progress(f"building the verifier for {scenario_id}"):
+        verifier = compile_verifier(
+            effect,
             additional=tuple(effects[1:]),
-            ids=public_ids,
-            session=session,
-            wrong_value=negative.wrong_value,
-            distractor_id=distractor_id,
-            distractor_thread_ts=thread_timestamps.get(other_channel),
+            thread_timestamps=thread_timestamps,
+            ordering=tuple(
+                date_ordering(content.sampling, layout.entities, ids, effects)
+            ),
+            provider=provider,
+            entities=layout.entities,
+            ids=ids,
+            facts={**facts, **signals},
+            rows=rows,
+            references=layout.references,
+            policies=policies,
         )
-    artifacts = ScenarioArtifacts(
-        plan=plan,
-        scenario=scenario,
-        task=task,
-        domain_rows=rows,
-        provider_seed=provider_seed,
-        references=references,
-        verifier=verifier,
-        reference_solution=solution,
-        validation_report=ScenarioValidationReport(status="unverified"),
-    )
-    if replay_pool is None:
-        artifacts.validation_report = validate_replays(world, artifacts)
-    else:
-        artifacts.validation_report = await asyncio.get_running_loop().run_in_executor(
-            replay_pool, validate_replays, world, artifacts
+        target = verifier.assertions[0]
+        assert isinstance(
+            target, (FieldEquals, EmailSent, SlackMessageAdded, NewRecord)
         )
+        if isinstance(target, FieldEquals):
+            expected = target.expected
+        elif isinstance(target, SlackMessageAdded):
+            expected = target.text
+        elif isinstance(target, NewRecord):
+            expected = target.values[effect.field]
+        else:
+            expected = target.body
+        current = (
+            facts[effect.role].get(effect.field)
+            if isinstance(effect, FieldChanged)
+            else None
+        )
+        negative_prompt = render_prompt(
+            "agent_world_studio.generation.verifiers",
+            "negative.jinja2",
+            context={
+                "instruction": plan.instruction_template,
+                "required_value": expected,
+                "current_value": current,
+                "family": family.description,
+            },
+            response_model=NegativeCase,
+        )
+        report.prompt_versions["verifiers"] = negative_prompt.revision
+        negative = await generator.generate(
+            system_prompt=negative_prompt.system,
+            user_prompt=negative_prompt.user,
+            settings=config.generation.model_for("verifiers"),
+            response_model=NegativeCase,
+            validation_context=NegativeRequest(
+                expected,
+                current,
+                target.body_match if isinstance(target, EmailSent) else "exact",
+            ),
+        )
+    with progress(f"building the reference solution for {scenario_id}"):
+        public_ids = {req.role: ids[req.role] for req in plan.initial_conditions}
+        app_names = {svc.id: svc.app for svc in world.services.services}
+        task = render_task(
+            plan=plan,
+            family_id=family.id,
+            scenario_id=scenario_id,
+            public_ids=public_ids,
+            app_names=app_names,
+            policies=policies,
+        )
+        references = {
+            "roles": dict(ids),
+            "records": {
+                role: {"entity": entity, "id": ids[role]}
+                for role, entity in layout.entities.items()
+            },
+            "applications": {
+                req.role: {
+                    "service_id": req.service_id,
+                    "resource": "gmail_message"
+                    if app_names[req.service_id] == "gmail"
+                    else "slack_channel",
+                    "id": ids[req.role],
+                    "subject_id": ids[req.subject_role],
+                    **(
+                        {
+                            "sender_binding": {
+                                "role": req.subject_role,
+                                "id": ids[req.subject_role],
+                                "field": "email",
+                            }
+                        }
+                        if req.role in sender_bindings
+                        else {}
+                    ),
+                }
+                for req in evidence
+            },
+        }
+        scenario = ScenarioSpec(
+            id=scenario_id,
+            task_plan_id=plan.id,
+            family_id=family.id,
+            world_revision=world.manifest.world_revision,
+            state_revision=digest_json(
+                {"domain": rows, "provider": provider_seed, "references": references}
+            ),
+            verifier_revision=digest_json(verifier.model_dump(mode="json")),
+            parameters=parameters,
+            clock=clock,
+            branch=RealizedBranch.from_effect(
+                decision,
+                facts[decision.condition.source.role][decision.condition.source.field],
+            )
+            if decision is not None
+            else None,
+            sampling=[group.model_dump(mode="json") for group in content.sampling],
+        )
+        with world.open_session(
+            domain_seed=rows,
+            provider_seed=provider_seed,
+            allowed_tool_ids=task.allowed_tool_ids,
+        ) as session:
+            validate_evidence(
+                session,
+                provider,
+                app_names,
+                evidence,
+                signals,
+                ids,
+                plan.required_tool_ids,
+            )
+            solution = build_solution(
+                world=world,
+                plan=plan,
+                effect=effect,
+                additional=tuple(effects[1:]),
+                ids=public_ids,
+                session=session,
+                wrong_value=negative.wrong_value,
+                distractor_id=distractor_id,
+                distractor_thread_ts=thread_timestamps.get(other_channel),
+            )
+        artifacts = ScenarioArtifacts(
+            plan=plan,
+            scenario=scenario,
+            task=task,
+            domain_rows=rows,
+            provider_seed=provider_seed,
+            references=references,
+            verifier=verifier,
+            reference_solution=solution,
+            validation_report=ScenarioValidationReport(status="unverified"),
+        )
+    with progress(f"replaying scenario {scenario_id}"):
+        if replay_pool is None:
+            artifacts.validation_report = validate_replays(world, artifacts)
+        else:
+            artifacts.validation_report = (
+                await asyncio.get_running_loop().run_in_executor(
+                    replay_pool, validate_replays, world, artifacts
+                )
+            )
     return artifacts
 
 
@@ -360,33 +383,46 @@ async def generate_scenarios(
     output_dir: str | Path | None = None,
     bundle_name: str | None = None,
     generator: StructuredGenerator | None = None,
+    progress: StageProgress = nullcontext,
 ) -> Path:
     """Materialize variants, replay positive/negative cases, and publish accepted scenarios."""
-    from ...runtime.bundle import begin_bundle, publish_bundle, write_scenario
+    from ...runtime.bundle import begin_bundle
 
     if output_dir is not None and bundle_name is not None:
         raise ValueError("Specify either output_dir or bundle_name")
-    if generator is None:
-        async with httpx.AsyncClient() as client:
-            return await generate_scenarios(
-                world_path=world_path,
-                plans_path=plans_path,
-                config=config,
-                output_dir=output_dir,
-                bundle_name=bundle_name,
-                generator=OpenAICompatibleGenerator(client),
+    async with AsyncExitStack() as stack:
+        summary = stack.enter_context(
+            generation_stage(progress, "generating scenarios")
+        )
+        if generator is None:
+            client = await stack.enter_async_context(httpx.AsyncClient())
+            generator = OpenAICompatibleGenerator(client)
+        with progress("preparing the scenario bundle"):
+            config_path = Path(config)
+            workflow = parse_workflow_config(config_path.read_bytes())
+            settings = workflow.world_config()
+            layout = workflow.layout(config_path)
+            root = begin_bundle(
+                world_path=Path(world_path) if world_path is not None else layout.world,
+                plans_path=Path(plans_path)
+                if plans_path is not None
+                else layout.task_plans,
+                output_dir=Path(output_dir)
+                if output_dir is not None
+                else layout.bundle(bundle_name),
             )
-    config_path = Path(config)
-    workflow = parse_workflow_config(config_path.read_bytes())
-    settings = workflow.world_config()
-    layout = workflow.layout(config_path)
-    root = begin_bundle(
-        world_path=Path(world_path) if world_path is not None else layout.world,
-        plans_path=Path(plans_path) if plans_path is not None else layout.task_plans,
-        output_dir=Path(output_dir)
-        if output_dir is not None
-        else layout.bundle(bundle_name),
-    )
+        summary.counts = await _generate_scenarios(settings, root, generator, progress)
+        return root
+
+
+async def _generate_scenarios(
+    settings: WorldConfig,
+    root: Path,
+    generator: StructuredGenerator,
+    progress: StageProgress,
+) -> dict[str, int]:
+    from ...runtime.bundle import publish_bundle, write_scenario
+
     generation_models = {
         op: settings.generation.model_for(op) for op in ("state", "verifiers")
     }
@@ -415,11 +451,15 @@ async def generate_scenarios(
     try:
         world = load_world(root / "world")
         plans, _ = load_task_plans(world, root / "task_plans")
-        background = build_background(
-            world.manifest.world_revision, world.company, world.domain, world.services
-        )
-        if background is not None:
-            write_json(root / "background.json", background)
+        with progress("building the shared scenario background"):
+            background = build_background(
+                world.manifest.world_revision,
+                world.company,
+                world.domain,
+                world.services,
+            )
+            if background is not None:
+                write_json(root / "background.json", background)
         write_json(root / "validation_report.json", report)
         limit = settings.scenarios.max_concurrency
 
@@ -437,6 +477,7 @@ async def generate_scenarios(
                     report,
                     pool if limit > 1 else None,
                     background,
+                    progress=progress,
                 )
             except (
                 ChronologyViolation,
@@ -453,6 +494,7 @@ async def generate_scenarios(
             for plan in family.plans
             for variant in range(1, settings.scenarios.variants_per_plan + 1)
         )
+        passed_replays = 0
         with ThreadPoolExecutor(max_workers=limit) as pool:
             for batch in batched(variants, limit):
                 report.attempted += len(batch)
@@ -462,8 +504,10 @@ async def generate_scenarios(
                         report.rejected += 1
                         report.rejections[f"{plan.id}-v{variant:03}"] = result
                     else:
-                        write_scenario(root, result)
+                        with progress(f"writing scenario {result.scenario.id}"):
+                            write_scenario(root, result)
                         report.accepted += 1
+                        passed_replays += len(result.validation_report.replays)
                         if family.id not in report.families:
                             report.families.append(family.id)
                 write_json(root / "validation_report.json", report)
@@ -479,7 +523,13 @@ async def generate_scenarios(
                 "Stage 03 release evidence requires at least ten accepted scenarios across three families."
             )
         report.status = "passed"
-        return publish_bundle(root, report)
+        with progress("publishing the scenario bundle"):
+            publish_bundle(root, report)
+        return {
+            "Published scenarios": report.accepted,
+            "Rejected variants": report.rejected,
+            "Passed replays": passed_replays,
+        }
     except (Exception, asyncio.CancelledError) as error:
         report.status = "failed"
         report.errors.append(str(error) or type(error).__name__)

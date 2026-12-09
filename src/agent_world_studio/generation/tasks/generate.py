@@ -1,6 +1,7 @@
 """Generate structured families and plans against a validated tool catalog."""
 
 import asyncio
+from contextlib import nullcontext
 from dataclasses import dataclass
 from itertools import batched
 from pathlib import Path
@@ -36,6 +37,7 @@ from ...task_plans import (
     TaskPlans,
 )
 from .. import gather_batch
+from ..progress import StageProgress, generation_stage
 from .capabilities import PlanningContracts, ToolCapabilities
 from .choices import FamilyMenu, PlanChoice
 from .validation import (
@@ -229,7 +231,8 @@ async def _generate(
     model: ModelSettings,
     generator: StructuredGenerator,
     report: TaskPlanReport,
-) -> None:
+    progress: StageProgress,
+) -> dict[str, int]:
     options = config.tasks
     seed = options.seed if options.seed is not None else config.generation.seed
     company = world.company
@@ -251,15 +254,16 @@ async def _generate(
         },
         response_model=FamilyProposals,
     )
-    drafts = await generator.generate(
-        system_prompt=family_prompt.system,
-        user_prompt=family_prompt.user,
-        response_model=FamilyProposals,
-        settings=model,
-        validation_context=FamilyRequest(
-            world, options.families, set(context["services"])
-        ),
-    )
+    with progress("proposing task families"):
+        drafts = await generator.generate(
+            system_prompt=family_prompt.system,
+            user_prompt=family_prompt.user,
+            response_model=FamilyProposals,
+            settings=model,
+            validation_context=FamilyRequest(
+                world, options.families, set(context["services"])
+            ),
+        )
     order = list(drafts.families)
     Random(seed).shuffle(order)
     by_family: dict[str, list[TaskPlan]] = {family.id: [] for family in order}
@@ -301,14 +305,16 @@ async def _generate(
         )
         prompt_versions["plans"] = prompt.revision
         before = request.validation_attempts
+        action = "retrying" if request.previous_failure is not None else "proposing"
         try:
-            proposal = await generator.generate(
-                system_prompt=prompt.system,
-                user_prompt=prompt.user,
-                response_model=ProposedPlan,
-                settings=model,
-                validation_context=request,
-            )
+            with progress(f"{action} task plan {request.plan_id}"):
+                proposal = await generator.generate(
+                    system_prompt=prompt.system,
+                    user_prompt=prompt.user,
+                    response_model=ProposedPlan,
+                    settings=model,
+                    validation_context=request,
+                )
         except InvalidModelResponse as error:
             if request.validation_attempts == before:
                 # Invalid JSON never reaches the model validator.
@@ -378,51 +384,60 @@ async def _generate(
         raise ValueError(
             f"Plan slots exhausted their bounded proposals: {', '.join(failed_slots)}"
         )
-    bundle = saved_plans()
-    report.signatures, report.near_duplicates, report.coverage = summarize(bundle)
-    used_services = {
-        tool.service_id
-        for tool in world.catalog.tools
-        if isinstance(tool, ProviderToolSpec) and tool.id in report.coverage["tools"]
-    }
-    for service_id, operations in context["services"].items():
-        if service_id not in used_services:
+    with progress("checking task plan coverage"):
+        bundle = saved_plans()
+        report.signatures, report.near_duplicates, report.coverage = summarize(bundle)
+        used_services = {
+            tool.service_id
+            for tool in world.catalog.tools
+            if isinstance(tool, ProviderToolSpec)
+            and tool.id in report.coverage["tools"]
+        }
+        for service_id, operations in context["services"].items():
+            if service_id not in used_services:
+                report.warnings.append(
+                    f"No accepted task plan uses service {service_id!r} ({operations['app']})."
+                )
+        if report.near_duplicates:
             report.warnings.append(
-                f"No accepted task plan uses service {service_id!r} ({operations['app']})."
+                "Review near-duplicate plans with matching tools, state and outcome structure."
             )
-    if report.near_duplicates:
-        report.warnings.append(
-            "Review near-duplicate plans with matching tools, state and outcome structure."
+        if options.families >= 5 and (
+            not report.coverage["conditional_plans"]
+            or report.coverage["distinct_structures"] < options.families
+        ):
+            raise ValueError(
+                "Task generation missed the structural coverage or conditional-reasoning target"
+            )
+    with progress("writing task plan artifacts"):
+        report.status = "passed"
+        write_json(output / "tasks.json", bundle)
+        write_json(output / "validation_report.json", report)
+        hashes = {
+            name: hash_file(output / name)
+            for name in ("tasks.json", "validation_report.json")
+        }
+        manifest = TaskPlanManifest(
+            world_id=report.world_id,
+            world_revision=report.world_revision,
+            task_plans_revision=artifact_revision(hashes),
+            artifact_hashes=hashes,
+            model_versions={"tasks": model.model},
+            prompt_versions=prompt_versions,
+            generation={
+                "tasks": options.model_dump(mode="json", exclude_none=True),
+                "model": model.model_dump(mode="json"),
+                "seed": seed,
+            },
+            status="passed",
         )
-    if options.families >= 5 and (
-        not report.coverage["conditional_plans"]
-        or report.coverage["distinct_structures"] < options.families
-    ):
-        raise ValueError(
-            "Task generation missed the structural coverage or conditional-reasoning target"
-        )
-    report.status = "passed"
-    write_json(output / "tasks.json", bundle)
-    write_json(output / "validation_report.json", report)
-    hashes = {
-        name: hash_file(output / name)
-        for name in ("tasks.json", "validation_report.json")
+        write_json(output / "manifest.json", manifest)
+
+    return {
+        "Task plans": report.accepted,
+        "Families": len(bundle.families),
+        "Rejected proposals": report.rejected,
     }
-    manifest = TaskPlanManifest(
-        world_id=report.world_id,
-        world_revision=report.world_revision,
-        task_plans_revision=artifact_revision(hashes),
-        artifact_hashes=hashes,
-        model_versions={"tasks": model.model},
-        prompt_versions=prompt_versions,
-        generation={
-            "tasks": options.model_dump(mode="json", exclude_none=True),
-            "model": model.model_dump(mode="json"),
-            "seed": seed,
-        },
-        status="passed",
-    )
-    write_json(output / "manifest.json", manifest)
 
 
 async def generate_tasks(
@@ -431,44 +446,50 @@ async def generate_tasks(
     config: str | Path,
     output_dir: str | Path | None = None,
     generator: StructuredGenerator | None = None,
+    progress: StageProgress = nullcontext,
 ) -> Path:
-    config_path = Path(config)
-    workflow = parse_workflow_config(config_path.read_bytes())
-    settings = workflow.world_config()
-    layout = workflow.layout(config_path)
-    source = Path(world_path) if world_path is not None else layout.world
-    world = load_world(source)
-    require_runtime_validation(world)
-    model = settings.generation.model_for("tasks")
-    output = check_new_output(
-        Path(output_dir) if output_dir is not None else layout.task_plans, [source]
-    )
-    report = TaskPlanReport(
-        world_id=world.manifest.world_id,
-        world_revision=world.manifest.world_revision,
-        status="running",
-        warnings=[
-            "Static feasibility only. Stage 03 verifies solvability and scoring through replay."
-        ],
-    )
-    try:
-        write_json(output / "validation_report.json", report)
-        contracts = PlanningContracts.from_world(world)
-        if generator is None:
-            async with httpx.AsyncClient() as client:
-                await _generate(
-                    contracts,
-                    settings,
-                    output,
-                    model,
-                    OpenAICompatibleGenerator(client),
-                    report,
+    with generation_stage(progress, "generating task plans") as summary:
+        config_path = Path(config)
+        workflow = parse_workflow_config(config_path.read_bytes())
+        settings = workflow.world_config()
+        layout = workflow.layout(config_path)
+        source = Path(world_path) if world_path is not None else layout.world
+        with progress("loading the world for task planning"):
+            world = load_world(source)
+            require_runtime_validation(world)
+        model = settings.generation.model_for("tasks")
+        output = check_new_output(
+            Path(output_dir) if output_dir is not None else layout.task_plans, [source]
+        )
+        report = TaskPlanReport(
+            world_id=world.manifest.world_id,
+            world_revision=world.manifest.world_revision,
+            status="running",
+            warnings=[
+                "Static feasibility only. Stage 03 verifies solvability and scoring through replay."
+            ],
+        )
+        try:
+            write_json(output / "validation_report.json", report)
+            contracts = PlanningContracts.from_world(world)
+            if generator is None:
+                async with httpx.AsyncClient() as client:
+                    summary.counts = await _generate(
+                        contracts,
+                        settings,
+                        output,
+                        model,
+                        OpenAICompatibleGenerator(client),
+                        report,
+                        progress,
+                    )
+            else:
+                summary.counts = await _generate(
+                    contracts, settings, output, model, generator, report, progress
                 )
-        else:
-            await _generate(contracts, settings, output, model, generator, report)
-    except (Exception, asyncio.CancelledError) as error:
-        report.status = "failed"
-        report.errors.append(str(error) or type(error).__name__)
-        write_json(output / "validation_report.json", report)
-        raise
-    return output
+        except (Exception, asyncio.CancelledError) as error:
+            report.status = "failed"
+            report.errors.append(str(error) or type(error).__name__)
+            write_json(output / "validation_report.json", report)
+            raise
+        return output

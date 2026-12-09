@@ -18,7 +18,7 @@ from pydantic import (
     model_validator,
 )
 
-WORLD_FORMAT_VERSION = 2
+WORLD_FORMAT_VERSION = 3
 
 NonBlankText = Annotated[str, StringConstraints(strict=True, pattern=r"\S")]
 FieldName = Annotated[str, StringConstraints(strict=True, pattern=r"^[a-z][a-z0-9_]*$")]
@@ -465,9 +465,9 @@ class WorldManifest(ContractModel):
     @field_validator("format_version")
     @classmethod
     def check_format_version(cls, value: int) -> int:
-        if value not in (1, WORLD_FORMAT_VERSION):
+        if not 1 <= value <= WORLD_FORMAT_VERSION:
             raise ValueError(
-                f"unsupported world format version {value} (supported: 1 and {WORLD_FORMAT_VERSION})"
+                f"unsupported world format version {value} (supported: 1 through {WORLD_FORMAT_VERSION})"
             )
         return value
 

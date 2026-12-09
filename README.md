@@ -50,6 +50,8 @@ uv run --locked --extra generation --extra automationbench agws generate-world \
 
 `agws generate-world` builds the world and verifies its tool catalog in a runtime session. The Atlas Logistics example saves the world to `outputs/atlas/world/`. Use `--output` with a fresh path to rerun generation. To inspect generated worlds, start the dashboard with `--root outputs` and open `http://127.0.0.1:8501`. Use `--port` to select a different local port. The dashboard serves its templates, stylesheet, and HTMX locally.
 
+Generation commands show a colored row with a spinner and elapsed time for each active operation. Each completed stage prints a brief summary. World generation counts entities, services, and tools by source. Task planning counts accepted plans, families, and rejected proposals. Scenario generation counts published scenarios, rejected variants, and passed replays. Redirecting stderr gives plain-text summaries and a list of active operations every ten seconds. The final JSON result goes to stdout.
+
 Configure your MCP client to launch this stdio command with the repository root as its working directory.
 
 ```sh
@@ -67,6 +69,8 @@ uv run --locked --extra generation --extra automationbench agws generate \
 ```
 
 `agws generate` and the Python SDK's `generate(config=...)` generate a runtime-validated world, plan its tasks, and publish the scenario bundle in one run.
+
+Both the full CLI run and the individual generation commands show each task plan proposal and retry by plan ID. For each scenario variant, they report initial state generation, verifier and reference solution construction, replay, and saving. The full run ends with bundle publication.
 
 The full run publishes to `bundles/default/` and stores its config snapshot and status in `generation/`. Use `agws generate --output PATH` to choose a fresh root for another full run.
 
@@ -189,5 +193,11 @@ uv run --locked --all-packages --all-extras pytest
 ```
 
 The hooks format staged Python and check for unused imports and undefined names. If Ruff reformats a file, review and re-stage it before retrying the commit. [GitHub Actions workflow](.github/workflows/python-checks.yml)
+
+When preparing a Fieldstone Sales Bench release, run its launcher, MCP isolation and evaluation checks from the Studio repository root. Set `--directory` to the exported checkout so the checks use its locked dependencies and data.
+
+```sh
+uv run --directory outputs/bundles/sales-bench --locked python "$PWD/tests/release/check_sales_bench.py"
+```
 
 For the decisions behind world permissions, scenario generation, replay and runner compatibility, see the [architecture guide](docs/architecture.md).

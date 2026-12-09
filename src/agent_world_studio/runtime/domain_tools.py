@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Annotated, Literal, NotRequired, TypedDict
 
 from pydantic import Field, TypeAdapter, ValidationError, with_config
+from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
+from pydantic_core import core_schema
 
 from ..app_providers.contracts import ToolError, ToolFailure, ToolResult, ToolSuccess
 from ..models import (
@@ -115,6 +117,15 @@ def _object_type(name: str, fields: dict[str, object], *, total: bool = True) ->
     )(schema)
 
 
+class _InlineArgumentSchema(GenerateJsonSchema):
+    """Publish each domain argument's type and allowed fields at its point of use."""
+
+    def typed_dict_field_schema(
+        self, schema: core_schema.TypedDictField
+    ) -> JsonSchemaValue:
+        return self.resolve_ref_schema(super().typed_dict_field_schema(schema))
+
+
 @dataclass(frozen=True)
 class _RegisteredTool:
     spec: DomainToolSpec
@@ -132,6 +143,7 @@ def _register(
     definition: DomainToolDefinition,
     *,
     paginate_search: bool,
+    schema_generator: type[GenerateJsonSchema],
 ) -> _RegisteredTool:
     fields = {"id": _ID_FIELD, **domain.entities[definition.entity].fields}
     row_type = _object_type(
@@ -183,7 +195,7 @@ def _register(
         source="domain",
         entity=definition.entity,
         description=description,
-        parameters=arguments.json_schema(),
+        parameters=arguments.json_schema(schema_generator=schema_generator),
         returns=TypeAdapter(result_type).json_schema(),
     )
     return _RegisteredTool(
@@ -206,13 +218,18 @@ class DomainToolRegistry:
         definitions: list[DomainToolDefinition],
         *,
         paginate_search: bool = True,
+        inline_inputs: bool = True,
     ) -> None:
         validate_tool_definitions(domain, definitions)
+        schema_generator = (
+            _InlineArgumentSchema if inline_inputs else GenerateJsonSchema
+        )
         self._tools = {
             definition.id: _register(
                 domain,
                 definition.model_copy(deep=True),
                 paginate_search=paginate_search,
+                schema_generator=schema_generator,
             )
             for definition in definitions
         }

@@ -1,12 +1,14 @@
 """Generate a world, task plans, and a portable scenario bundle."""
 
 import asyncio
+from contextlib import nullcontext
 from pathlib import Path
 
 from ..artifacts import write_json, write_text
 from ..config import parse_workflow_config
 from ..llm.client import StructuredGenerator
 from ..pipeline import generate_world
+from .progress import StageProgress
 from .state import generate_scenarios
 from .tasks import generate_tasks
 
@@ -17,6 +19,7 @@ def generate(
     output_dir: str | Path | None = None,
     bundle_name: str | None = None,
     generator: StructuredGenerator | None = None,
+    progress: StageProgress = nullcontext,
 ) -> Path:
     """Generate a runtime-validated world and publish its plans and scenarios."""
     config_path = Path(config)
@@ -39,7 +42,10 @@ def generate(
         with asyncio.Runner() as runner:
             world = runner.run(
                 generate_world(
-                    config=snapshot, output_dir=layout.world, generator=generator
+                    config=snapshot,
+                    output_dir=layout.world,
+                    generator=generator,
+                    progress=progress,
                 )
             )
             stage = "task_plans"
@@ -50,6 +56,7 @@ def generate(
                     world_path=world,
                     output_dir=layout.task_plans,
                     generator=generator,
+                    progress=progress,
                 )
             )
             stage = "scenarios"
@@ -61,6 +68,7 @@ def generate(
                     plans_path=plans,
                     output_dir=destination,
                     generator=generator,
+                    progress=progress,
                 )
             )
     except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:

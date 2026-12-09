@@ -34,6 +34,16 @@ def _properties(schema: JsonObject) -> dict:
     return properties if isinstance(properties, dict) else {}
 
 
+def _object_parameter(parameters: JsonObject, name: str) -> JsonObject:
+    schema = _properties(parameters)[name]
+    # World formats 1 and 2 publish nested argument objects in $defs.
+    if isinstance(schema, dict) and isinstance(ref := schema.get("$ref"), str):
+        definitions = parameters.get("$defs")
+        if ref.startswith("#/$defs/") and isinstance(definitions, dict):
+            schema = definitions.get(ref.removeprefix("#/$defs/"))
+    return schema if isinstance(schema, dict) and schema.get("type") == "object" else {}
+
+
 class ToolCapabilities:
     def __init__(self, tools: list[ToolSpec]) -> None:
         self._tools = tools
@@ -55,11 +65,8 @@ class ToolCapabilities:
                 continue
             props = _properties(tool.parameters)
             if props.keys() == {"values"}:
-                ref = props["values"].get("$ref", "")
-                if ref.startswith("#/$defs/"):
-                    result[tool.id] = tool.parameters["$defs"][
-                        ref.removeprefix("#/$defs/")
-                    ]
+                if schema := _object_parameter(tool.parameters, "values"):
+                    result[tool.id] = schema
         return result
 
     def create_record(self, entity: str, fields: set[str]) -> list[str]:
@@ -77,16 +84,8 @@ class ToolCapabilities:
             props = _properties(tool.parameters)
             if props.keys() != {"id", "changes"}:
                 continue
-            changes = props["changes"]
-            if not isinstance(changes, dict):
-                continue
-            ref = changes.get("$ref")
-            if isinstance(ref, str) and ref.startswith("#/$defs/"):
-                definitions = tool.parameters.get("$defs", {})
-                if not isinstance(definitions, dict):
-                    continue
-                changes = definitions.get(ref.removeprefix("#/$defs/"))
-            if isinstance(changes, dict) and field in _properties(changes):
+            changes = _object_parameter(tool.parameters, "changes")
+            if field in _properties(changes):
                 required = changes.get("required", [])
                 if isinstance(required, list) and set(required) <= {field}:
                     result.append(tool.id)

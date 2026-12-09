@@ -3,12 +3,14 @@
 import argparse
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 from pydantic import JsonValue
 
 from .app_providers import ProviderUnavailable, get_provider, list_providers
 from .app_providers.contracts import ProviderInfrastructureError
+from .generation.progress import console_progress
 
 
 def _list_providers(_: argparse.Namespace) -> JsonValue:
@@ -52,21 +54,25 @@ def _generate_world(args: argparse.Namespace) -> JsonValue:
             "Install generation support with uv run --extra generation"
         ) from error
 
-    path = asyncio.run(
-        generate_world(
-            config=args.config,
-            output_dir=args.output,
+    with console_progress(sys.stderr) as progress:
+        path = asyncio.run(
+            generate_world(
+                config=args.config, output_dir=args.output, progress=progress
+            )
         )
-    )
     return {"output": str(path)}
 
 
 def _generate_bundle(args: argparse.Namespace) -> JsonValue:
     from .generation.run import generate
 
-    path = generate(
-        config=args.config, output_dir=args.output, bundle_name=args.bundle_name
-    )
+    with console_progress(sys.stderr) as progress:
+        path = generate(
+            config=args.config,
+            output_dir=args.output,
+            bundle_name=args.bundle_name,
+            progress=progress,
+        )
     return {"output": str(path)}
 
 
@@ -87,11 +93,15 @@ def _dashboard(args: argparse.Namespace) -> JsonValue:
 def _generate_tasks(args: argparse.Namespace) -> JsonValue:
     from .generation.tasks import generate_tasks
 
-    path = asyncio.run(
-        generate_tasks(
-            world_path=args.world, config=args.config, output_dir=args.output
+    with console_progress(sys.stderr) as progress:
+        path = asyncio.run(
+            generate_tasks(
+                world_path=args.world,
+                config=args.config,
+                output_dir=args.output,
+                progress=progress,
+            )
         )
-    )
     return {"output": str(path)}
 
 
@@ -109,15 +119,17 @@ def _validate_tasks(args: argparse.Namespace) -> JsonValue:
 def _generate_scenarios(args: argparse.Namespace) -> JsonValue:
     from .generation.state import generate_scenarios
 
-    path = asyncio.run(
-        generate_scenarios(
-            world_path=args.world,
-            plans_path=args.plans,
-            config=args.config,
-            output_dir=args.output,
-            bundle_name=args.bundle_name,
+    with console_progress(sys.stderr) as progress:
+        path = asyncio.run(
+            generate_scenarios(
+                world_path=args.world,
+                plans_path=args.plans,
+                config=args.config,
+                output_dir=args.output,
+                bundle_name=args.bundle_name,
+                progress=progress,
+            )
         )
-    )
     return {"output": str(path)}
 
 
@@ -339,7 +351,7 @@ def main(argv: list[str] | None = None) -> None:
     except ModuleNotFoundError as exc:
         if (
             args.command == "generate" or args.command.startswith("generate-")
-        ) and exc.name in {"httpx", "jinja2"}:
+        ) and exc.name in {"httpx", "jinja2", "rich"}:
             parser.exit(1, "agws: install the generation extra to generate artifacts\n")
         raise
     except (

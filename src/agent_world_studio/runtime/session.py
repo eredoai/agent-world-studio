@@ -50,10 +50,14 @@ class WorldRuntime:
         config: ResolvedProviderConfig,
         *,
         paginate_search: bool = True,
+        inline_inputs: bool = True,
     ) -> None:
         self._domain = domain
         self._business = DomainToolRegistry(
-            domain, definitions, paginate_search=paginate_search
+            domain,
+            definitions,
+            paginate_search=paginate_search,
+            inline_inputs=inline_inputs,
         )
         self._services = services
         self._config = config

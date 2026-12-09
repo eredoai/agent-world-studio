@@ -694,6 +694,8 @@ def test_invalid_scenario_does_not_hide_provider_outage(
     concurrency: int,
 ) -> None:
     import json
+    from io import StringIO
+    from agent_world_studio.generation.progress import console_progress
     from agent_world_studio.generation.state import generate_scenarios
     from agent_world_studio.llm.client import GenerationError, InvalidModelResponse
 
@@ -738,10 +740,19 @@ def test_invalid_scenario_does_not_hide_provider_outage(
     inputs = dict(
         world_path=reviewed_task_world, plans_path=reviewed_task_plans, config=cfg
     )
-    partial = asyncio.run(
-        generate_scenarios(
-            **inputs, output_dir=tmp_path / "valid", generator=InvalidClue()
+    logs = StringIO()
+    with console_progress(logs) as progress:
+        partial = asyncio.run(
+            generate_scenarios(
+                **inputs,
+                output_dir=tmp_path / "valid",
+                generator=InvalidClue(),
+                progress=progress,
+            )
         )
+    assert (
+        "Published scenarios: 2 | Rejected variants: 1 | Passed replays: 8"
+        in logs.getvalue()
     )
     accepted = json.loads((partial / "validation_report.json").read_bytes())
     assert accepted["attempted"] == accepted["accepted"] + accepted["rejected"] == 3
@@ -751,8 +762,18 @@ def test_invalid_scenario_does_not_hide_provider_outage(
     assert (partial / "manifest.json").exists()
     failed = tmp_path / "outage"
     endpoint = UnavailableEndpoint()
-    with pytest.raises(GenerationError, match="endpoint"):
-        asyncio.run(generate_scenarios(**inputs, output_dir=failed, generator=endpoint))
+    failed_log = StringIO()
+    with (
+        console_progress(failed_log) as progress,
+        pytest.raises(GenerationError, match="endpoint"),
+    ):
+        asyncio.run(
+            generate_scenarios(
+                **inputs, output_dir=failed, generator=endpoint, progress=progress
+            )
+        )
+    assert "Failed while generating scenarios" in failed_log.getvalue()
+    assert "Published scenarios:" not in failed_log.getvalue()
     report = json.loads((failed / "validation_report.json").read_bytes())
     assert report["status"] == "failed" and report["rejected"] == 0
     assert report["errors"] == ["Could not reach model endpoint"]

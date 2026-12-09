@@ -4,7 +4,12 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from agent_world_studio.models import DomainModel, ResolvedProviderConfig, WorldManifest
+from agent_world_studio.models import (
+    WORLD_FORMAT_VERSION,
+    DomainModel,
+    ResolvedProviderConfig,
+    WorldManifest,
+)
 from agent_world_studio.runtime.world import load_world
 
 
@@ -18,7 +23,7 @@ def test_saved_provider_metadata_only_accepts_empty_legacy_settings() -> None:
 
 def test_manifest_rejects_future_version(atlas_world_dir: Path) -> None:
     manifest = json.loads((atlas_world_dir / "manifest.json").read_bytes())
-    manifest["format_version"] = 3
+    manifest["format_version"] = WORLD_FORMAT_VERSION + 1
     with pytest.raises(ValidationError, match="unsupported world format version"):
         WorldManifest.model_validate_json(json.dumps(manifest))
 

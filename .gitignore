@@ -4,3 +4,4 @@ __pycache__/
 outputs/
 codex_server/
 .DS_Store
+.env

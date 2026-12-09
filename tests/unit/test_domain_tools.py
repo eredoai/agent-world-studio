@@ -39,9 +39,11 @@ def test_registered_tools_read_search_and_update_an_order(
         "paid",
         "shipped",
     ]
-    assert specs["orders.update_note"].parameters["$defs"]["Changes"]["required"] == [
-        "note"
-    ]
+    changes = specs["orders.update_note"].parameters["properties"]["changes"]
+    assert changes["type"] == "object" and changes["required"] == ["note"]
+    filters = specs["orders.search"].parameters["properties"]["filters"]
+    assert filters["type"] == "object"
+    assert filters["properties"]["customer_id"]["type"] == "string"
     assert set(specs["orders.search"].returns["$defs"]["Record"]["properties"]) == {
         "id",
         "note",
@@ -71,6 +73,7 @@ def test_registered_tools_read_search_and_update_an_order(
         )
         for tool, args in (
             ("orders.get", {"id": 81}),
+            ("orders.search", {"filters": '{"customer_id":"C17"}'}),
             ("orders.search", {"filters": {"status": "paid"}}),
             (
                 "orders.update_note",

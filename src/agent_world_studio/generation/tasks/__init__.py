@@ -1,8 +1,10 @@
 """Task planning and offline validation of saved plans."""
 
-from typing import TYPE_CHECKING
+from contextlib import nullcontext
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from ..progress import StageProgress
 from .validation import validate_tasks
 
 if TYPE_CHECKING:
@@ -15,11 +17,16 @@ async def generate_tasks(
     config: str | Path,
     output_dir: str | Path | None = None,
     generator: "StructuredGenerator | None" = None,
+    progress: StageProgress = nullcontext,
 ) -> Path:
     from .generate import generate_tasks as run
 
     return await run(
-        world_path=world_path, config=config, output_dir=output_dir, generator=generator
+        world_path=world_path,
+        config=config,
+        output_dir=output_dir,
+        generator=generator,
+        progress=progress,
     )
 
 

@@ -3,6 +3,7 @@ import json
 import tomllib
 from hashlib import sha256
 from importlib.util import find_spec
+from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -897,7 +898,14 @@ def test_generated_world_to_replayed_retail_return(tmp_path: Path) -> None:
     }
 
 
-def test_generate_cli_publishes_from_its_config_snapshot(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "commands",
+    [("generate",), ("generate-world", "generate-tasks", "generate-scenarios")],
+    ids=["full", "standalone"],
+)
+def test_generation_cli_reports_stages_and_publishes_bundle(
+    tmp_path, monkeypatch, capsys, commands
+):
     from agent_world_studio import load_bundle
     from agent_world_studio.cli import main
     from agent_world_studio.llm.client import OpenAICompatibleGenerator
@@ -912,17 +920,68 @@ def test_generate_cli_publishes_from_its_config_snapshot(tmp_path, monkeypatch, 
 
     async def generate_response(**kwargs):
         # Later stages must still use the snapshot if the input changes during generation.
-        if kwargs["response_model"] is CompanyProfile:
+        if "generate" in commands and kwargs["response_model"] is CompanyProfile:
             config.write_text('run = "invalid"\n')
         return await author.generate(**kwargs)
 
     monkeypatch.setattr(
         OpenAICompatibleGenerator, "generate", staticmethod(generate_response)
     )
-    main(["generate", "--config", str(config)])
-    bundle = load_bundle(json.loads(capsys.readouterr().out)["output"])
+    progress_log = ""
+    for command in commands:
+        main([command, "--config", str(config)])
+        captured = capsys.readouterr()
+        output = json.loads(captured.out)["output"]
+        progress_log += captured.err
+    bundle = load_bundle(output)
     assert bundle.manifest.scenario_ids == ["return_notes_001-v001"]
     assert bundle.world.manifest.world_revision == bundle.manifest.world_revision
+    for action in (
+        "generating the world",
+        "discovering provider apps",
+        "generating the company profile",
+        "generating the domain model",
+        "generating domain tools",
+        "planning services",
+        "verifying the runtime tool catalog",
+        "writing world artifacts",
+        "generating task plans",
+        "proposing task families",
+        "proposing task plan return_notes_001",
+        "checking task plan coverage",
+        "writing task plan artifacts",
+        "generating scenarios",
+        "preparing the scenario bundle",
+        "building the shared scenario background",
+        "generating initial state for return_notes_001-v001",
+        "building the verifier for return_notes_001-v001",
+        "building the reference solution for return_notes_001-v001",
+        "replaying scenario return_notes_001-v001",
+        "writing scenario return_notes_001-v001",
+        "publishing the scenario bundle",
+    ):
+        assert progress_log.count(f"Started {action}\n") == 1
+        assert progress_log.index(f"Started {action}") < progress_log.index(
+            f"Finished {action}"
+        )
+    assert progress_log.index(
+        "Finished generating the domain model"
+    ) < progress_log.index("Started generating domain tools")
+    tools = bundle.world.catalog.tools
+    expected_summaries = {
+        "generating the world": (
+            f"Entities: {len(bundle.world.domain.entities)} | "
+            f"Services: {len(bundle.world.services.services)} | Tools: {len(tools)} | "
+            f"Domain tools: {sum(t.source == 'domain' for t in tools)} | "
+            f"Provider tools: {sum(t.source == 'provider' for t in tools)}"
+        ),
+        "generating task plans": "Task plans: 1 | Families: 1 | Rejected proposals: 0",
+        "generating scenarios": "Published scenarios: 1 | Rejected variants: 0 | Passed replays: 4",
+    }
+    for action, expected in expected_summaries.items():
+        finish = progress_log.index(f"Finished {action}")
+        assert progress_log[finish:].splitlines()[1].strip() == expected
+    assert "\x1b" not in progress_log
 
 
 def test_unified_generation_preserves_world_when_task_planning_fails(tmp_path):
@@ -946,26 +1005,37 @@ def test_unified_generation_preserves_world_when_task_planning_fails(tmp_path):
 
 
 def test_cancelled_world_generation_records_terminal_state(tmp_path: Path) -> None:
+    from agent_world_studio.generation.progress import console_progress
+
     config = write_world_config(tmp_path / "world.toml", "atlas")
     output = tmp_path / "cancelled"
 
     async def run() -> None:
-        entered = asyncio.Event()
+        both_calls_started = asyncio.Barrier(3)
 
         class PausedGenerator:
             async def generate(self, **kwargs):
-                entered.set()
+                await both_calls_started.wait()
                 await asyncio.Event().wait()
 
-        task = asyncio.create_task(
-            generate_world(
-                config=config, output_dir=output, generator=PausedGenerator()
+        logs = StringIO()
+        with console_progress(logs) as progress:
+            task = asyncio.create_task(
+                generate_world(
+                    config=config,
+                    output_dir=output,
+                    generator=PausedGenerator(),
+                    progress=progress,
+                )
             )
-        )
-        await asyncio.wait_for(entered.wait(), timeout=5)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+            await asyncio.wait_for(both_calls_started.wait(), timeout=5)
+            assert "Started generating the company profile" in logs.getvalue()
+            assert "Started generating the domain model" in logs.getvalue()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert "Cancelled while generating the world" in logs.getvalue()
+        assert "Started generating domain tools" not in logs.getvalue()
 
     asyncio.run(run())
     status = RunStatus.model_validate_json((output / "run_status.json").read_bytes())
