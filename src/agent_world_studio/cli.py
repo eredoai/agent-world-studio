@@ -9,7 +9,6 @@ from pydantic import JsonValue
 
 from .app_providers import ProviderUnavailable, get_provider, list_providers
 from .app_providers.contracts import ProviderInfrastructureError
-from .runtime.world import approve_world_permissions
 
 
 def _list_providers(_: argparse.Namespace) -> JsonValue:
@@ -65,11 +64,7 @@ def _generate_world(args: argparse.Namespace) -> JsonValue:
 def _generate_bundle(args: argparse.Namespace) -> JsonValue:
     from .generation.run import generate
 
-    path = generate(
-        config=args.config,
-        output_dir=args.output,
-        review_permissions=args.review_permissions,
-    )
+    path = generate(config=args.config, output_dir=args.output)
     return {"output": str(path)}
 
 
@@ -169,14 +164,6 @@ def _revalidate_scenarios(args: argparse.Namespace) -> JsonValue:
     return {"output": str(path)}
 
 
-def _approve_permissions(args: argparse.Namespace) -> JsonValue:
-    manifest = approve_world_permissions(args.world, args.revision)
-    return {
-        "world": str(args.world),
-        "reviewed_permissions_revision": manifest.reviewed_permissions_revision,
-    }
-
-
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="agws", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -218,7 +205,8 @@ def main(argv: list[str] | None = None) -> None:
     inspect_app.set_defaults(run=_inspect_app)
 
     generate = commands.add_parser(
-        "generate-world", help="Generate a world through a checkpoint"
+        "generate-world",
+        help="Generate a world and validate its tools in a runtime session",
     )
     generate.add_argument(
         "--config", "--world", required=True, type=Path, help="Workflow TOML"
@@ -237,36 +225,17 @@ def main(argv: list[str] | None = None) -> None:
         "--world",
         required=True,
         type=Path,
-        help="Workflow TOML with run.until set to runtime",
+        help="Workflow TOML",
     )
     bundle.add_argument(
         "--output",
         type=Path,
         help="Override the workflow's bundle destination",
     )
-    bundle.add_argument(
-        "--review-permissions",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Pause before task planning to review world permissions (overrides run.review_permissions)",
-    )
     bundle.set_defaults(run=_generate_bundle)
 
-    approve = commands.add_parser(
-        "approve-permissions", help="Record permission review for a world revision"
-    )
-    approve.add_argument(
-        "--world", type=Path, required=True, help="Path to the world bundle"
-    )
-    approve.add_argument(
-        "--revision",
-        required=True,
-        help="Exact world revision whose permissions were reviewed",
-    )
-    approve.set_defaults(run=_approve_permissions)
-
     tasks = commands.add_parser(
-        "generate-tasks", help="Generate plans against a reviewed world"
+        "generate-tasks", help="Generate task plans for a runtime-validated world"
     )
     tasks.add_argument("--world", required=True, type=Path)
     tasks.add_argument("--config", required=True, type=Path)

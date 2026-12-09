@@ -25,7 +25,7 @@ uv run --locked --extra generation --extra automationbench agws generate-world \
   --config configs/examples/example.toml
 ```
 
-The TOML sets the generation checkpoint in `run.until`. The Atlas Logistics example writes a runtime bundle to `outputs/worlds/atlas_logistics/`. Use `--output` with a fresh path to rerun generation. To inspect generated worlds, start the dashboard with `--root outputs` and open `http://127.0.0.1:8501`. Use `--port` to select a different local port. The dashboard serves its templates, stylesheet, and HTMX locally.
+`agws generate-world` builds the world and verifies its tool catalog in a runtime session. The Atlas Logistics example saves the world to `outputs/worlds/atlas_logistics/`. Use `--output` with a fresh path to rerun generation. To inspect generated worlds, start the dashboard with `--root outputs` and open `http://127.0.0.1:8501`. Use `--port` to select a different local port. The dashboard serves its templates, stylesheet, and HTMX locally.
 
 Configure your MCP client to launch this stdio command with the repository root as its working directory.
 
@@ -43,13 +43,11 @@ uv run --locked --extra generation --extra automationbench agws generate \
   --config configs/examples/example.toml
 ```
 
-By default, `agws generate` automatically approves the runtime-validated world's permissions and continues through task planning and scenario generation. To pause for review, pass `--review-permissions` or set `review_permissions = true` under `[run]`. The prompt shows the domain permissions, tool catalog, and world revision. Enter the displayed revision to continue, or press Enter to save the world for separate review. Use `--no-review-permissions` to override a configured pause for one run.
-
-The Python SDK's `generate(config=...)` follows the same TOML setting. Pass `review_permissions=True` or `False` to override it, or supply a callback that receives the world path and revision. Return that revision to continue or `None` to stop for separate review.
+`agws generate` and the Python SDK's `generate(config=...)` generate a runtime-validated world, plan its tasks, and publish the scenario bundle in one run.
 
 The root `bundle` setting gives the publication path relative to the TOML. For Atlas this is `outputs/bundles/atlas/`. The sibling `atlas.run/` directory holds the input snapshot (`config.toml`), world, task plans, and `generation_status.json`. Use a fresh destination for each generation run.
 
-To run the stages separately, use a world generated through the `runtime` checkpoint. Inspect its domain write permissions and tool catalog in the dashboard, then approve that revision. The earlier Atlas example writes the world used by these commands.
+To run the stages individually, pass the world directory from `agws generate-world` directly to `agws generate-tasks`. Between stages, you can inspect the world’s write permissions in `domain_model.json`, its tool catalog in `tools.json`, and the generated plans in `tasks.json`.
 
 ```sh
 world=outputs/worlds/atlas_logistics
@@ -57,8 +55,6 @@ plans=outputs/task-plans/atlas
 bundle=outputs/bundles/atlas
 config=configs/examples/example.toml
 
-uv run --locked --extra automationbench agws approve-permissions \
-  --world "$world" --revision "<revision-you-reviewed>"
 uv run --locked --extra automationbench --extra generation agws generate-tasks \
   --world "$world" --config "$config" --output "$plans"
 uv run --locked --extra automationbench agws validate-tasks \
@@ -69,11 +65,11 @@ uv run --locked --extra automationbench agws validate --bundle "$bundle"
 uv run --locked --extra dashboard agws dashboard --root outputs
 ```
 
-Use a fresh output directory for each generation attempt. The validation report preserves rejected candidates and their reasons. A task plan binds symbolic roles, tools, and outcomes to its reviewed world. Scenario generation creates concrete business rows and native application seeds, then runs the reference solution and negative cases in independent sessions. Validation of a saved bundle replays the cases with the generation endpoint disabled.
+Use a fresh output directory for each generation attempt. The validation report preserves rejected candidates and their reasons. A task plan binds symbolic roles, tools, and outcomes to the exact world revision used for planning. Scenario generation creates concrete business rows and native application seeds, then runs the reference solution and negative cases in independent sessions. Validation of a saved bundle replays the cases with the generation endpoint disabled.
 
 Set `tasks.max_concurrency` to propose plans for multiple families at once. Each family sees its earlier accepted plans. If two families propose the same workflow for their first plan, the generator accepts the first in seeded family order and asks the other for a replacement. Set `scenarios.max_concurrency` to generate and replay multiple independent variants at once. Both settings default to one.
 
-The world catalog sets the available operations. Each plan saves `required_tool_ids` for its workflow and `allowed_tool_ids` for the complete set the agent may call. For example, the reviewed Atlas world has 79 tools. Its tightly scoped customer reply task exposes Gmail message lookup, Gmail reply, and order lookup. A direct call to Gmail's new-message operation returns an unknown-tool error in that session.
+The world catalog sets the available operations. Each plan saves `required_tool_ids` for its workflow and `allowed_tool_ids` for the complete set the agent may call. For example, the Atlas example world has 79 tools. Its tightly scoped customer reply task exposes Gmail message lookup, Gmail reply, and order lookup. A direct call to Gmail's new-message operation returns an unknown-tool error in that session.
 
 The example configurations use `gpt-5.6-luna` at `http://127.0.0.1:18001/v1` with temperature 0.2 and seed 42. Run `export GENERATION_API_KEY=local-test` for this local server. On the development machine, restart the local endpoint from the repository root with the following command. Other installations can use their own OpenAI-compatible endpoint.
 
@@ -93,7 +89,7 @@ variants_per_plan = 2
 backend = "python"
 ```
 
-A reviewed schema can also declare time-based requirements. For an Atlas world with `invoices.status` and `invoices.due_date`, the following rule requires every overdue invoice to have a due date before the simulated UTC day.
+The workflow TOML can also declare time-based requirements. For an Atlas world with `invoices.status` and `invoices.due_date`, the following rule requires every overdue invoice to have a due date before the simulated UTC day.
 
 ```toml
 [[scenarios.chronology]]

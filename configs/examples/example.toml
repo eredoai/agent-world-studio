@@ -1,4 +1,6 @@
-# Relative paths resolve from this TOML file.
+# agws generate publishes the world, task plans, and scenarios here.
+# This path is relative to the TOML file. To inspect the outputs between stages,
+# run generate-world, generate-tasks, and generate-scenarios separately.
 bundle = "../../outputs/bundles/atlas"
 
 [business]
@@ -81,13 +83,9 @@ timeout_seconds = 60.0
 # state = { model = "gpt-5.6-luna", base_url = "http://127.0.0.1:18001/v1", api_key_env = "GENERATION_API_KEY", temperature = 0.2 }
 # verifiers = { model = "gpt-5.6-luna", base_url = "http://127.0.0.1:18001/v1", api_key_env = "GENERATION_API_KEY", temperature = 0.2 }
 
-[run]
-# Allowed checkpoints: "services", "domain-model", "domain-tools", "runtime".
-# agws generate requires "runtime" to publish a bundle.
-until = "runtime"
-# Set true to pause agws generate for permission review before task planning.
-review_permissions = false
-# Destination for agws generate-world, relative to the working directory.
+# agws generate-world saves a runtime-validated world. To change its destination,
+# set the output path relative to the working directory.
+# [run]
 # output = "outputs/worlds/atlas_logistics"
 
 [tasks]

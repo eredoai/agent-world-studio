@@ -3,7 +3,6 @@ import json
 import tomllib
 from hashlib import sha256
 from importlib.util import find_spec
-from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -22,7 +21,6 @@ from agent_world_studio.models import (
     RunStatus,
     ServicesSpec,
     ValidationReport,
-    WorldGenerationCheckpoint,
     WorldManifest,
 )
 
@@ -89,7 +87,6 @@ class FixedGenerator:
 def write_world_config(
     path: Path,
     example: str,
-    until: WorldGenerationCheckpoint,
     *,
     output: Path | None = None,
     **business_updates: JsonValue,
@@ -124,9 +121,8 @@ def write_world_config(
         "api_key_env": "GENERATION_API_KEY",
         "temperature": 0.2,
     }
-    config["run"] = {"until": until}
     if output is not None:
-        config["run"]["output"] = str(output)
+        config["run"] = {"output": str(output)}
     path.write_text(tomli_w.dumps(config), encoding="utf-8")
     return path
 
@@ -166,7 +162,10 @@ def test_two_businesses_generate_distinct_service_plans(tmp_path: Path) -> None:
     )
     for example, name, department, process, category, expected_app in cases:
         config = write_world_config(
-            tmp_path / f"{example}.toml", example, "services", output=tmp_path / example
+            tmp_path / f"{example}.toml",
+            example,
+            entities=["orders"],
+            output=tmp_path / example,
         )
         world_settings = parse_world_config(config.read_bytes())
         business = world_settings.business
@@ -198,6 +197,17 @@ def test_two_businesses_generate_distinct_service_plans(tmp_path: Path) -> None:
                     }
                 ],
             },
+            domain={"entities": {"orders": {"fields": {}}}},
+            tools={
+                "tools": [
+                    {
+                        "id": "orders.get",
+                        "operation": "get",
+                        "entity": "orders",
+                        "read_fields": ["id"],
+                    }
+                ]
+            },
         )
         output = asyncio.run(generate_world(config=config, generator=generator))
 
@@ -225,11 +235,16 @@ def test_two_businesses_generate_distinct_service_plans(tmp_path: Path) -> None:
             "slack",
             expected_app,
         }
-        assert manifest.status == "unverified"
+        assert manifest.status == "passed"
         assert manifest.input_hashes == {
             "world_config": digest_json(world_settings.model_dump(mode="json"))
         }
-        assert set(manifest.prompt_versions) == {"company", "services"}
+        assert set(manifest.prompt_versions) == {
+            "company",
+            "services",
+            "domain_model",
+            "domain_tools",
+        }
         run = RunStatus.model_validate_json((output / "run_status.json").read_bytes())
         assert run.state == "succeeded" and run.stage == "writing_artifacts"
 
@@ -238,7 +253,6 @@ def test_missing_required_app_stops_service_planning(tmp_path: Path) -> None:
     config = write_world_config(
         tmp_path / "world.toml",
         "atlas",
-        "services",
         applications={"required": ["payroll"]},
     )
     output = tmp_path / "missing-app"
@@ -270,7 +284,7 @@ def test_missing_required_app_stops_service_planning(tmp_path: Path) -> None:
 def test_duplicate_app_rejected_in_service_proposals_and_saved_world(
     tmp_path, atlas_world_dir
 ):
-    config = write_world_config(tmp_path / "world.toml", "atlas", "services")
+    config = write_world_config(tmp_path / "world.toml", "atlas", entities=["orders"])
     spec = ServicesSpec.model_validate_json(
         (atlas_world_dir / "services.json").read_bytes()
     )
@@ -294,6 +308,17 @@ def test_duplicate_app_rejected_in_service_proposals_and_saved_world(
     generator = FixedGenerator(
         company_profile("Atlas", "dispatch", "schedule_shipments"),
         {"services": services},
+        domain={"entities": {"orders": {"fields": {}}}},
+        tools={
+            "tools": [
+                {
+                    "id": "orders.get",
+                    "operation": "get",
+                    "entity": "orders",
+                    "read_fields": ["id"],
+                }
+            ]
+        },
     )
     with pytest.raises(ValueError, match="one service per resolved provider app"):
         asyncio.run(
@@ -309,7 +334,7 @@ def test_provider_selection_counts_distinct_usable_preferred_apps(tmp_path: Path
 
     if not any(p.id == "env0" and p.available for p in list_providers()):
         pytest.skip("Install env0 to compare both real provider catalogs")
-    path = write_world_config(tmp_path / "world.toml", "atlas", "services")
+    path = write_world_config(tmp_path / "world.toml", "atlas")
     config = tomllib.loads(path.read_text(encoding="utf-8"))
     config["providers"] = {"automationbench": {}, "env0": {}}
     config["business"]["applications"] = {
@@ -345,7 +370,7 @@ def test_provider_selection_counts_distinct_usable_preferred_apps(tmp_path: Path
         ("retail", ("inventory", "returns"), {}),
     ],
 )
-def test_domain_checkpoint_writes_named_or_inferred_entities(
+def test_world_writes_named_or_inferred_entities(
     tmp_path: Path,
     example: str,
     entities: tuple[str, ...],
@@ -353,7 +378,7 @@ def test_domain_checkpoint_writes_named_or_inferred_entities(
 ) -> None:
     configured_output = tmp_path / "configured-output"
     config = write_world_config(
-        tmp_path / f"{example}.toml", example, "domain-model", output=configured_output
+        tmp_path / f"{example}.toml", example, output=configured_output
     )
     business = parse_world_config(config.read_bytes()).business
     generator = FixedGenerator(
@@ -379,6 +404,26 @@ def test_domain_checkpoint_writes_named_or_inferred_entities(
                 for name in entities
             },
             "writable_fields": writable_fields,
+        },
+        tools={
+            "tools": [
+                {
+                    "id": f"{entities[0]}.get",
+                    "operation": "get",
+                    "entity": entities[0],
+                    "read_fields": ["id"],
+                },
+                *[
+                    {
+                        "id": f"{entity}.update",
+                        "operation": "update",
+                        "entity": entity,
+                        "write_fields": fields,
+                        "read_fields": ["id"],
+                    }
+                    for entity, fields in writable_fields.items()
+                ],
+            ]
         },
     )
 
@@ -410,11 +455,11 @@ def test_domain_checkpoint_writes_named_or_inferred_entities(
     )
     assert manifest.model_versions["domain_model"] == "fixed-response"
     assert "domain_model" in manifest.prompt_versions
-    assert manifest.status == "unverified"
+    assert manifest.status == "passed"
 
 
-def test_domain_checkpoint_rejects_omitted_required_entity(tmp_path: Path) -> None:
-    config = write_world_config(tmp_path / "world.toml", "atlas", "domain-model")
+def test_world_rejects_omitted_required_entity(tmp_path: Path) -> None:
+    config = write_world_config(tmp_path / "world.toml", "atlas")
     output = tmp_path / "missing-entities"
     generator = FixedGenerator(
         company_profile("Atlas", "dispatch", "schedule_shipments"),
@@ -437,7 +482,7 @@ def test_domain_checkpoint_rejects_omitted_required_entity(tmp_path: Path) -> No
 def test_domain_generation_rejects_writes_without_an_entity_description(
     tmp_path: Path,
 ) -> None:
-    config = write_world_config(tmp_path / "world.toml", "retail", "domain-model")
+    config = write_world_config(tmp_path / "world.toml", "retail")
     generator = FixedGenerator(
         company_profile("Harbor Retail", "support", "help_customers"),
         {},
@@ -462,13 +507,10 @@ def test_domain_generation_rejects_writes_without_an_entity_description(
     assert not (output / "domain_model.json").exists()
 
 
-def retail_returns_inputs(
-    tmp_path: Path, checkpoint: WorldGenerationCheckpoint
-) -> tuple[Path, FixedGenerator]:
+def retail_returns_inputs(tmp_path: Path) -> tuple[Path, FixedGenerator]:
     config = write_world_config(
         tmp_path / "world.toml",
         "retail",
-        checkpoint,
         entities=[
             {"returns": "Staff may directly edit only the return handling note."}
         ],
@@ -528,15 +570,8 @@ def retail_returns_inputs(
     return config, generator
 
 
-@pytest.mark.parametrize(
-    ("checkpoint", "status"), [("domain-tools", "unverified"), ("runtime", "passed")]
-)
-def test_tools_checkpoint_writes_loadable_definitions(
-    tmp_path: Path,
-    checkpoint: WorldGenerationCheckpoint,
-    status: str,
-) -> None:
-    config, generator = retail_returns_inputs(tmp_path, checkpoint)
+def test_world_writes_runtime_validated_tools(tmp_path: Path) -> None:
+    config, generator = retail_returns_inputs(tmp_path)
     output = asyncio.run(
         generate_world(
             config=config,
@@ -567,34 +602,31 @@ def test_tools_checkpoint_writes_loadable_definitions(
     )
     assert manifest.model_versions["domain_tools"] == "fixed-response"
     assert "domain_tools" in manifest.prompt_versions
-    assert manifest.status == status
-    if checkpoint == "runtime":
-        seed = {"returns": [{"id": "R1", "status": "received"}]}
-        with load_world(output).open_session(domain_seed=seed) as session:
-            ids = {tool.id for tool in session.tools()}
-            assert {
-                "returns.get",
-                "returns.update_handling_note",
-                "mail.gmail_get_email_by_id",
-            } <= ids
-            page = session.execute(
-                "returns.search", {"filters": {"status": "received"}}
-            )
-            assert page.success and page.payload == {
-                "records": [{"id": "R1"}],
-                "next_after_id": None,
-            }
-            result = session.execute(
-                "returns.update_handling_note",
-                {
-                    "id": "R1",
-                    "changes": {"handling_note": "Package checked"},
-                },
-            )
-            assert result.success
-            assert session.state()["domain"]["returns"] == [
-                {"id": "R1", "handling_note": "Package checked", "status": "received"}
-            ]
+    assert manifest.status == "passed"
+    seed = {"returns": [{"id": "R1", "status": "received"}]}
+    with load_world(output).open_session(domain_seed=seed) as session:
+        ids = {tool.id for tool in session.tools()}
+        assert {
+            "returns.get",
+            "returns.update_handling_note",
+            "mail.gmail_get_email_by_id",
+        } <= ids
+        page = session.execute("returns.search", {"filters": {"status": "received"}})
+        assert page.success and page.payload == {
+            "records": [{"id": "R1"}],
+            "next_after_id": None,
+        }
+        result = session.execute(
+            "returns.update_handling_note",
+            {
+                "id": "R1",
+                "changes": {"handling_note": "Package checked"},
+            },
+        )
+        assert result.success
+        assert session.state()["domain"]["returns"] == [
+            {"id": "R1", "handling_note": "Package checked", "status": "received"}
+        ]
 
 
 def retail_task_replies() -> dict[type[BaseModel], JsonObject]:
@@ -643,7 +675,7 @@ def test_unified_bundle_publishes_and_revalidates_a_creation_and_slack_reply(tmp
     )
     from agent_world_studio.runtime.revalidation import revalidate_scenarios
 
-    config, author = retail_returns_inputs(tmp_path, "runtime")
+    config, author = retail_returns_inputs(tmp_path)
     settings = tomllib.loads(config.read_text())
     settings["business"]["entities"] = [
         {
@@ -678,23 +710,20 @@ def test_unified_bundle_publishes_and_revalidates_a_creation_and_slack_reply(tmp
 
     author.task_responses = responses
 
-    def review(world_path, revision):
-        world = load_world(world_path)
-        assert world.domain.creatable_fields == {"returns": ["status", "handling_note"]}
-        assert "returns.create" in {tool.id for tool in world.catalog.tools}
-        return revision
-
     original = generate(
         config=config,
         output_dir=tmp_path / "published",
         generator=author,
-        review_permissions=review,
     )
     offline = revalidate_scenarios(
         bundle_path=original, config=config, output_dir=tmp_path / "revalidated"
     )
     for path in [original, offline]:
         bundle = load_bundle(path)
+        assert bundle.world.domain.creatable_fields == {
+            "returns": ["status", "handling_note"]
+        }
+        assert "returns.create" in {tool.id for tool in bundle.world.catalog.tools}
         (key,) = bundle.manifest.scenario_ids
         item = bundle.scenario(key)
         assert [a.type for a in item.verifier.assertions[:2]] == [
@@ -711,10 +740,9 @@ def test_generated_world_to_replayed_retail_return(tmp_path: Path) -> None:
         generate_tasks,
         load_bundle,
     )
-    from agent_world_studio.runtime.world import approve_world_permissions
     from agent_world_studio.verification import validate_replays
 
-    config, author = retail_returns_inputs(tmp_path, "runtime")
+    config, author = retail_returns_inputs(tmp_path)
     settings = tomllib.loads(config.read_text(encoding="utf-8"))
     settings["bundle"] = "unified"
     settings["evaluation"] = {
@@ -731,19 +759,15 @@ def test_generated_world_to_replayed_retail_return(tmp_path: Path) -> None:
     world = asyncio.run(
         generate_world(config=config, output_dir=tmp_path / "world", generator=author)
     )
-    plans = tmp_path / "plans"
-
-    async def plan() -> Path:
-        return await generate_tasks(
-            config=config, world_path=world, output_dir=plans, generator=author
-        )
-
-    with pytest.raises(ValueError, match="reviewed for this exact revision"):
-        asyncio.run(plan())
-    assert not plans.exists()
     revision = load_world(world).manifest.world_revision
-    approve_world_permissions(world, revision)
-    asyncio.run(plan())
+    plans = asyncio.run(
+        generate_tasks(
+            config=config,
+            world_path=world,
+            output_dir=tmp_path / "plans",
+            generator=author,
+        )
+    )
     published = asyncio.run(
         generate_scenarios(
             config=config,
@@ -774,28 +798,18 @@ def test_generated_world_to_replayed_retail_return(tmp_path: Path) -> None:
     config.write_text(tomli_w.dumps(settings))
     original = config.read_bytes()
 
-    def review(path: Path, presented: str) -> str:
-        assert presented == revision
-        assert (
-            load_world(path).manifest.input_hashes
-            == load_world(world).manifest.input_hashes
-        )
-        assert (path / "tools.json").read_bytes() == (world / "tools.json").read_bytes()
-        assert (path / "domain_model.json").read_bytes() == (
-            world / "domain_model.json"
-        ).read_bytes()
-        # Editing the original input during review must not change later stages.
-        config.write_text('run = "invalid"\n')
-        return presented
-
-    unified = generate(
-        config=config,
-        review_permissions=review,
-        generator=author,
+    unified = generate(config=config, generator=author)
+    generated = load_bundle(unified)
+    assert (
+        generated.world.manifest.input_hashes == load_world(world).manifest.input_hashes
     )
+    for name in ("tools.json", "domain_model.json"):
+        assert (tmp_path / "unified.run/world" / name).read_bytes() == (
+            world / name
+        ).read_bytes()
     assert unified == tmp_path / "unified"
     assert (tmp_path / "unified.run/config.toml").read_bytes() == original
-    assert load_bundle(unified).manifest == bundle.manifest
+    assert generated.manifest == bundle.manifest
     assert json.loads(
         (tmp_path / "unified.run/generation_status.json").read_bytes()
     ) == {
@@ -804,102 +818,56 @@ def test_generated_world_to_replayed_retail_return(tmp_path: Path) -> None:
     }
 
 
-@pytest.mark.parametrize(
-    ("configured_review", "flags", "should_prompt"),
-    [
-        (None, [], False),
-        (True, [], True),
-        (False, ["--review-permissions"], True),
-        (True, ["--no-review-permissions"], False),
-    ],
-)
-def test_generate_cli_permission_review(
-    tmp_path, monkeypatch, capsys, configured_review, flags, should_prompt
-):
+def test_generate_cli_publishes_from_its_config_snapshot(tmp_path, monkeypatch, capsys):
     from agent_world_studio import load_bundle
     from agent_world_studio.cli import main
     from agent_world_studio.llm.client import OpenAICompatibleGenerator
 
-    config, author = retail_returns_inputs(tmp_path, "runtime")
+    config, author = retail_returns_inputs(tmp_path)
     settings = tomllib.loads(config.read_text())
     settings["bundle"] = "published"
     settings["tasks"] = {"families": 1, "plans_per_family": 1}
     settings["scenarios"] = {"variants_per_plan": 1}
-    if configured_review is not None:
-        settings["run"]["review_permissions"] = configured_review
     config.write_text(tomli_w.dumps(settings))
     author.task_responses = retail_task_replies()
-    monkeypatch.setattr(OpenAICompatibleGenerator, "generate", author.generate)
 
-    args = ["generate", "--config", str(config), *flags]
-    if should_prompt:
-        monkeypatch.setattr("sys.stdin", StringIO(""))
-        with pytest.raises(SystemExit) as stopped:
-            main(args)
-        assert stopped.value.code == 1
-        assert "Enter the reviewed revision" in capsys.readouterr().err
-        run = tmp_path / "published.run"
-        status = json.loads((run / "generation_status.json").read_bytes())
-        assert status["status"] == "awaiting_review"
-        assert load_world(run / "world").manifest.reviewed_permissions_revision is None
-        assert not (tmp_path / "published").exists()
-    else:
-        main(args)
-        out = capsys.readouterr()
-        assert "Enter the reviewed revision" not in out.err
-        bundle = load_bundle(json.loads(out.out)["output"])
-        assert bundle.manifest.scenario_ids == ["return_notes_001-v001"]
-        assert (
-            bundle.world.manifest.reviewed_permissions_revision
-            == bundle.manifest.world_revision
-        )
+    async def generate_response(**kwargs):
+        # Later stages must still use the snapshot if the input changes during generation.
+        if kwargs["response_model"] is CompanyProfile:
+            config.write_text('run = "invalid"\n')
+        return await author.generate(**kwargs)
+
+    monkeypatch.setattr(
+        OpenAICompatibleGenerator, "generate", staticmethod(generate_response)
+    )
+    main(["generate", "--config", str(config)])
+    bundle = load_bundle(json.loads(capsys.readouterr().out)["output"])
+    assert bundle.manifest.scenario_ids == ["return_notes_001-v001"]
+    assert bundle.world.manifest.world_revision == bundle.manifest.world_revision
 
 
-@pytest.mark.parametrize(
-    ("decision", "error_type", "state"),
-    [
-        (None, ValueError, "awaiting_review"),
-        ("old revision", ValueError, "failed"),
-        ("interrupt", KeyboardInterrupt, "failed"),
-    ],
-)
-def test_unified_generation_preserves_world_when_review_stops(
-    tmp_path, decision, error_type, state
-):
+def test_unified_generation_preserves_world_when_task_planning_fails(tmp_path):
     from agent_world_studio import generate
+    from agent_world_studio.generation.tasks.generate import FamilyProposals
 
-    config, author = retail_returns_inputs(tmp_path, "runtime")
+    config, author = retail_returns_inputs(tmp_path)
+    author.task_responses[FamilyProposals] = {"families": []}
     bundle = tmp_path / "bundle"
     run = tmp_path / "bundle.run"
+    with pytest.raises(ValueError, match="Propose exactly"):
+        generate(config=config, output_dir=bundle, generator=author)
 
-    def review(world, revision):
-        assert load_world(world).manifest.world_revision == revision
-        if decision == "interrupt":
-            raise KeyboardInterrupt
-        return decision
-
-    with pytest.raises(error_type):
-        generate(
-            config=config,
-            output_dir=bundle,
-            review_permissions=review,
-            generator=author,
-        )
-    assert load_world(run / "world").manifest.reviewed_permissions_revision is None
-    assert not (run / "task_plans").exists() and not bundle.exists()
+    manifest = load_world(run / "world").manifest
+    assert manifest.status == "passed"
+    assert not bundle.exists()
     status = json.loads((run / "generation_status.json").read_bytes())
-    assert (status["stage"], status["status"]) == ("permission_review", state)
+    assert (status["stage"], status["status"]) == ("task_plans", "failed")
     with pytest.raises(FileExistsError):
-        generate(
-            config=config,
-            output_dir=bundle,
-            review_permissions=review,
-            generator=author,
-        )
+        generate(config=config, output_dir=bundle, generator=author)
 
 
 def test_cancelled_world_generation_records_terminal_state(tmp_path: Path) -> None:
-    config = write_world_config(tmp_path / "world.toml", "atlas", "services")
+    config = write_world_config(tmp_path / "world.toml", "atlas")
     output = tmp_path / "cancelled"
 
     async def run() -> None:

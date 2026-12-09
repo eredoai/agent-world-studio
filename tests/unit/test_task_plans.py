@@ -479,7 +479,7 @@ def test_repair_unusable_family_service_and_report_unused_apps(
 
 
 @pytest.mark.provider
-def test_generated_plans_reload_and_pin_reviewed_world(
+def test_generated_plans_reload_and_pin_world_revision(
     tmp_path, reviewed_task_world, atlas_world_dir, task_plans
 ):
     import asyncio
@@ -539,7 +539,7 @@ def test_generated_plans_reload_and_pin_reviewed_world(
             )
         )
 
-    with pytest.raises(ValueError, match="reviewed"):
+    with pytest.raises(ValueError, match="passed runtime validation"):
         generate(atlas_world_dir, out, FixedGenerator())
     before = hash_file(reviewed_task_world / "manifest.json")
     assert generate(reviewed_task_world, out, FixedGenerator()) == out

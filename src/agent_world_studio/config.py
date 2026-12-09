@@ -25,7 +25,6 @@ from .models import (
     NonBlankText,
     PolicySpec,
     ScaleSpec,
-    WorldGenerationCheckpoint,
 )
 
 CatalogId = Annotated[str, StringConstraints(strict=True, pattern=r"^\S+$")]
@@ -126,9 +125,7 @@ class ProvidersConfig(ContractModel):
 
 
 class WorldRunConfig(ContractModel):
-    until: WorldGenerationCheckpoint
     output: NonBlankText | None = None
-    review_permissions: StrictBool = False
 
 
 PositiveCount = Annotated[int, Field(strict=True, gt=0)]
@@ -159,7 +156,7 @@ class GenerationSettings(GenerationConfig):
 class WorldConfig(ProvidersConfig):
     business: BusinessSpec
     generation: GenerationSettings
-    run: WorldRunConfig
+    run: WorldRunConfig = Field(default_factory=WorldRunConfig)
     tasks: TaskSettings = Field(default_factory=TaskSettings)
     scenarios: ScenarioSettings = Field(default_factory=ScenarioSettings)
 

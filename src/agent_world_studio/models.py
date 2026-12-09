@@ -405,9 +405,6 @@ class ValidationReport(ContractModel):
 
 
 RunState = Literal["running", "succeeded", "failed"]
-WorldGenerationCheckpoint = Literal[
-    "services", "domain-model", "domain-tools", "runtime"
-]
 GenerationStage = Literal[
     "company_and_discovery",
     "company_discovery_and_domain",
@@ -443,7 +440,14 @@ class WorldManifest(ContractModel):
     prompt_versions: dict[NonBlankText, NonBlankText]
     generation: GenerationConfig
     status: ValidationStatus
-    reviewed_permissions_revision: Sha256Digest | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_legacy_permission_review(cls, value: object) -> object:
+        if isinstance(value, dict) and "reviewed_permissions_revision" in value:
+            value = value.copy()
+            del value["reviewed_permissions_revision"]
+        return value
 
     @field_validator("generation", mode="before")
     @classmethod
@@ -460,17 +464,6 @@ class WorldManifest(ContractModel):
                 f"unsupported world format version {value} (supported: 1 and {WORLD_FORMAT_VERSION})"
             )
         return value
-
-    @model_validator(mode="after")
-    def check_permission_review(self) -> Self:
-        if self.reviewed_permissions_revision is not None:
-            if self.reviewed_permissions_revision != self.world_revision:
-                raise ValueError(
-                    "Permission review revision must match the world revision"
-                )
-            if self.status != "passed":
-                raise ValueError("Permission review requires passed runtime validation")
-        return self
 
     @field_validator("artifact_hashes")
     @classmethod

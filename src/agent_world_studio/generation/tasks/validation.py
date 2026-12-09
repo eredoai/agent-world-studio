@@ -1,4 +1,4 @@
-"""Static task feasibility against one reviewed world revision."""
+"""Static task feasibility against one runtime-validated world revision."""
 
 import json
 import re
@@ -36,15 +36,9 @@ from .capabilities import PlanningContracts, ToolCapabilities
 _PLACEHOLDER = re.compile(r"\{\{\s*([a-z][a-z0-9_]*)\s*\}\}")
 
 
-def require_review(world: WorldDefinition) -> None:
-    manifest = world.manifest
-    if (
-        manifest.status != "passed"
-        or manifest.reviewed_permissions_revision != manifest.world_revision
-    ):
-        raise ValueError(
-            "Task planning requires a runtime-passed world with permissions reviewed for this exact revision"
-        )
+def require_runtime_validation(world: WorldDefinition) -> None:
+    if world.manifest.status != "passed":
+        raise ValueError("Task plans require a world that passed runtime validation")
 
 
 def _require_known(names: list[str], available: set[str], label: str) -> None:
@@ -462,7 +456,7 @@ def load_task_plans(
     world: WorldDefinition, plans_path: str | Path
 ) -> tuple[TaskPlans, TaskPlanManifest]:
     """Check the plan artifacts against one already verified world revision."""
-    require_review(world)
+    require_runtime_validation(world)
     root = Path(plans_path).resolve()
     manifest = TaskPlanManifest.model_validate_json(
         (root / "manifest.json").read_bytes()

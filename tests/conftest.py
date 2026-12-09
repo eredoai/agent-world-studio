@@ -36,10 +36,7 @@ def reviewed_task_world(
     from agent_world_studio.app_providers import get_provider
     from agent_world_studio.artifacts import hash_file, write_json
     from agent_world_studio.models import ProviderToolSpec
-    from agent_world_studio.runtime.world import (
-        approve_world_permissions,
-        world_revision,
-    )
+    from agent_world_studio.runtime.world import load_world, world_revision
 
     atlas_bundle = shutil.copytree(
         atlas_world_dir, tmp_path_factory.mktemp("worlds") / "atlas"
@@ -94,7 +91,8 @@ def reviewed_task_world(
         manifest["artifact_hashes"][name] = hash_file(atlas_bundle / name)
     manifest["world_revision"] = world_revision(manifest["artifact_hashes"])
     write_json(manifest_file, manifest)
-    approve_world_permissions(atlas_bundle, manifest["world_revision"])
+    with load_world(atlas_bundle).open_session() as session:
+        assert "company_email.reply" in {tool.id for tool in session.tools()}
     return atlas_bundle
 
 

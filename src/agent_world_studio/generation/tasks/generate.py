@@ -1,4 +1,4 @@
-"""Generate structured families and plans against a reviewed tool catalog."""
+"""Generate structured families and plans against a validated tool catalog."""
 
 import asyncio
 from dataclasses import dataclass
@@ -43,7 +43,7 @@ from .validation import (
     check_family,
     check_plan,
     plan_structure,
-    require_review,
+    require_runtime_validation,
     summarize,
 )
 
@@ -433,7 +433,7 @@ async def generate_tasks(
     generator: StructuredGenerator | None = None,
 ) -> Path:
     world = load_world(world_path)
-    require_review(world)
+    require_runtime_validation(world)
     settings = parse_world_config(Path(config).read_bytes())
     model = settings.generation.model_for("tasks")
     output = check_new_output(Path(output_dir), [Path(world_path)])

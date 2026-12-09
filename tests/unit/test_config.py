@@ -72,7 +72,7 @@ def test_rejects_mapping_to_undeclared_provider() -> None:
             b'business = {name = "Atlas", description = "Freight forwarder."}\n'
             b"providers = {sandbox = {}}\n"
             b'application_mapping.email = {provider = "typo", app = "gmail"}\n'
-            b'generation = {}\nrun.until = "services"\n'
+            b"generation = {}\n"
         )
 
 

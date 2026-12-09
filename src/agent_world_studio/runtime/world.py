@@ -4,7 +4,6 @@ import json
 from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from ..models import (
     CompanySpec,
@@ -44,7 +43,7 @@ def world_revision(hashes: dict[str, str]) -> str:
 
 
 class WorldDefinition:
-    """A saved world whose runtime sessions use the same approved catalog."""
+    """A saved world whose runtime sessions share the same tool catalog."""
 
     def __init__(
         self,
@@ -154,24 +153,3 @@ def load_world(path: str | Path) -> WorldDefinition:
     )
     catalog = ToolCatalog.model_validate_json(artifacts["tools.json"])
     return WorldDefinition(manifest, company, runtime, catalog)
-
-
-def approve_world_permissions(path: str | Path, revision: str) -> WorldManifest:
-    """Record permission approval for one validated runtime revision."""
-    root = Path(path).resolve()
-    world = load_world(root)
-    manifest = world.manifest
-    if manifest.world_revision != revision:
-        raise ValueError("Reviewed revision does not match the current world revision")
-    if manifest.status != "passed":
-        raise ValueError("Permission review requires passed runtime validation")
-    with world.open_session():
-        manifest.reviewed_permissions_revision = manifest.world_revision
-    content = manifest.model_dump_json(indent=2, exclude_none=True) + "\n"
-    with NamedTemporaryFile(
-        mode="w", dir=root, encoding="utf-8", delete_on_close=False
-    ) as file:
-        file.write(content)
-        file.close()
-        Path(file.name).replace(root / "manifest.json")
-    return manifest

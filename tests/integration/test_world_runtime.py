@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sqlite3
 from hashlib import sha256
 from importlib.util import find_spec
@@ -12,7 +13,6 @@ from agent_world_studio.app_providers.contracts import (
     ToolFailure,
     ToolSuccess,
 )
-from agent_world_studio.cli import main
 from agent_world_studio.models import (
     JsonObject,
     ToolCatalog,
@@ -146,9 +146,8 @@ def test_bundle_load_checks_hashes_and_session_open_rejects_schema_drift(
         load_world(atlas_bundle).open_session()
 
 
-def test_world_permission_review_is_separate_and_pinned(
+def test_load_world_checks_runtime_validation_and_accepts_legacy_manifests(
     atlas_bundle: Path,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     report_path = atlas_bundle / "validation_report.json"
     manifest_path = atlas_bundle / "manifest.json"
@@ -166,24 +165,12 @@ def test_world_permission_review_is_separate_and_pinned(
     manifest.artifact_hashes["validation_report.json"] = sha256(
         report_path.read_bytes()
     ).hexdigest()
-    manifest_path.write_text(manifest.model_dump_json(), encoding="utf-8")
-    assert load_world(atlas_bundle).manifest.reviewed_permissions_revision is None
-
-    args = ["approve-permissions", "--world", str(atlas_bundle), "--revision"]
-    with pytest.raises(SystemExit) as error:
-        main([*args, "0" * 64])
-    assert error.value.code == 1
-    assert "Reviewed revision does not match" in capsys.readouterr().err
-    assert load_world(atlas_bundle).manifest.reviewed_permissions_revision is None
-
-    main([*args, manifest.world_revision])
-    reviewed = load_world(atlas_bundle).manifest
-    assert (
-        reviewed.reviewed_permissions_revision
-        == reviewed.world_revision
-        == manifest.world_revision
-    )
-    assert reviewed.artifact_hashes == manifest.artifact_hashes
+    legacy = manifest.model_dump(mode="json")
+    legacy["reviewed_permissions_revision"] = manifest.world_revision
+    manifest_path.write_text(json.dumps(legacy), encoding="utf-8")
+    restored = load_world(atlas_bundle).manifest
+    assert restored == manifest
+    assert "reviewed_permissions_revision" not in restored.model_dump()
 
 
 def test_mcp_client_lists_and_calls_only_approved_tools(

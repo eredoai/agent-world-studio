@@ -4,13 +4,12 @@ import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
 
 import httpx
 
-from .artifacts import digest_json, write_text
+from .artifacts import digest_json, hash_file, write_text
 from .config import WorldConfig, parse_world_config
 from .generation.world.company import company_id, generate_company
 from .generation.world.domain_model import generate_domain_model
@@ -28,13 +27,12 @@ from .models import (
     RunStatus,
     ToolCatalog,
     ValidationReport,
-    ValidationStatus,
     WorldManifest,
 )
 from .runtime.domain_store import create_domain_store
 from .runtime.domain_tools import DomainToolRegistry, load_domain_tool_definitions
 from .runtime.session import WorldRuntime
-from .runtime.world import world_revision
+from .runtime.world import REQUIRED_RUNTIME_ARTIFACTS, world_revision
 
 
 async def generate_world(
@@ -43,7 +41,7 @@ async def generate_world(
     output_dir: str | Path | None = None,
     generator: StructuredGenerator | None = None,
 ) -> Path:
-    """Generate a world through the checkpoint in the workflow TOML."""
+    """Generate a world and verify its saved tool catalog in a runtime session."""
     world = parse_world_config(Path(config).read_bytes())
     input_hashes = {"world_config": digest_json(world.model_dump(mode="json"))}
     destination = output_dir if output_dir is not None else world.run.output
@@ -53,12 +51,7 @@ async def generate_world(
         else Path("outputs/worlds") / company_id(world.business.name)
     )
     output.mkdir(parents=True, exist_ok=False)
-    run = _RunRecorder(
-        output,
-        "company_and_discovery"
-        if world.run.until == "services"
-        else "company_discovery_and_domain",
-    )
+    run = _RunRecorder(output, "company_discovery_and_domain")
     try:
         if generator is not None:
             await _generate(world, generator, output, input_hashes, run)
@@ -92,17 +85,10 @@ async def _generate(
 ) -> None:
     business = world.business
     generation = world.generation
-    until = world.run.until
     company_settings = generation.model_for("company")
     service_settings = generation.model_for("services")
-    domain_settings = (
-        generation.model_for("domain_model") if until != "services" else None
-    )
-    tool_settings = (
-        generation.model_for("domain_tools")
-        if until in ("domain-tools", "runtime")
-        else None
-    )
+    domain_settings = generation.model_for("domain_model")
+    tool_settings = generation.model_for("domain_tools")
 
     async def build_company() -> tuple[CompanySpec, str]:
         company, prompt_revision = await generate_company(
@@ -141,12 +127,8 @@ async def _generate(
     async with asyncio.TaskGroup() as tasks:
         discovery = await asyncio.to_thread(discover_services, business, world)
         company_task = tasks.create_task(build_company())
-        domain_task = None
-        tool_task = None
-        if domain_settings is not None:
-            domain_task = tasks.create_task(build_domain(domain_settings))
-            if tool_settings is not None:
-                tool_task = tasks.create_task(build_tools(domain_task, tool_settings))
+        domain_task = tasks.create_task(build_domain(domain_settings))
+        tool_task = tasks.create_task(build_tools(domain_task, tool_settings))
 
         company, company_prompt = await company_task
         run.enter("services")
@@ -159,78 +141,47 @@ async def _generate(
         )
         _write_json(output / "services.json", planned.services)
         _write_json(output / "provider_config.json", planned.provider_config)
-        if domain_task is not None and not domain_task.done():
+        if not domain_task.done():
             run.enter("domain_model")
             await domain_task
-        if tool_task is not None and not tool_task.done():
+        if not tool_task.done():
             run.enter("domain_tools")
 
-    artifact_names = [
-        "company.json",
-        "services.json",
-        "provider_config.json",
-        "validation_report.json",
-    ]
-    model_versions = {
-        operation: settings.model
-        for operation, settings in (
-            ("company", company_settings),
-            ("services", service_settings),
-            ("domain_model", domain_settings),
-            ("domain_tools", tool_settings),
-        )
-        if settings is not None
-    }
-    prompt_versions = {"company": company_prompt, "services": planned.prompt_revision}
+    run.enter("runtime")
+    runtime = WorldRuntime(
+        DomainModel.model_validate_json((output / "domain_model.json").read_bytes()),
+        load_domain_tool_definitions(output / "domain_tools.jsonl"),
+        planned.services,
+        planned.provider_config,
+    )
+    catalog_path = output / "tools.json"
+    _write_json(catalog_path, runtime.discover_catalog())
+    saved_catalog = ToolCatalog.model_validate_json(catalog_path.read_bytes())
     evidence = [
         "Validated the generated company and resolved services.",
         "Attached the selected apps' native seed schema.",
+        "Created empty SQLite tables with foreign-key enforcement.",
+        "Registered business tools and derived their argument and result schemas.",
     ]
-    if domain_task is not None:
-        _, prompt_versions["domain_model"] = domain_task.result()
-        artifact_names.append("domain_model.json")
-        evidence.append("Created empty SQLite tables with foreign-key enforcement.")
-    if tool_task is not None:
-        prompt_versions["domain_tools"] = tool_task.result()
-        artifact_names.append("domain_tools.jsonl")
+    with runtime.open_session(saved_catalog):
         evidence.append(
-            "Registered business tools and derived their argument and result schemas."
+            "Verified the saved tool catalog against an initialized runtime."
         )
-    status: ValidationStatus = "unverified"
-    if until == "runtime":
-        run.enter("runtime")
-        runtime = WorldRuntime(
-            DomainModel.model_validate_json(
-                (output / "domain_model.json").read_bytes()
-            ),
-            load_domain_tool_definitions(output / "domain_tools.jsonl"),
-            planned.services,
-            planned.provider_config,
-        )
-        catalog_path = output / "tools.json"
-        _write_json(catalog_path, runtime.discover_catalog())
-        saved_catalog = ToolCatalog.model_validate_json(catalog_path.read_bytes())
-        with runtime.open_session(saved_catalog):
-            evidence.append(
-                "Verified the saved tool catalog against an initialized runtime."
-            )
-        artifact_names.append(catalog_path.name)
-        status = "passed"
 
     run.enter("writing_artifacts")
     _write_json(
         output / "validation_report.json",
         ValidationReport(
-            status=status,
+            status="passed",
             evidence=evidence,
             warnings=planned.warnings,
         ),
     )
 
     artifact_hashes = {
-        name: sha256((output / name).read_bytes()).hexdigest()
-        for name in artifact_names
+        name: hash_file(output / name) for name in sorted(REQUIRED_RUNTIME_ARTIFACTS)
     }
+    _, domain_prompt = domain_task.result()
     installed_version = version("agent-world-studio")
     _write_json(
         output / "manifest.json",
@@ -246,10 +197,20 @@ async def _generate(
                 planned.provider_config.provider: planned.provider_config.version
             },
             generator_version=installed_version,
-            model_versions=model_versions,
-            prompt_versions=prompt_versions,
+            model_versions={
+                "company": company_settings.model,
+                "services": service_settings.model,
+                "domain_model": domain_settings.model,
+                "domain_tools": tool_settings.model,
+            },
+            prompt_versions={
+                "company": company_prompt,
+                "services": planned.prompt_revision,
+                "domain_model": domain_prompt,
+                "domain_tools": tool_task.result(),
+            },
             generation=generation,
-            status=status,
+            status="passed",
         ),
     )
 

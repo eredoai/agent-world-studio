@@ -58,10 +58,6 @@ api_key_env = "GENERATION_API_KEY" # The local Codex server accepts any nonempty
 temperature = 0.2
 timeout_seconds = 620.0
 
-[run]
-until = "runtime"
-review_permissions = false
-
 # 20 task plans, each materialized as one runnable training scenario.
 [tasks]
 families = 5

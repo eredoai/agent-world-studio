@@ -11,7 +11,7 @@
   {% endfor %}
 </nav>
 {% if tab=="overview" %}
-  {{ metrics({'Applications':world.services.services|length if world.services else '—','Entities':world.domain.entities|length if world.domain else '—','Approved tools':world.tools.tools|length if world.tools else '—','Policies':world.company.policies|length if world.company else '—'}) }}
+  {{ metrics({'Applications':world.services.services|length if world.services else '—','Entities':world.domain.entities|length if world.domain else '—','Tools':world.tools.tools|length if world.tools else '—','Policies':world.company.policies|length if world.company else '—'}) }}
   <div class="split">
     <section class="panel padded">
       <h2>World contract</h2>
@@ -25,10 +25,6 @@
           {{ badge(run_label(world)) }}
         </dd>
         {% if world.manifest %}
-          <dt>Permission approval</dt>
-          <dd>
-            {{ 'Approved' if world.manifest.reviewed_permissions_revision==world.manifest.world_revision else 'Pending' }}
-          </dd>
           <dt>File integrity</dt>
           <dd>
             {{ world.changed_artifacts|length ~ ' issues' if world.changed_artifacts else 'Hashes match' }}
@@ -168,7 +164,7 @@
   </section>
 {% elif tab=="tools" and world.tools %}
   <section class="panel padded">
-    <h2>Approved tools</h2>
+    <h2>Tool catalog</h2>
     <form class="toolbar">
       {{ hidden_fields(query,['search','owner','source']) }}<label class="search">Search tools<input name="search"
                                                                                                      value="{{ query.get('search', '') }}">
