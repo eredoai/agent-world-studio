@@ -54,6 +54,7 @@ env0 = [
 generation = [
     { name = "httpx" },
     { name = "jinja2" },
+    { name = "rich" },
 ]
 inspect = [
     { name = "agent-client-protocol" },
@@ -89,6 +90,7 @@ requires-dist = [
     { name = "mock-slack", marker = "extra == 'env0'", git = "https://github.com/benchflow-ai/env0.git?subdirectory=packages%2Fenvironments%2Fmock-slack&rev=a292cc5aae29b12a0779da895616175485a526af" },
     { name = "openai", marker = "extra == 'inspect'", specifier = ">=2.45,<3" },
     { name = "pydantic", specifier = ">=2.12.5,<3" },
+    { name = "rich", marker = "extra == 'generation'", specifier = ">=15,<16" },
     { name = "starlette", marker = "extra == 'dashboard'", specifier = ">=1.0,<2" },
     { name = "starlette", marker = "extra == 'runtime'", specifier = ">=1.0,<2" },
     { name = "uvicorn", marker = "extra == 'dashboard'", specifier = ">=0.27,<1" },
