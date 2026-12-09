@@ -33,20 +33,15 @@ id = "approved_quote"
 text = "Quote annual prices in USD using the approved unit price on the buyer's opportunity."
 
 [business.applications]
-required = ["email", "team_messaging"]
+provider = "automationbench"
+email = { app = "gmail" }
+team_messaging = { app = "slack" }
 
 [business.scale]
 employees = 12
 customers = 30
 historical_days = 90
 events = 40
-
-[providers.automationbench]
-enabled = true
-
-[application_mapping]
-email = { provider = "automationbench", app = "gmail" }
-team_messaging = { provider = "automationbench", app = "slack" }
 
 [generation]
 seed = 42

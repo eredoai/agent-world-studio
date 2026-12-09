@@ -109,8 +109,10 @@ def write_world_config(
                 }
             ],
             "applications": {
-                "required": ["email", "team_messaging"],
-                "preferred": ["crm"],
+                "provider": "automationbench",
+                "email": {"app": "gmail"},
+                "team_messaging": {"required": True},
+                "crm": {"required": False},
             },
             "scale": {"customers": 40, "historical_days": 30},
         }
@@ -156,15 +158,39 @@ def test_two_businesses_generate_distinct_service_plans(tmp_path: Path) -> None:
             "schedule_shipments",
             "spreadsheets",
             "google_sheets",
+            {"provider": "automationbench"},
         ),
-        ("retail", "Harbor Retail", "support", "process_returns", "crm", "hubspot"),
+        (
+            "retail",
+            "Harbor Retail",
+            "support",
+            "process_returns",
+            "crm",
+            "hubspot",
+            {
+                "provider": "automationbench",
+                "email": {"app": "gmail"},
+                "team_messaging": {},
+                "crm": {"required": False},
+                "spreadsheets": {"app": "google_sheets", "required": False},
+            },
+        ),
     )
-    for example, name, department, process, category, expected_app in cases:
+    for (
+        example,
+        name,
+        department,
+        process,
+        category,
+        expected_app,
+        applications,
+    ) in cases:
         config = write_world_config(
             tmp_path / f"{example}.toml",
             example,
             entities=["orders"],
             output=tmp_path / example,
+            applications=applications,
         )
         world_settings = parse_world_config(config.read_bytes())
         business = world_settings.business
@@ -174,16 +200,19 @@ def test_two_businesses_generate_distinct_service_plans(tmp_path: Path) -> None:
                 "services": [
                     {
                         "id": "customer_mail",
+                        "app": "gmail",
                         "category": "email",
                         "purpose": "Contact customers",
                     },
                     {
                         "id": "operations_chat",
+                        "app": "slack",
                         "category": "team_messaging",
                         "purpose": "Coordinate work",
                     },
                     {
                         "id": process,
+                        "app": expected_app,
                         "category": category,
                         "purpose": process.replace("_", " "),
                     },
@@ -228,6 +257,14 @@ def test_two_businesses_generate_distinct_service_plans(tmp_path: Path) -> None:
             expected_app,
         }
         assert services.provider_seed_schema is not None
+        report = ValidationReport.model_validate_json(
+            (output / "validation_report.json").read_bytes()
+        )
+        assert report.warnings == (
+            ["Optional application category 'spreadsheets' was not selected."]
+            if example == "retail"
+            else []
+        )
         assert set(services.provider_seed_schema["properties"]) == {
             "meta",
             "gmail",
@@ -248,19 +285,17 @@ def test_two_businesses_generate_distinct_service_plans(tmp_path: Path) -> None:
         assert run.state == "succeeded" and run.stage == "writing_artifacts"
 
 
-def test_missing_required_app_stops_service_planning(tmp_path: Path) -> None:
+def test_unavailable_pinned_app_stops_service_planning(tmp_path: Path) -> None:
     config = write_world_config(
         tmp_path / "world.toml",
         "atlas",
-        applications={"required": ["payroll"]},
+        applications={"provider": "automationbench", "payroll": {"app": "missing_app"}},
     )
     output = tmp_path / "missing-app"
     generator = FixedGenerator(
         company_profile("Atlas", "dispatch", "schedule_shipments"), {}
     )
-    with pytest.raises(
-        ValueError, match=r"required application categories \(payroll\)"
-    ):
+    with pytest.raises(ValueError, match="payroll.*unavailable app 'missing_app'"):
         asyncio.run(
             generate_world(
                 config=config,
@@ -291,17 +326,14 @@ def test_duplicate_app_rejected_in_service_proposals_and_saved_world(
     with pytest.raises(ValueError, match="one service per world"):
         ServicesSpec(services=[*spec.services, duplicate])
     data = tomllib.loads(config.read_text())
-    data["application_mapping"]["inbox"] = {
-        "provider": "automationbench",
-        "app": "gmail",
-    }
+    data["business"]["applications"]["inbox"] = {"app": "gmail", "required": False}
     config.write_text(tomli_w.dumps(data))
     services = [
-        {"id": name, "category": category, "purpose": name}
-        for name, category in [
-            ("support", "email"),
-            ("billing", "inbox"),
-            ("chat", "team_messaging"),
+        {"id": name, "app": app, "category": category, "purpose": name}
+        for name, category, app in [
+            ("support", "email", "gmail"),
+            ("billing", "inbox", "gmail"),
+            ("chat", "team_messaging", "slack"),
         ]
     ]
     generator = FixedGenerator(
@@ -327,35 +359,55 @@ def test_duplicate_app_rejected_in_service_proposals_and_saved_world(
         )
 
 
-def test_provider_selection_counts_distinct_usable_preferred_apps(tmp_path: Path):
-    from agent_world_studio.app_providers import list_providers
+@pytest.mark.parametrize("provider", ["automationbench", "env0"])
+def test_discovery_sends_app_ids_and_descriptions_only_when_needed(
+    tmp_path: Path, provider: str
+):
+    from agent_world_studio.app_providers import get_provider, list_providers
     from agent_world_studio.generation.world.services import discover_services
 
-    if not any(p.id == "env0" and p.available for p in list_providers()):
-        pytest.skip("Install env0 to compare both real provider catalogs")
+    if not any(p.id == provider and p.available for p in list_providers()):
+        pytest.skip(f"Install {provider} to test its catalog")
     path = write_world_config(tmp_path / "world.toml", "atlas")
-    config = tomllib.loads(path.read_text(encoding="utf-8"))
-    config["providers"] = {"automationbench": {}, "env0": {}}
-    config["business"]["applications"] = {
-        "preferred": [
-            "support_mail",
-            "billing_mail",
-            "dispatch_mail",
-            "email",
-            "team_messaging",
-        ],
+    config = tomllib.loads(path.read_text())
+    catalog = {
+        app.app_id: app.description for app in get_provider(provider).list_apps()
     }
-    config["application_mapping"] = {
-        category: {"provider": "automationbench", "app": "gmail"}
-        for category in ("support_mail", "billing_mail", "dispatch_mail")
-    }
-    world = parse_world_config(tomli_w.dumps(config).encode())
-    discovery = discover_services(world.business, world)
-    assert discovery.provider.id == "env0"
-    assert {app.app_id for app in discovery.apps_by_category.values()} == {
-        "gmail",
-        "slack",
-    }
+    for pins in ({}, {"email": "gmail"}, {"email": "gmail", "team_messaging": "slack"}):
+        config["business"]["applications"] = {
+            "provider": provider,
+            **{
+                category: {"app": pins[category]} if category in pins else {}
+                for category in ("email", "team_messaging")
+            },
+        }
+        world = parse_world_config(tomli_w.dumps(config).encode())
+        discovery = discover_services(world.business.applications)
+        assert discovery.app_mapping == pins
+        assert discovery.required == {"email", "team_messaging"}
+        assert discovery.available_apps == ({} if len(pins) == 2 else catalog)
+
+
+@pytest.mark.parametrize(
+    ("email_app", "chat_app", "error"),
+    [
+        ("slack", "gmail", "Category 'email' is pinned to 'gmail'"),
+        ("gmail", "made_up", "App 'made_up' is unavailable"),
+        ("gmail", None, "Missing required application categories.*team_messaging"),
+    ],
+)
+def test_planner_validates_pins_catalog_and_required_categories(
+    tmp_path, email_app, chat_app, error
+):
+    config, author = retail_returns_inputs(tmp_path)
+    mail, chat = author.services["services"]
+    mail["app"] = email_app
+    if chat_app is None:
+        author.services["services"] = [mail]
+    else:
+        chat["app"] = chat_app
+    with pytest.raises(ValueError, match=error):
+        asyncio.run(generate_world(config=config, generator=author))
 
 
 @pytest.mark.parametrize(
@@ -384,9 +436,15 @@ def test_world_writes_named_or_inferred_entities(
         company_profile(business.name, "operations", "track_requests"),
         {
             "services": [
-                {"id": "mail", "category": "email", "purpose": "Contact customers"},
+                {
+                    "id": "mail",
+                    "category": "email",
+                    "app": "gmail",
+                    "purpose": "Contact customers",
+                },
                 {
                     "id": "chat",
+                    "app": "slack",
                     "category": "team_messaging",
                     "purpose": "Coordinate requests",
                 },
@@ -518,9 +576,15 @@ def retail_returns_inputs(tmp_path: Path) -> tuple[Path, FixedGenerator]:
         company_profile("Harbor Retail", "support", "help_customers"),
         {
             "services": [
-                {"id": "mail", "category": "email", "purpose": "Contact customers"},
+                {
+                    "id": "mail",
+                    "category": "email",
+                    "app": "gmail",
+                    "purpose": "Contact customers",
+                },
                 {
                     "id": "chat",
+                    "app": "slack",
                     "category": "team_messaging",
                     "purpose": "Coordinate requests",
                 },

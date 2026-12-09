@@ -357,7 +357,13 @@ class ServicesSpec(ContractModel):
 class ResolvedProviderConfig(ContractModel):
     provider: NonBlankText
     version: NonBlankText
-    config: JsonObject = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_legacy_empty_config(cls, value: object) -> object:
+        if isinstance(value, dict) and value.get("config") == {}:
+            return {key: item for key, item in value.items() if key != "config"}
+        return value
 
 
 class ToolSchema(ContractModel):

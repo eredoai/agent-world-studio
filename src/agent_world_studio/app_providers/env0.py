@@ -171,10 +171,6 @@ class Env0Provider:
     id = "env0"
     version = ENV0_REVISION
 
-    def validate_settings(self, settings: JsonObject) -> None:
-        if settings:
-            raise ValueError("env0 config must be empty")
-
     def list_apps(self) -> list[AppSpec]:
         return [
             AppSpec(
@@ -201,7 +197,6 @@ class Env0Provider:
     ) -> ProviderSession:
         if config.provider != self.id or config.version != self.version:
             raise ValueError(f"Expected config for env0 revision {self.version}")
-        self.validate_settings(config.config)
         if any(service.provider != self.id for service in services):
             raise ValueError("All env0 services must use the env0 provider")
         app_ids = [service.app for service in services]

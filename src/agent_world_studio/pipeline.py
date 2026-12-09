@@ -126,7 +126,7 @@ async def _generate(
             return prompt_revision
 
     async with asyncio.TaskGroup() as tasks:
-        discovery = await asyncio.to_thread(discover_services, business, world)
+        discovery = await asyncio.to_thread(discover_services, business.applications)
         company_task = tasks.create_task(build_company())
         domain_task = tasks.create_task(build_domain(domain_settings))
         tool_task = tasks.create_task(build_tools(domain_task, tool_settings))

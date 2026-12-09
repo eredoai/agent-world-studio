@@ -12,29 +12,36 @@ from agent_world_studio.evaluation.config import EvaluationConfig
 from agent_world_studio.models import GenerationConfig
 
 CONFIGS = Path(__file__).resolve().parents[2] / "configs"
-BRIEF = {"name": "Atlas", "description": "Freight forwarding."}
+BRIEF = {
+    "name": "Atlas",
+    "description": "Freight forwarding.",
+    "applications": {"provider": "env0"},
+}
+APPLICATIONS_TOML = b"""\
+generation = {}
+[business]
+name = "Atlas"
+description = "Freight forwarding."
+[business.applications]
+"""
 
 
-def test_logistics_brief_round_trips_across_provider_configs() -> None:
+def test_logistics_brief_round_trips_with_its_app_requirements() -> None:
     workflow = parse_workflow_config((CONFIGS / "examples/example.toml").read_bytes())
     world = workflow.world_config()
-    workflow.world_settings["providers"] = {"env0": {}}
-    workflow.world_settings["application_mapping"] = {
-        "email": {"provider": "env0", "app": "gmail"},
-        "team_messaging": {"provider": "env0", "app": "slack"},
-    }
-    env0 = workflow.world_config()
     restored = BusinessSpec.model_validate_json(world.business.model_dump_json())
-    assert restored == world.business == env0.business
-    assert set(world.providers) == {"automationbench"}
-    assert set(env0.providers) == {"env0"}
+    assert restored == world.business
+    assert restored.applications.provider == "automationbench"
+    assert restored.applications.categories["email"].app == "gmail"
+    assert restored.applications.categories["email"].required
+    assert not restored.applications.categories["crm"].required
 
 
-def test_business_requires_only_name_and_description() -> None:
-    business = BusinessSpec.model_validate(
-        {"name": "Harbor Retail", "description": "Specialty retailer."}
-    )
-    assert business.name == "Harbor Retail"
+def test_business_requires_only_name_description_and_provider() -> None:
+    business = BusinessSpec.model_validate(BRIEF)
+    assert business.name == "Atlas"
+    assert business.applications.provider == "env0"
+    assert business.applications.categories == {}
     assert business.entities is None
     assert business.policies == []
     assert business.scale is None
@@ -66,19 +73,32 @@ def test_policies_keep_exact_text_and_require_unique_ids() -> None:
         BusinessSpec.model_validate({**BRIEF, "policies": [rule, rule]})
 
 
-def test_rejects_mapping_to_undeclared_provider() -> None:
-    with pytest.raises(ValidationError, match="unknown provider 'typo'"):
-        parse_world_config(
-            b'business = {name = "Atlas", description = "Freight forwarder."}\n'
-            b"providers = {sandbox = {}}\n"
-            b'application_mapping.email = {provider = "typo", app = "gmail"}\n'
-            b"generation = {}\n"
-        )
+@pytest.mark.parametrize("provider", [b"", b'provider = ["env0", "automationbench"]'])
+def test_workflow_requires_one_provider(provider: bytes) -> None:
+    with pytest.raises(ValidationError, match=r"business\.applications\.provider"):
+        parse_world_config(APPLICATIONS_TOML + provider)
 
 
 def test_workflow_rejects_unknown_top_level_settings() -> None:
     with pytest.raises(ValueError, match="Unknown workflow config fields: evalution"):
         parse_workflow_config(b"[evalution]\n")
+
+
+def test_workflow_rejects_separate_provider_table() -> None:
+    with pytest.raises(ValueError, match="Unknown workflow config fields: providers"):
+        parse_world_config(
+            b'business = {name = "Atlas", description = "Freight forwarder."}\n'
+            b"generation = {}\n[providers.automationbench]\nconfig = {}\n"
+        )
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [b'"gmail"', b'{app = " "}', b'{required = "false"}', b'{apps = "gmail"}'],
+)
+def test_workflow_rejects_invalid_category_entry(entry: bytes) -> None:
+    with pytest.raises(ValidationError, match=r"business\.applications\.email"):
+        parse_world_config(APPLICATIONS_TOML + b'provider = "env0"\nemail = ' + entry)
 
 
 def test_evaluation_rejects_secret_urls_without_echoing_credentials() -> None:

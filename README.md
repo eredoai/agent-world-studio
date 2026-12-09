@@ -29,7 +29,17 @@ outputs/atlas/
 
 Set `generation.models.default.model` and `generation.models.default.base_url` for an OpenAI-compatible endpoint that supports Chat Completions JSON mode. Export the endpoint's API key as `GENERATION_API_KEY`. [Atlas Logistics config](configs/examples/example.toml)
 
-Each world uses one provider and one service ID per resolved app. Teams that share Gmail use the same mail service. Optional `timeout_seconds` on a generation model controls the HTTP timeout and defaults to 60. The client retries HTTP 429, 502, 503 and 504 up to twice.
+Select `"automationbench"` or `"env0"` in `[business.applications]`. With only `provider`, the generator chooses both the categories and the apps. Add a category to require it by default. Omit `app` to let the generator choose an app for that category.
+
+```toml
+[business.applications]
+provider = "automationbench"
+email = { app = "gmail" }                   # Require Gmail for email.
+team_messaging = { required = true }        # Require messaging and let the generator choose the app.
+crm = { app = "hubspot", required = false } # Use HubSpot if CRM is included.
+```
+
+Optional `timeout_seconds` on a generation model controls the HTTP timeout and defaults to 60. The client retries HTTP 429, 502, 503 and 504 up to twice.
 
 ```sh
 # Any nonempty value works with the local example server.

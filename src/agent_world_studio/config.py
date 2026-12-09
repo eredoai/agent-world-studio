@@ -3,24 +3,23 @@
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal
 
 from pydantic import (
     BeforeValidator,
+    ConfigDict,
     Field,
     PlainSerializer,
     StrictBool,
     StrictInt,
     StringConstraints,
     field_validator,
-    model_validator,
 )
 
 from .models import (
     ContractModel,
     EntityName,
     GenerationConfig,
-    JsonObject,
     NonBlankText,
     PolicySpec,
     ScaleSpec,
@@ -61,9 +60,21 @@ EntityInput = Annotated[
 ]
 
 
-class ApplicationRequirements(ContractModel):
-    required: list[CatalogId] = Field(default_factory=list)
-    preferred: list[CatalogId] = Field(default_factory=list)
+class ApplicationRequirement(ContractModel):
+    app: CatalogId | None = None
+    required: StrictBool = True
+
+
+class BusinessApplications(ContractModel):
+    model_config = ConfigDict(extra="allow")
+
+    provider: CatalogId
+    # Every other key in this TOML table names an application category.
+    __pydantic_extra__: dict[CatalogId, ApplicationRequirement] = Field(init=False)
+
+    @property
+    def categories(self) -> dict[str, ApplicationRequirement]:
+        return self.__pydantic_extra__
 
 
 class BusinessSpec(ContractModel):
@@ -73,9 +84,7 @@ class BusinessSpec(ContractModel):
     business_activities: list[NonBlankText] = Field(default_factory=list)
     entities: list[EntityInput] | None = None
     policies: list[PolicySpec] = Field(default_factory=list)
-    applications: ApplicationRequirements = Field(
-        default_factory=ApplicationRequirements
-    )
+    applications: BusinessApplications
     scale: ScaleSpec | None = None
 
     @field_validator("entities")
@@ -95,32 +104,6 @@ class BusinessSpec(ContractModel):
         if len({policy.id for policy in policies}) != len(policies):
             raise ValueError("policy IDs must be unique")
         return policies
-
-
-class ProviderSettings(ContractModel):
-    enabled: StrictBool = True
-    config: JsonObject = Field(default_factory=dict)
-
-
-class ApplicationMapping(ContractModel):
-    provider: CatalogId
-    app: CatalogId
-
-
-class ProvidersConfig(ContractModel):
-    providers: dict[CatalogId, ProviderSettings]
-    application_mapping: dict[CatalogId, ApplicationMapping] = Field(
-        default_factory=dict
-    )
-
-    @model_validator(mode="after")
-    def check_mapping_providers(self) -> Self:
-        for category, mapping in self.application_mapping.items():
-            if mapping.provider not in self.providers:
-                raise ValueError(
-                    f"application mapping {category!r} refers to unknown provider {mapping.provider!r}"
-                )
-        return self
 
 
 PositiveCount = Annotated[int, Field(strict=True, gt=0)]
@@ -147,7 +130,7 @@ class GenerationSettings(GenerationConfig):
     seed: StrictInt = 42
 
 
-class WorldConfig(ProvidersConfig):
+class WorldConfig(ContractModel):
     business: BusinessSpec
     generation: GenerationSettings
     tasks: TaskSettings = Field(default_factory=TaskSettings)

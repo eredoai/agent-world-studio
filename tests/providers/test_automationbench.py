@@ -206,13 +206,9 @@ def test_rejects_a_malformed_native_seed(
         assert _call(session, "hubspot_get_all_contacts", {})["contacts"] == []
 
 
-def test_rejects_invalid_provider_config(
+def test_rejects_stale_provider_revision(
     provider: AppProvider, config: ResolvedProviderConfig, services: list[ServiceSpec]
 ) -> None:
-    unsupported_options = config.model_copy(update={"config": {"unexpected": True}})
-    with pytest.raises(ValueError, match="AutomationBench config must be empty"):
-        provider.create(unsupported_options, services, {})
-
     stale_revision = config.model_copy(update={"version": "outdated"})
     with pytest.raises(ValueError, match="outdated"):
         provider.create(stale_revision, services, {})

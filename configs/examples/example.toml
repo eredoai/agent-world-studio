@@ -27,36 +27,19 @@ text = "Obtain manager approval before promising a refund to a customer."
 # enforcement = "reply_in_original_thread"
 
 [business.applications]
-# One provider must supply every required category. Unavailable preferred categories can be skipped.
-required = ["email", "team_messaging"]
-preferred = ["crm", "spreadsheets"]
+# Choose "automationbench" or "env0". With only a provider, the generator chooses categories and apps.
+provider = "automationbench"
+# Categories are required by default. Omit app to let the generator choose it.
+email = { app = "gmail", required = true }
+team_messaging = { app = "slack", required = true }
+crm = { app = "hubspot", required = false }
+spreadsheets = { app = "google_sheets", required = false }
 
 [business.scale]
 employees = 10
 customers = 20
 historical_days = 90
 events = 20
-
-# Provider IDs: "automationbench", "env0". Both accept only an empty config table.
-[providers.automationbench]
-enabled = true
-config = {}
-
-# For env0, disable AutomationBench and enable this table.
-# [providers.env0]
-# enabled = true
-# config = {}
-
-[application_mapping]
-# Keys are application categories. Values select a provider and one of its app IDs.
-# Run agws apps list to see the installed providers' app IDs and categories.
-email = { provider = "automationbench", app = "gmail" }
-team_messaging = { provider = "automationbench", app = "slack" }
-crm = { provider = "automationbench", app = "hubspot" }
-spreadsheets = { provider = "automationbench", app = "google_sheets" }
-# For env0, replace the mappings above with these two entries.
-# email = { provider = "env0", app = "gmail" }
-# team_messaging = { provider = "env0", app = "slack" }
 
 [generation]
 # Default seed for task planning and scenario materialization.
@@ -66,7 +49,6 @@ seed = 42
 model = "gpt-5.6-luna"
 # OpenAI-compatible Chat Completions API base URL, including its version prefix.
 base_url = "http://127.0.0.1:18001/v1"
-# Name of the environment variable that holds the API key.
 api_key_env = "GENERATION_API_KEY"
 temperature = 0.2
 timeout_seconds = 60.0

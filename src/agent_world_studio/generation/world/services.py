@@ -5,9 +5,8 @@ from typing import Annotated, Self
 
 from pydantic import Field, ValidationInfo, model_validator
 
-from ...app_providers import AppProvider, get_provider, list_providers
-from ...app_providers.contracts import AppSpec
-from ...config import BusinessSpec, ProvidersConfig
+from ...app_providers import AppProvider, get_provider
+from ...config import BusinessApplications, BusinessSpec
 from ...llm.client import StructuredGenerator
 from ...llm.rendering import render_prompt
 from ...models import (
@@ -27,8 +26,9 @@ from ...models import (
 class ServiceDiscovery:
     provider: AppProvider
     provider_config: ResolvedProviderConfig
-    apps_by_category: dict[str, AppSpec]
-    warnings: list[str]
+    required: set[str]
+    app_mapping: dict[str, str]
+    available_apps: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -39,169 +39,54 @@ class PlannedServices:
     prompt_revision: str
 
 
-@dataclass(frozen=True)
-class _ProviderCatalog:
-    provider: AppProvider
-    choices: dict[str, list[AppSpec]]
-
-
-def _catalog(provider: AppProvider, config: ProvidersConfig) -> _ProviderCatalog:
-    available: dict[str, AppSpec] = {}
-    for app in provider.list_apps():
-        capabilities = app.capabilities
-        if all(
-            (
-                capabilities.custom_seeding,
-                capabilities.tool_execution,
-                capabilities.state_inspection,
-                capabilities.reset,
-                capabilities.session_isolation,
-            )
-        ):
-            available[app.app_id] = app
-
-    choices: dict[str, list[AppSpec]] = {}
-    for app in available.values():
-        for category in app.categories:
-            if category not in config.application_mapping:
-                choices.setdefault(category, []).append(app)
-    for category, mapping in config.application_mapping.items():
-        if mapping.provider == provider.id and mapping.app in available:
-            choices[category] = [available[mapping.app]]
-    return _ProviderCatalog(provider, choices)
-
-
-def discover_services(
-    business: BusinessSpec, providers: ProvidersConfig
-) -> ServiceDiscovery:
-    """Select one available provider and resolve the app choices for its categories."""
-    required = set(business.applications.required)
-    preferred = set(business.applications.preferred)
-    installed = {info.id for info in list_providers() if info.available}
-    catalogs = [
-        _catalog(get_provider(provider_id), providers)
-        for provider_id, settings in providers.providers.items()
-        if settings.enabled and provider_id in installed
-    ]
-    candidates = [
-        catalog
-        for catalog in catalogs
-        if catalog.choices and required <= catalog.choices.keys()
-    ]
-    if not candidates:
-        available = (
-            ", ".join(
-                f"{catalog.provider.id} ({', '.join(sorted(catalog.choices)) or 'none'})"
-                for catalog in catalogs
-            )
-            or "none"
-        )
-        requested = ", ".join(sorted(required)) or "any application category"
-        raise ValueError(
-            f"No single enabled, available provider supplies the required application "
-            f"categories ({requested}). Available categories by provider: {available}. "
-            "Check application mappings and enabled provider extras."
-        )
-
-    unambiguous = [
-        catalog
-        for catalog in candidates
-        if all(len(catalog.choices[category]) == 1 for category in required)
-    ]
-    if not unambiguous:
-        ambiguous_required = {
-            category
-            for catalog in candidates
-            for category in required
-            if len(catalog.choices[category]) > 1
-        }
-        raise ValueError(
-            f"Multiple apps match required application categories: "
-            f"{', '.join(sorted(ambiguous_required))}. "
-            "Set application_mapping entries in the workflow TOML."
-        )
-
-    unambiguous = [
-        catalog
-        for catalog in unambiguous
-        if len({catalog.choices[c][0].app_id for c in required}) == len(required)
-    ]
-    if not unambiguous:
-        raise ValueError(
-            "Required application categories must resolve to distinct provider apps"
-        )
-
-    requested_categories = required | preferred
-    app_counts = [
-        len(
-            {
-                apps[0].app_id
-                for category, apps in catalog.choices.items()
-                if category in requested_categories and len(apps) == 1
-            }
-        )
-        for catalog in unambiguous
-    ]
-    best_count = max(app_counts)
-    winners = [
-        catalog
-        for catalog, count in zip(unambiguous, app_counts, strict=True)
-        if count == best_count
-    ]
-    if len(winners) != 1:
-        names = ", ".join(sorted(catalog.provider.id for catalog in winners))
-        raise ValueError(
-            f"Ambiguous provider selection ({names}). Set application_mapping entries in the workflow TOML."
-        )
-
-    selected = winners[0]
-    selected.provider.validate_settings(
-        providers.providers[selected.provider.id].config
-    )
-    ambiguous = sorted(
-        category
-        for category in preferred
-        if len(selected.choices.get(category, [])) > 1
-    )
-    if ambiguous:
-        raise ValueError(
-            f"Multiple apps on {selected.provider.id} match preferred application categories: "
-            f"{', '.join(ambiguous)}. Set application_mapping entries in the workflow TOML."
-        )
-    apps_by_category = {
-        category: apps[0]
-        for category, apps in selected.choices.items()
-        if len(apps) == 1
+def discover_services(applications: BusinessApplications) -> ServiceDiscovery:
+    """Discover usable apps and validate pins before requesting a service plan."""
+    provider = get_provider(applications.provider)
+    apps = {
+        app.app_id: app.description
+        for app in provider.list_apps()
+        if app.capabilities.custom_seeding
+        and app.capabilities.tool_execution
+        and app.capabilities.state_inspection
+        and app.capabilities.reset
+        and app.capabilities.session_isolation
     }
-    if not apps_by_category:
-        raise ValueError(
-            f"No unambiguous application categories are available on {selected.provider.id}. "
-            "Set application_mapping entries in the workflow TOML."
-        )
-    warnings = [
-        f"Preferred application category {category!r} is unavailable on {selected.provider.id}."
-        for category in sorted(preferred - apps_by_category.keys())
+    if not apps:
+        raise ValueError(f"Provider {provider.id!r} has no usable apps")
+    categories = applications.categories
+    app_mapping = {
+        category: entry.app
+        for category, entry in categories.items()
+        if entry.app is not None
+    }
+    for category, app_id in app_mapping.items():
+        if app_id not in apps:
+            raise ValueError(
+                f"Category {category!r} names unavailable app {app_id!r} on {provider.id}"
+            )
+
+    required = {category for category, entry in categories.items() if entry.required}
+    pinned_required = [
+        app for category, app in app_mapping.items() if category in required
     ]
+    if len(set(pinned_required)) != len(pinned_required):
+        raise ValueError("Required application categories must map to distinct apps")
+    if categories and len(app_mapping) == len(categories):
+        apps = {}  # The pins already name every app the planner needs to consider.
     return ServiceDiscovery(
-        provider=selected.provider,
+        provider=provider,
         provider_config=ResolvedProviderConfig(
-            provider=selected.provider.id,
-            version=selected.provider.version,
-            config=providers.providers[selected.provider.id].config,
+            provider=provider.id, version=provider.version
         ),
-        apps_by_category=apps_by_category,
-        warnings=warnings,
+        required=required,
+        app_mapping=app_mapping,
+        available_apps=apps,
     )
-
-
-@dataclass(frozen=True)
-class _PlanConstraints:
-    required: set[str]
-    apps_by_category: dict[str, AppSpec]
 
 
 class _ServiceDraft(ContractModel):
     id: NonBlankText
+    app: NonBlankText
     category: NonBlankText
     purpose: NonBlankText
 
@@ -222,27 +107,30 @@ class _ServicesDraft(ContractModel):
                     f"Relationship references unknown service IDs {sorted(unknown)}"
                 )
 
-        constraints = info.context
-        if not isinstance(constraints, _PlanConstraints):
-            raise ValueError(
-                "Service plan validation requires the discovered categories"
-            )
+        discovery = info.context
+        if not isinstance(discovery, ServiceDiscovery):
+            raise ValueError("Service plan validation requires the provider catalog")
         categories = {service.category for service in self.services}
-        unavailable = categories - constraints.apps_by_category.keys()
-        if unavailable:
-            raise ValueError(
-                f"Unavailable application categories {sorted(unavailable)}"
-            )
-        missing = constraints.required - categories
+        missing = discovery.required - categories
         if missing:
             raise ValueError(
                 f"Missing required application categories {sorted(missing)}"
             )
-        apps = [constraints.apps_by_category[s.category].app_id for s in self.services]
-        if len(set(apps)) != len(apps):
-            raise ValueError(
-                f"Choose only one service per resolved provider app: {apps}"
-            )
+        for service in self.services:
+            pinned = discovery.app_mapping.get(service.category)
+            if pinned is not None:
+                if service.app != pinned:
+                    raise ValueError(
+                        f"Category {service.category!r} is pinned to {pinned!r}"
+                    )
+            elif service.app not in discovery.available_apps:
+                raise ValueError(
+                    f"App {service.app!r} is unavailable for category {service.category!r}"
+                )
+        if len(categories) != len(self.services):
+            raise ValueError("Choose one app per application category")
+        if len({service.app for service in self.services}) != len(self.services):
+            raise ValueError("Choose only one service per resolved provider app")
         return self
 
 
@@ -258,20 +146,13 @@ async def generate_services(
         "business": business.model_dump(
             mode="json",
             include={"description", "industry", "business_activities", "applications"},
+            exclude_none=True,
         ),
         "company": company.model_dump(
             mode="json",
             include={"name", "departments", "business_processes", "policies"},
         ),
-        "available_applications": [
-            {
-                "category": category,
-                "app": app.app_id,
-                "name": app.name,
-                "description": app.description,
-            }
-            for category, app in sorted(discovery.apps_by_category.items())
-        ],
+        "available_apps": discovery.available_apps,
     }
     prompt = render_prompt(
         __package__, "services.jinja2", context=context, response_model=_ServicesDraft
@@ -281,22 +162,25 @@ async def generate_services(
         user_prompt=prompt.user,
         response_model=_ServicesDraft,
         settings=settings,
-        validation_context=_PlanConstraints(
-            required=set(business.applications.required),
-            apps_by_category=discovery.apps_by_category,
-        ),
+        validation_context=discovery,
     )
     services = [
         ServiceSpec(
             id=service.id,
             category=service.category,
             provider=discovery.provider.id,
-            app=discovery.apps_by_category[service.category].app_id,
+            app=service.app,
             purpose=service.purpose,
         )
         for service in draft.services
     ]
     app_ids = sorted({service.app for service in services})
+    optional = {
+        category
+        for category, entry in business.applications.categories.items()
+        if not entry.required
+    }
+    skipped = optional - {service.category for service in services}
     return PlannedServices(
         services=ServicesSpec(
             services=services,
@@ -304,6 +188,9 @@ async def generate_services(
             provider_seed_schema=discovery.provider.seed_schema(app_ids),
         ),
         provider_config=discovery.provider_config,
-        warnings=discovery.warnings,
+        warnings=[
+            f"Optional application category {category!r} was not selected."
+            for category in sorted(skipped)
+        ],
         prompt_revision=prompt.revision,
     )
