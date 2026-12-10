@@ -28,6 +28,7 @@ from agent_world_studio.scenarios import (
     PreserveUnrelated,
     RealizedBranch,
     ReplayResult,
+    RevalidationReport,
     ScenarioSpec,
     ScenarioValidationReport,
     TaskSpec,
@@ -326,6 +327,18 @@ def test_reviewed_bundle_reports_source_revision_and_named_rejection(
     assert source in response.text
     assert "<h3>invoice_001</h3>" in response.text
     assert reason in unescape(response.text) and "Rejection reason" in response.text
+
+    report.attempted = 3
+    report.accepted = 2
+    report.revalidation = RevalidationReport(
+        attempted=2, passed=1, failed=1, rejections={"invoice_003": "Replay failed"}
+    )
+    write_json(tmp_path / "validation_report.json", report)
+    page = dashboard(tmp_path).get("/scenarios").text
+    assert "<h3>Generation</h3>" in page and "<b>3</b> attempted" in page
+    assert "<h3>Offline revalidation</h3>" in page and "<b>2</b> attempted" in page
+    assert "<b>1</b> passed" in page and "<b>1</b> failed" in page
+    assert "<code>invoice_003</code> Replay failed" in page
 
 
 def test_dashboard_opens_plans_in_the_selected_family() -> None:

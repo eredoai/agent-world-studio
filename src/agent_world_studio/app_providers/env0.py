@@ -14,7 +14,7 @@ from time import monotonic, sleep
 from typing import Annotated, Literal
 
 import httpx
-from pydantic import ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
 
 from ..models import (
     ContractModel,
@@ -54,6 +54,9 @@ _CAPABILITIES = ProviderCapabilities(
     session_isolation=True,
 )
 _MAILBOX = "/gmail/v1/users/{user_id}/messages"
+_RESPONSE_OBJECT = TypeAdapter(
+    JsonObject, config=ConfigDict(allow_inf_nan=False, hide_input_in_errors=True)
+)
 
 
 class _Arguments(ContractModel):
@@ -266,14 +269,21 @@ def _start_app(
     raise ProviderInfrastructureError(f"env0 {app_id} failed to start: {detail}")
 
 
+def _response_object(response: httpx.Response, operation: str) -> JsonObject:
+    try:
+        return _RESPONSE_OBJECT.validate_json(response.content)
+    except ValidationError as error:
+        raise ProviderInfrastructureError(
+            f"env0 {operation} expected a JSON object in the response"
+        ) from error
+
+
 def _admin_request(client: httpx.Client, method: str, path: str) -> JsonObject:
     try:
-        result = client.request(method, path).raise_for_status().json()
-    except (httpx.HTTPError, ValueError) as error:
+        response = client.request(method, path).raise_for_status()
+    except httpx.HTTPError as error:
         raise ProviderInfrastructureError(f"env0 {path} failed") from error
-    if not isinstance(result, dict):
-        raise ProviderInfrastructureError(f"env0 {path} returned an invalid response")
-    return result
+    return _response_object(response, path)
 
 
 def _reset(client: httpx.Client) -> None:
@@ -352,13 +362,26 @@ class _Env0Session:
                     f"env0 {tool} returned HTTP {response.status_code}"
                 )
             if not response.is_success:
+                message = response.text
+                if not message.strip():
+                    message = f"env0 {tool} returned HTTP {response.status_code}"
                 return ToolFailure(
-                    error=ToolError(code="native_error", message=response.text)
+                    error=ToolError(code="native_error", message=message)
                 )
-            result = response.json()
-            if result.get("ok") is False:
+            result = _response_object(response, tool)
+            ok = result.get("ok")
+            if action.app == "slack" and not isinstance(ok, bool):
+                raise ProviderInfrastructureError(
+                    f"env0 {tool} expected a boolean 'ok' field"
+                )
+            if ok is False:
+                message = result.get("error")
+                if not isinstance(message, str) or not message.strip():
+                    raise ProviderInfrastructureError(
+                        f"env0 {tool} returned a rejection without an error message"
+                    )
                 return ToolFailure(
-                    error=ToolError(code="native_error", message=result["error"])
+                    error=ToolError(code="native_error", message=message)
                 )
             return ToolSuccess(payload=result)
 

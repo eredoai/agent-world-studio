@@ -72,6 +72,7 @@ def evaluation_view(root: Path, selected: str | None, revision: str | None) -> d
                     != sorted(config.scenario_ids)
                     or any(
                         e.bundle_revision != results.bundle_revision
+                        or e.runtime_revision != config.runtime_revision
                         for e in results.episodes
                     )
                 ):

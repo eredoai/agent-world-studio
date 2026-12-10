@@ -1,5 +1,6 @@
 """Provider-independent models for the serialized world bundle."""
 
+from ipaddress import ip_address
 from math import isfinite
 from typing import Annotated, Literal, Self
 
@@ -84,6 +85,21 @@ def check_endpoint(url: AnyHttpUrl) -> AnyHttpUrl:
             "base_url must omit user info, query parameters, and fragments"
         )
     return url
+
+
+def require_secure_model_endpoint(url: AnyHttpUrl) -> None:
+    """Allow credentials on HTTPS and on loopback HTTP connections."""
+    host = (url.host or "").strip("[]")
+    if url.scheme == "https" or host.removesuffix(".") == "localhost":
+        return
+    try:
+        address = ip_address(host)
+    except ValueError:
+        pass  # A DNS name other than localhost needs HTTPS.
+    else:
+        if address.is_loopback:
+            return
+    raise ValueError("A model endpoint with an API key requires HTTPS outside loopback")
 
 
 class ModelSettings(ContractModel):

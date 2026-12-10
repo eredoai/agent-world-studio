@@ -165,6 +165,57 @@ def test_bundle_and_dashboard_check_the_same_scenario_files(relocated_bundle):
         load_bundle(root, scenario_id=other)
 
 
+def test_offline_revalidation_counts_only_scenarios_replayed_this_run(
+    relocated_bundle, tmp_path
+):
+    from agent_world_studio.artifacts import write_json
+    from agent_world_studio.runtime.bundle import publish_bundle
+    from agent_world_studio.runtime.revalidation import revalidate_scenarios
+
+    original = load_bundle(relocated_bundle)
+    key, *remaining = original.manifest.scenario_ids
+    solution = original.scenario(key).reference_solution
+    solution.actions = solution.wrong_actions
+    # A saved positive control that no longer achieves the expected outcome.
+    (relocated_bundle / "manifest.json").unlink()
+    write_json(
+        relocated_bundle / "scenarios" / key / "reference_solution.json", solution
+    )
+    publish_bundle(relocated_bundle, original.report)
+
+    first_path = revalidate_scenarios(
+        bundle_path=relocated_bundle, output_dir=tmp_path / "first"
+    )
+    first = load_bundle(first_path)
+    assert first.manifest.scenario_ids == remaining
+    report = first.report
+    replay = report.revalidation
+    assert (replay.attempted, replay.passed, replay.failed) == (
+        len(remaining) + 1,
+        len(remaining),
+        1,
+    )
+    assert set(replay.rejections) == {key}
+    assert "reference scored 0" in replay.rejections[key]
+    assert (report.attempted, report.accepted, report.rejected, report.rejections) == (
+        original.report.attempted,
+        original.report.accepted,
+        original.report.rejected,
+        original.report.rejections,
+    )
+    second_path = revalidate_scenarios(
+        bundle_path=first_path, output_dir=tmp_path / "second"
+    )
+    second = load_bundle(second_path)
+    assert second.report.source_bundle_revision == first.manifest.bundle_revision
+    assert second.report.revalidation.model_dump() == {
+        "attempted": len(remaining),
+        "passed": len(remaining),
+        "failed": 0,
+        "rejections": {},
+    }
+
+
 FIXTURES = Path(__file__).parents[1] / "fixtures"
 
 
@@ -664,6 +715,12 @@ def test_plan_checks_during_generation_and_offline_replay(
     main(["revalidate-scenarios", "--bundle", str(original), "--output", str(target)])
     assert json.loads(capsys.readouterr().out)["output"] == str(target)
     reviewed = load_bundle(target)
+    assert reviewed.report.revalidation.model_dump() == {
+        "attempted": 4,
+        "passed": 4,
+        "failed": 0,
+        "rejections": {},
+    }
     assert reviewed.report.source_bundle_revision == source.manifest.bundle_revision
     assert reviewed.manifest.scenario_ids == source.manifest.scenario_ids
     assert reviewed.report.rejections == source.report.rejections

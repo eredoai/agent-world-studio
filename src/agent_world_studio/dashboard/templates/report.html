@@ -5,9 +5,10 @@
             hx-select="#generation-report" hx-swap="outerHTML show:none" hx-push-url="false"></span>
     {% endif %}
     <div class="panel-head">
-      <h2>Generation outcome</h2>
+      <h2>{{ 'Scenario validation' if report.revalidation else 'Generation outcome' }}</h2>
       {{ badge(report.status) }}
     </div>
+    {% if report.revalidation %}<h3>Generation</h3>{% endif %}
     <div class="outcomes">
       <span><b>{{ report.attempted }}</b> attempted</span><span><b>{{ report.accepted }}</b> accepted</span><span><b>{{ report.rejected }}</b> rejected</span>
       {% set pending = report.attempted-report.accepted-report.rejected %}
@@ -15,6 +16,15 @@
         <span><b>{{ pending }}</b> unrecorded</span>
       {% endif %}
     </div>
+    {% if report.revalidation %}
+      <h3>Offline revalidation</h3>
+      <div class="outcomes">
+        <span><b>{{ report.revalidation.attempted }}</b> attempted</span><span><b>{{ report.revalidation.passed }}</b> passed</span><span><b>{{ report.revalidation.failed }}</b> failed</span>
+      </div>
+      {% for scenario_id, reason in report.revalidation.rejections.items() %}
+        <p><code>{{ scenario_id }}</code> {{ reason }}</p>
+      {% endfor %}
+    {% endif %}
     {{ report_notes(report) }}{% if report.source_bundle_revision %}
     <p>
       Source bundle revision <code>{{ report.source_bundle_revision }}</code>

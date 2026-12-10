@@ -6,6 +6,73 @@ from pathlib import Path
 import pytest
 
 
+@pytest.mark.parametrize("backend", ["inspect-ai", "verifiers-v1", "halo"])
+def test_evaluate_rejects_remote_http_with_a_key_before_starting_a_run(
+    backend, tmp_path, monkeypatch
+):
+    from agent_world_studio.evaluation.config import EvaluationConfig
+    from agent_world_studio.evaluation.run import evaluate
+
+    config = EvaluationConfig(
+        backend=backend,
+        base_url="http://model.example.test/v1",
+        api_key_env="STUDIO_TEST_KEY",
+        model="scripted",
+        bundle=tmp_path / "bundle",
+        output_dir=tmp_path / "runs",
+    )
+    monkeypatch.setenv(config.api_key_env, "test-key")
+    with pytest.raises(ValueError, match="requires HTTPS"):
+        evaluate(config)
+    assert not config.output_dir.exists()
+
+
+@pytest.mark.provider
+@pytest.mark.parametrize("fault", ["wrong_pass", "wrong_fail", "missing_assertion"])
+def test_evaluate_refuses_to_publish_inconsistent_runner_evidence(
+    relocated_bundle, tmp_path, monkeypatch, fault
+):
+    from agent_world_studio.evaluation import run
+    from agent_world_studio.evaluation.config import EvaluationConfig
+    from agent_world_studio.runtime.bundle import load_bundle
+
+    key = load_bundle(relocated_bundle).manifest.scenario_ids[0]
+    config = EvaluationConfig(
+        backend="halo",
+        model="scripted",
+        base_url="https://models.example.test/v1",
+        bundle=relocated_bundle,
+        output_dir=tmp_path / "eval",
+        scenario_ids=[key],
+    )
+
+    def faulty_runner(saved, directory, bundle, env):
+        assertions = {a.id: True for a in bundle.scenario(key).verifier.assertions}
+        target = next(iter(assertions))
+        if fault == "wrong_pass":
+            assertions[target] = False
+        elif fault == "missing_assertion":
+            del assertions[target]
+        return [
+            {
+                "scenario_id": key,
+                "bundle_revision": saved.bundle_revision,
+                "runtime_version": bundle.manifest.runtime_version,
+                "runtime_revision": saved.runtime_revision,
+                "provider_versions": bundle.manifest.provider_versions,
+                "assertions": assertions,
+                "score": int(fault != "wrong_fail"),
+            }
+        ]
+
+    monkeypatch.setattr(run, "_halo", faulty_runner)
+    with pytest.raises(ValueError, match="assertion"):
+        run.evaluate(config)
+    (directory,) = config.output_dir.iterdir()
+    assert (directory / "failure.json").is_file()
+    assert not (directory / "results.json").exists()
+
+
 @pytest.mark.provider
 def test_workflow_evaluation_selection_and_saved_config(relocated_bundle, tmp_path):
     from agent_world_studio.evaluation.config import EvaluationConfig
@@ -83,6 +150,7 @@ def test_pilot_native_scores_and_tool_schemas(
     from aiohttp import web
     from scripted_model import scripted_model
 
+    from agent_world_studio.artifacts import runtime_revision
     from agent_world_studio.runtime.bundle import load_bundle
 
     for key in ("GENERATION_API_KEY", "EVAL_API_KEY", "PRIME_API_KEY"):
@@ -92,12 +160,14 @@ def test_pilot_native_scores_and_tool_schemas(
     scenarios = [bundle.scenario(key) for key in bundle.manifest.scenario_ids]
     by_instruction = {item.task.instruction: item for item in scenarios}
     bodies = []
+    auth_headers = []
     overlap = None
     waiting = set()
 
     @web.middleware
     async def capture(request, handler):
         body = await request.json()
+        auth_headers.append(request.headers.get("Authorization"))
         bodies.append(body)
         if overlap is not None:
             waiting.add(
@@ -130,7 +200,14 @@ def test_pilot_native_scores_and_tool_schemas(
                 f"halo_executable = {json.dumps(str(halo))}\n"
             )
             for model, case in [("scripted", "reference"), ("no-op", "no_op")]:
+                if model == "scripted":
+                    expected_key = "pilot-test-key"
+                    monkeypatch.setenv("EVAL_API_KEY", expected_key)
+                else:
+                    expected_key = "EMPTY"
+                    monkeypatch.delenv("EVAL_API_KEY", raising=False)
                 bodies.clear()
+                auth_headers.clear()
                 selected = (
                     [scenario_id]
                     if model == "scripted"
@@ -161,6 +238,7 @@ def test_pilot_native_scores_and_tool_schemas(
                 saved = json.loads((directory / "config.json").read_bytes())
                 assert saved["scenario_ids"] == selected
                 assert saved["bundle_revision"] == summary["bundle_revision"]
+                assert saved["runtime_revision"] == runtime_revision()
                 assert [
                     episode["scenario_id"] for episode in summary["episodes"]
                 ] == selected
@@ -170,10 +248,12 @@ def test_pilot_native_scores_and_tool_schemas(
                         r for r in item.validation_report.replays if r.case == case
                     )
                     assert episode["score"] == expected.score
+                    assert episode["runtime_revision"] == saved["runtime_revision"]
                     assert episode["assertions"] == {
                         a.id: a.passed for a in expected.assertions
                     }
                 assert bodies
+                assert set(auth_headers) == {f"Bearer {expected_key}"}
                 for body in bodies:
                     (instruction,) = [
                         m["content"] for m in body["messages"] if m["role"] == "user"

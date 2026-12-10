@@ -1,17 +1,21 @@
 import json
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import mkdtemp
 
-from ..artifacts import write_json
+from pydantic import AnyHttpUrl
+
+from ..artifacts import runtime_revision, write_json
+from ..models import require_secure_model_endpoint
 from ..runtime.bundle import EvaluationBundle, load_bundle
 from .config import EvaluationConfig
-from .results import SavedConfig, SavedScores
+from .results import SavedConfig, SavedScores, ScoredEpisode
 
 
-def _prime(config: SavedConfig, directory: Path) -> list[dict]:
+def _prime(config: SavedConfig, directory: Path, env: dict[str, str]) -> list[dict]:
     executable = Path(sys.executable).with_name("vf-run")
     if not executable.is_file():
         raise ValueError(
@@ -49,7 +53,7 @@ def _prime(config: SavedConfig, directory: Path) -> list[dict]:
     ]
     if config.max_concurrency is not None:
         args.extend(["-c", str(config.max_concurrency)])
-    subprocess.run(args, check=True, stdout=sys.stderr)
+    subprocess.run(args, check=True, stdout=sys.stderr, env=env)
     episodes = []
     for line in (directory / "prime/traces.jsonl").read_text().splitlines():
         record = json.loads(line)
@@ -64,7 +68,9 @@ def _prime(config: SavedConfig, directory: Path) -> list[dict]:
     return episodes
 
 
-def _halo(config: SavedConfig, directory: Path, bundle: EvaluationBundle) -> list[dict]:
+def _halo(
+    config: SavedConfig, directory: Path, bundle: EvaluationBundle, env: dict[str, str]
+) -> list[dict]:
     executable = config.halo_executable or shutil.which("agws-halo")
     if not executable or not Path(executable).is_file():
         raise ValueError(
@@ -100,6 +106,7 @@ def _halo(config: SavedConfig, directory: Path, bundle: EvaluationBundle) -> lis
         text=True,
         check=True,
         stdout=sys.stderr,
+        env=env,
     )
     episodes = []
     for line in (directory / "halo.jsonl").read_text().splitlines():
@@ -109,9 +116,11 @@ def _halo(config: SavedConfig, directory: Path, bundle: EvaluationBundle) -> lis
     return episodes
 
 
-def _run(config: SavedConfig, directory: Path, bundle: EvaluationBundle) -> dict:
+def _run(
+    config: SavedConfig, directory: Path, bundle: EvaluationBundle, env: dict[str, str]
+) -> SavedScores:
     if config.backend == "verifiers-v1":
-        episodes = _prime(config, directory)
+        episodes = _prime(config, directory, env)
     elif config.backend == "inspect-ai":
         try:
             from .inspect_backend import run_inspect
@@ -122,27 +131,44 @@ def _run(config: SavedConfig, directory: Path, bundle: EvaluationBundle) -> dict
                 "Install the Studio inspect extra for inspect-ai"
             ) from error
 
-        episodes = run_inspect(config, directory, bundle)
+        episodes = run_inspect(
+            config, directory, bundle, api_key=env.get(config.api_key_env) or "EMPTY"
+        )
     else:
-        episodes = _halo(config, directory, bundle)
-    if sorted(e["scenario_id"] for e in episodes) != sorted(config.scenario_ids):
+        episodes = _halo(config, directory, bundle, env)
+    scored = [ScoredEpisode.model_validate(episode) for episode in episodes]
+    if sorted(e.scenario_id for e in scored) != sorted(config.scenario_ids):
         raise ValueError("Runner results differ from the selected scenarios")
     revision = bundle.manifest.bundle_revision
-    for episode in episodes:
-        if episode["bundle_revision"] != revision:
+    for episode in scored:
+        if episode.bundle_revision != revision:
             raise ValueError("Runner scored a different bundle revision")
-    by_id = {episode["scenario_id"]: episode for episode in episodes}
-    return {
-        "backend": config.backend,
-        "harness": config.harness,
-        "model": config.model,
-        "bundle_revision": revision,
-        "directory": str(directory),
-        "episodes": [by_id[scenario_id] for scenario_id in config.scenario_ids],
-    }
+        if episode.runtime_revision != config.runtime_revision:
+            raise ValueError("Runner scored with a different Studio runtime revision")
+        verifier = bundle.scenario(episode.scenario_id).verifier
+        if episode.assertions.keys() != {a.id for a in verifier.assertions}:
+            raise ValueError(
+                f"Runner assertion IDs differ from scenario {episode.scenario_id!r}"
+            )
+    by_id = {episode.scenario_id: episode for episode in scored}
+    return SavedScores(
+        backend=config.backend,
+        harness=config.harness,
+        model=config.model,
+        bundle_revision=revision,
+        directory=str(directory),
+        episodes=[by_id[scenario_id] for scenario_id in config.scenario_ids],
+    )
 
 
 def evaluate(config: EvaluationConfig) -> dict:
+    env = os.environ.copy()
+    endpoint = AnyHttpUrl(config.base_url)
+    if env.get(config.api_key_env):
+        require_secure_model_endpoint(endpoint)
+    elif endpoint.scheme == "http":
+        # Pin keyless HTTP runs before any runner can load a fallback credential.
+        env[config.api_key_env] = "EMPTY"
     bundle = load_bundle(config.bundle)
     manifest = bundle.manifest
     scenario_ids = config.scenario_ids or manifest.scenario_ids
@@ -158,11 +184,12 @@ def evaluate(config: EvaluationConfig) -> dict:
         **config.model_dump(exclude={"scenario_ids"}),
         scenario_ids=scenario_ids,
         bundle_revision=manifest.bundle_revision,
+        runtime_revision=runtime_revision(),
     )
     write_json(directory / "config.json", saved.model_dump(mode="json", by_alias=True))
     print(f"Evaluation artifacts: {directory}", file=sys.stderr)
     try:
-        summary = SavedScores.model_validate(_run(saved, directory, bundle))
+        summary = _run(saved, directory, bundle, env)
         write_json(directory / "results.json", summary)
     except subprocess.CalledProcessError as error:
         write_json(

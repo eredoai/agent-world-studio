@@ -1,4 +1,4 @@
-"""Read Studio workflow TOML and validate the inputs used by generation."""
+"""Read Studio workflow TOML and validate generation and evaluation settings."""
 
 import tomllib
 from dataclasses import dataclass
@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import (
+    AnyHttpUrl,
     BeforeValidator,
     ConfigDict,
     Field,
@@ -23,6 +24,7 @@ from .models import (
     NonBlankText,
     PolicySpec,
     ScaleSpec,
+    check_endpoint,
 )
 
 CatalogId = Annotated[str, StringConstraints(strict=True, pattern=r"^\S+$")]
@@ -130,6 +132,36 @@ class GenerationSettings(GenerationConfig):
     seed: StrictInt = 42
 
 
+Backend = Literal["verifiers-v1", "inspect-ai", "halo"]
+ScenarioIds = Annotated[list[NonBlankText], Field(min_length=1)]
+
+
+class EvaluationSettings(ContractModel):
+    """Workflow settings before applying evaluation CLI overrides."""
+
+    backend: Backend | None = None
+    model: NonBlankText | None = None
+    base_url: NonBlankText | None = None
+    scenario_ids: ScenarioIds | None = None
+    api_key_env: NonBlankText = "EVAL_API_KEY"
+    max_turns: PositiveCount = 6
+    timeout_seconds: PositiveCount = 300
+    max_concurrency: PositiveCount | None = None
+    halo_executable: Path | None = None
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_endpoint(cls, value: str | None) -> str | None:
+        return str(check_endpoint(AnyHttpUrl(value))) if value is not None else None
+
+    @field_validator("scenario_ids")
+    @classmethod
+    def unique_ids(cls, ids: list[str] | None) -> list[str] | None:
+        if ids is not None and len(ids) != len(set(ids)):
+            raise ValueError("Duplicate evaluation scenario IDs")
+        return ids
+
+
 class WorldConfig(ContractModel):
     business: BusinessSpec
     generation: GenerationSettings
@@ -164,7 +196,7 @@ class OutputLayout:
 class WorkflowConfig(ContractModel):
     world_settings: dict[str, object]
     output_dir: NonBlankText
-    evaluation: dict[str, object] | None = None
+    evaluation: EvaluationSettings | None = None
 
     def world_config(self) -> WorldConfig:
         return WorldConfig.model_validate(self.world_settings)
@@ -181,6 +213,12 @@ def parse_workflow_config(source: bytes) -> WorkflowConfig:
     fields = tomllib.loads(source.decode("utf-8"))
     output_dir = fields.pop("output_dir", "outputs")
     evaluation = fields.pop("evaluation", None)
+    if isinstance(evaluation, dict) and {"bundle", "output_dir"}.intersection(
+        evaluation
+    ):
+        raise ValueError(
+            "Set output_dir at the top level of the workflow TOML and use --bundle to select a bundle"
+        )
     unknown = fields.keys() - WorldConfig.model_fields.keys()
     if unknown:
         raise ValueError(

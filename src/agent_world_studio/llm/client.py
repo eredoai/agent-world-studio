@@ -7,7 +7,7 @@ from typing import Protocol, TypeVar
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from ..models import ModelSettings
+from ..models import ModelSettings, require_secure_model_endpoint
 
 ResponseT = TypeVar("ResponseT", bound=BaseModel)
 _MAX_REPAIRS = 2
@@ -79,6 +79,7 @@ class OpenAICompatibleGenerator:
             raise GenerationError(
                 f"Set {settings.api_key_env} before requesting model generation"
             )
+        require_secure_model_endpoint(settings.base_url)
 
         messages = [
             {"role": "system", "content": system_prompt},

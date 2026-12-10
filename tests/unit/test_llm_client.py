@@ -243,3 +243,47 @@ def test_transient_requests_retry_with_configured_timeout(model_settings):
         asyncio.run(generate())
     assert attempts == [240, 240] and "private credential" not in str(error.value)
     assert "invalid_api_key" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("url", "allowed"),
+    [
+        ("https://model.example.test/v1", True),
+        ("http://model.example.test/v1", False),
+        ("http://localhost.example.test/v1", False),
+        ("http://192.168.1.1/v1", False),
+        ("http://localhost:8000/v1", True),
+        ("http://127.0.0.2/v1", True),
+        ("http://[::1]:8000/v1", True),
+    ],
+)
+def test_generation_checks_transport_before_sending_key(model_settings, url, allowed):
+    import httpx
+    from agent_world_studio.llm.client import OpenAICompatibleGenerator
+    from agent_world_studio.models import ScaleSpec
+
+    settings = ModelSettings.model_validate(
+        model_settings.model_dump() | {"base_url": url}
+    )
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    async def generate():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            return await OpenAICompatibleGenerator(client).generate(
+                system_prompt="Author",
+                user_prompt="Generate",
+                response_model=ScaleSpec,
+                settings=settings,
+            )
+
+    if allowed:
+        assert asyncio.run(generate()) == ScaleSpec()
+        assert requests[0].headers["Authorization"] == "Bearer test-key"
+    else:
+        with pytest.raises(ValueError, match="requires HTTPS"):
+            asyncio.run(generate())
+        assert requests == []

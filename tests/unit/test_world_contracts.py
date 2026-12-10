@@ -1,4 +1,7 @@
 import json
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -11,6 +14,27 @@ from agent_world_studio.models import (
     WorldManifest,
 )
 from agent_world_studio.runtime.world import load_world
+
+
+def test_runtime_revision_tracks_installed_source_across_checkouts(tmp_path: Path):
+    from agent_world_studio import artifacts
+
+    source = Path(artifacts.__file__).parent
+    copied = shutil.copytree(source, tmp_path / source.name)
+    command = [
+        sys.executable,
+        "-c",
+        "from agent_world_studio.artifacts import runtime_revision; print(runtime_revision())",
+    ]
+
+    def copied_revision() -> str:
+        return subprocess.check_output(command, cwd=tmp_path, text=True).strip()
+
+    original = artifacts.runtime_revision()
+    assert copied_revision() == original
+    with (copied / "verification/scoring.py").open("a") as stream:
+        stream.write("\n# Local grader edit\n")
+    assert copied_revision() != original
 
 
 def test_saved_provider_metadata_only_accepts_empty_legacy_settings() -> None:

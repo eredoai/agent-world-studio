@@ -12,6 +12,7 @@ from .models import (
     FieldName,
     JsonObject,
     NonBlankText,
+    NonNegativeCount,
     Sha256Digest,
     Slug,
     ValidationReport,
@@ -306,6 +307,13 @@ class ScenarioValidationReport(ValidationReport):
     replays: list[ReplayResult] = Field(default_factory=list)
 
 
+class RevalidationReport(ContractModel):
+    attempted: NonNegativeCount = 0
+    passed: NonNegativeCount = 0
+    failed: NonNegativeCount = 0
+    rejections: dict[str, str] = Field(default_factory=dict)
+
+
 class BundleValidationReport(ValidationReport):
     kind: Literal["scenario_bundle_validation"] = "scenario_bundle_validation"
     attempted: int
@@ -322,9 +330,16 @@ class BundleValidationReport(ValidationReport):
     source_bundle_revision: Sha256Digest | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    revalidation: RevalidationReport | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     generation: JsonObject = Field(
         default_factory=dict, exclude_if=lambda value: not value
     )
+
+    @property
+    def published_count(self) -> int:
+        return self.revalidation.passed if self.revalidation else self.accepted
 
 
 class ScenarioArtifacts(ContractModel):

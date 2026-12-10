@@ -6,7 +6,7 @@ from shutil import copyfile
 from ..artifacts import write_json
 from ..chronology import ChronologyViolation
 from ..config import parse_world_config
-from ..scenarios import InfeasibleScenario
+from ..scenarios import InfeasibleScenario, RevalidationReport
 from ..verification.replay import validate_replays
 from .bundle import begin_bundle, load_bundle, publish_bundle, write_scenario
 
@@ -24,8 +24,9 @@ def revalidate_scenarios(
     report = bundle.report
     report.source_bundle_revision = bundle.manifest.bundle_revision
     report.status = "unverified"
-    report.accepted = 0
-    report.families = []
+    replay = RevalidationReport()
+    report.revalidation = replay
+    passed_families = set()
     root = begin_bundle(
         world_path=source / "world", plans_path=source / "task_plans", output_dir=output
     )
@@ -34,27 +35,28 @@ def revalidate_scenarios(
             copyfile(source / "background.json", root / "background.json")
         write_json(root / "validation_report.json", report)
         for key in bundle.manifest.scenario_ids:
+            replay.attempted += 1
             item = bundle.scenario(key)
             try:
                 item.validation_report = validate_replays(bundle.world, item)
             except (ChronologyViolation, InfeasibleScenario) as error:
-                report.rejections[key] = str(error)
-                report.rejected += 1
+                replay.rejections[key] = str(error)
+                replay.failed += 1
             else:
                 write_scenario(root, item)
-                report.accepted += 1
-                if item.scenario.family_id not in report.families:
-                    report.families.append(item.scenario.family_id)
+                replay.passed += 1
+                passed_families.add(item.scenario.family_id)
             write_json(root / "validation_report.json", report)
-        if not report.accepted:
+        if not replay.passed:
             raise InfeasibleScenario("No scenarios passed offline revalidation")
-        if report.accepted < 10 or len(report.families) < 3:
+        if replay.passed < 10 or len(passed_families) < 3:
             warning = "Stage 03 release evidence requires at least ten accepted scenarios across three families."
             if warning not in report.warnings:
                 report.warnings.append(warning)
         report.status = "passed"
         return publish_bundle(root, report)
     except (Exception, KeyboardInterrupt) as error:
+        replay.failed = replay.attempted - replay.passed
         report.status = "failed"
         report.errors.append(str(error) or type(error).__name__)
         write_json(root / "validation_report.json", report)

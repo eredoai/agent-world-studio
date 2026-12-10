@@ -45,3 +45,7 @@ The runner owns the agent loop and trace. Studio owns the seeded session and gra
 The local Prime-RL rollout was verified with Prime-RL commit `1d67a81c959d197d376b9567b54de4ddc6288ac6` and Verifiers 0.5.0. The Python 3.12 orchestrator and worker both import the taskset. Dispatch sends task data, so each host must be able to open the published bundle and the Studio interpreter named by `env.taskset.studio_python`. The smoke test covers local dispatch and rewards. GPU training and remote worker placement are unverified. [Trainer configuration](../configs/evaluation/prime-rl-smoke.toml) · [Rollout smoke test](../tests/integration/prime/trainer_smoke.py)
 
 To compare runners, reuse the same bundle revision and scenario IDs. Regenerating with the same seed can still produce different model output. Record the harness, turn limit and deadline because runners count turns differently. A completed no-op has a valid score of 0. A model request failure or episode timeout fails the run and leaves diagnostics outside the bundle. [Evaluation dispatcher](../src/agent_world_studio/evaluation/run.py)
+
+## Related work
+
+Agent World Model synthesizes database-backed tool environments and task verifiers for agent training. WorkArena evaluates browser agents on ServiceNow tasks. Studio builds from a configurable business brief and pairs its business records with seeded app simulators. [Agent World Model paper](https://proceedings.mlr.press/v306/wang26jh.html) · [WorkArena paper](https://arxiv.org/abs/2403.07718)

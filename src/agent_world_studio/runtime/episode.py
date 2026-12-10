@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+from ..artifacts import runtime_revision
 from ..bundle_manifest import BundleManifest
 from ..scenarios import ScenarioArtifacts, VerificationResult
 from ..verification.scoring import verify
@@ -33,6 +34,7 @@ class StudioEpisode:
             "bundle_revision": self.manifest.bundle_revision,
             "provider_versions": self.manifest.provider_versions,
             "runtime_version": self.manifest.runtime_version,
+            "runtime_revision": runtime_revision(),
             "assertions": {item.id: item.passed for item in result.assertions},
         }
 

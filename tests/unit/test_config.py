@@ -84,6 +84,37 @@ def test_workflow_rejects_unknown_top_level_settings() -> None:
         parse_workflow_config(b"[evalution]\n")
 
 
+@pytest.mark.parametrize(
+    ("entry", "field"),
+    [
+        ("max_concurency = 3", "max_concurency"),
+        ("timeout_seconds = 0", "timeout_seconds"),
+        ("max_turns = true", "max_turns"),
+        ('backend = "unknown"', "backend"),
+        ('base_url = "wrong"', "base_url"),
+        ('scenario_ids = ["one", "one"]', "scenario_ids"),
+    ],
+)
+def test_generation_rejects_invalid_evaluation_settings(entry, field):
+    source = APPLICATIONS_TOML + b'provider = "env0"\n[evaluation]\n' + entry.encode()
+    with pytest.raises(ValidationError, match=rf"evaluation\.{field}"):
+        parse_world_config(source)
+
+
+def test_partial_evaluation_table_accepts_overrides_and_requires_resolved_fields(
+    tmp_path,
+):
+    path = tmp_path / "workflow.toml"
+    path.write_text(
+        '[evaluation]\nbase_url = "https://models.example.test/v1"\nmax_turns = 9\n'
+    )
+    overrides = {"bundle": tmp_path / "published", "backend": "halo", "model": "pilot"}
+    config = EvaluationConfig.load(path, overrides)
+    assert (config.backend, config.model, config.max_turns) == ("halo", "pilot", 9)
+    with pytest.raises(ValidationError, match="model"):
+        EvaluationConfig.load(path, {"bundle": overrides["bundle"], "backend": "halo"})
+
+
 def test_workflow_rejects_separate_provider_table() -> None:
     with pytest.raises(ValueError, match="Unknown workflow config fields: providers"):
         parse_world_config(

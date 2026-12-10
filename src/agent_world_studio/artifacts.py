@@ -1,6 +1,7 @@
 """Content hashes and atomic publication for generated artifacts."""
 
 import json
+from functools import cache
 from hashlib import file_digest, sha256
 from collections.abc import Iterator
 from pathlib import Path
@@ -21,6 +22,15 @@ def artifact_revision(hashes: dict[str, str]) -> str:
 def hash_file(path: Path) -> str:
     with path.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
+
+
+@cache
+def runtime_revision() -> str:
+    """Identify the installed Studio Python sources, including editable installs."""
+    root = Path(__file__).parent
+    return artifact_revision(
+        {p.relative_to(root).as_posix(): hash_file(p) for p in root.rglob("*.py")}
+    )
 
 
 def bundle_files(root: Path) -> Iterator[Path]:

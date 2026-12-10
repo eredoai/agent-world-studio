@@ -98,7 +98,7 @@ def verify(
                 and _field_equal(observed, expected)
             )
             scoped = record(remaining, assertion)
-            if scoped is not None and assertion.require_change:
+            if scoped is not None:
                 scoped[assertion.field] = old[assertion.field]
             evidence = f"{assertion.entity}.{assertion.field} on {assertion.record_id}"
         elif isinstance(assertion, NewRecord):
@@ -112,7 +112,7 @@ def verify(
                 and all(
                     _field_equal(value, assertion.values.get(key))
                     for key, value in row.items()
-                    if key != "id"
+                    if key != "id" or "id" in assertion.values
                 )
             ]
             passed = len(matches) == 1

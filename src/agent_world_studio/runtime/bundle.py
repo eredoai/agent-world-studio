@@ -138,7 +138,7 @@ def _inventory(root: Path, scenario_id: str | None = None) -> dict[str, str]:
 def publish_bundle(root: Path, report: BundleValidationReport) -> Path:
     if (root / "manifest.json").exists():
         raise FileExistsError("Bundle already published")
-    if report.status != "passed" or report.accepted < 1:
+    if report.status != "passed" or report.published_count < 1:
         raise ValueError("Only a passed scenario collection can be published")
     write_json(root / "validation_report.json", report)
     world = load_world(root / "world")
@@ -469,9 +469,19 @@ def _load_contents(
                     f"Assertion evidence disagrees with {replay.case!r} score for {key!r}"
                 )
         scenarios[key] = item
+    revalidation = report.revalidation
+    if revalidation is not None and (
+        report.source_bundle_revision is None
+        or revalidation.attempted > report.accepted
+        or revalidation.attempted != revalidation.passed + revalidation.failed
+        or revalidation.failed != len(revalidation.rejections)
+        or not revalidation.rejections.keys().isdisjoint(manifest.scenario_ids)
+        or not revalidation.rejections.keys().isdisjoint(report.rejections)
+    ):
+        raise ValueError("Revalidation report disagrees with published scenarios")
     if (
         report.status != "passed"
-        or report.accepted != len(manifest.scenario_ids)
+        or report.published_count != len(manifest.scenario_ids)
         or report.attempted != report.accepted + report.rejected
         or report.rejected != len(report.rejections)
         or not report.rejections.keys().isdisjoint(manifest.scenario_ids)
@@ -481,6 +491,7 @@ def _load_contents(
         )
         or (
             scenario_id is None
+            and report.published_count == report.accepted
             and set(report.families)
             != {item.scenario.family_id for item in scenarios.values()}
         )

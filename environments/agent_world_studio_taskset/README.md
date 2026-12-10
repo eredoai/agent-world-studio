@@ -1,6 +1,6 @@
 # Agent World Studio taskset
 
-Run these commands from the Studio repository on Python 3.13 after generating the Atlas example bundle. `agws evaluate` can launch this taskset using the same TOML as generation. The commands below score the bundle directly with Prime’s native CLI. [Atlas workflow](../../configs/examples/example.toml) · [Studio evaluation guide](../../README.md#evaluate-a-published-bundle)
+Run these commands from the Studio repository on Python 3.13 after generating the Atlas example bundle. `agws evaluate` can launch this taskset using the same TOML as generation. The commands below score the bundle directly with Prime’s native CLI. [Atlas workflow](../../configs/examples/example.toml) · [Studio evaluation guide](../../docs/workflows.md#evaluate-a-published-bundle)
 
 ## Local scoring check
 

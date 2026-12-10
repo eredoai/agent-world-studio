@@ -202,7 +202,9 @@ def test_provider_only_exposes_selected_apps(provider: AppProvider) -> None:
         )
 
 
-@pytest.mark.parametrize("failure", ["timeout", "server", "rejected"])
+@pytest.mark.parametrize(
+    "failure", ["timeout", "server", "rejected", "empty_rejection"]
+)
 def test_env0_distinguishes_infrastructure_from_native_rejections(failure: str) -> None:
     from contextlib import ExitStack
     import httpx
@@ -212,6 +214,8 @@ def test_env0_distinguishes_infrastructure_from_native_rejections(failure: str) 
     def respond(request: httpx.Request) -> httpx.Response:
         if failure == "timeout":
             raise httpx.ReadTimeout("simulator unavailable", request=request)
+        if failure == "empty_rejection":
+            return httpx.Response(400)
         return httpx.Response(
             503 if failure == "server" else 400, json={"error": "rejected"}
         )
@@ -221,10 +225,14 @@ def test_env0_distinguishes_infrastructure_from_native_rejections(failure: str) 
             httpx.Client(base_url="http://env0", transport=httpx.MockTransport(respond))
         )
         session = _Env0Session({"gmail": client}, resources)
-        if failure == "rejected":
+        if failure in {"rejected", "empty_rejection"}:
             result = session.execute("gmail_list_emails", {})
             assert isinstance(result, ToolFailure)
             assert result.error.code == "native_error"
+            if failure == "empty_rejection":
+                assert (
+                    result.error.message == "env0 gmail_list_emails returned HTTP 400"
+                )
         else:
             with pytest.raises(ProviderInfrastructureError):
                 session.execute("gmail_list_emails", {})
@@ -234,3 +242,38 @@ def test_env0_distinguishes_infrastructure_from_native_rejections(failure: str) 
             session.reset()
         with pytest.raises(ProviderSessionClosed):
             session.state()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"not JSON",
+        b"[]",
+        b'{"ok":false}',
+        b'{"ok":false,"error":" "}',
+        b'{"ok":"false"}',
+    ],
+)
+def test_env0_classifies_malformed_tool_replies_as_infrastructure_errors(body):
+    from contextlib import ExitStack
+    import httpx
+    from agent_world_studio.app_providers.contracts import ProviderInfrastructureError
+    from agent_world_studio.app_providers.env0 import _Env0Session
+
+    replies = iter([body, b'{"ok":false,"error":"channel_not_found"}'])
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=next(replies))
+    )
+    with ExitStack() as resources:
+        client = resources.enter_context(
+            httpx.Client(base_url="http://env0", transport=transport)
+        )
+        session = _Env0Session({"slack": client}, resources)
+        with pytest.raises(ProviderInfrastructureError, match="slack_list_channels"):
+            session.execute("slack_list_channels", {})
+        rejected = session.execute("slack_list_channels", {})
+        assert isinstance(rejected, ToolFailure)
+        assert (rejected.error.code, rejected.error.message) == (
+            "native_error",
+            "channel_not_found",
+        )

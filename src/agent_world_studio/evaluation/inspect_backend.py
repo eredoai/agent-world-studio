@@ -1,5 +1,4 @@
 import json
-import os
 from contextlib import ExitStack
 from itertools import batched
 from pathlib import Path
@@ -68,12 +67,12 @@ def _task(episode: StudioEpisode, config: EvaluationConfig) -> Task:
 
 
 def run_inspect(
-    config: SavedConfig, directory: Path, bundle: EvaluationBundle
+    config: SavedConfig, directory: Path, bundle: EvaluationBundle, *, api_key: str
 ) -> list[dict]:
     model = get_model(
         f"openai-api/studio/{config.model}",
         base_url=config.base_url,
-        api_key=os.environ.get(config.api_key_env) or "EMPTY",
+        api_key=api_key,
         responses_api=False,
         strict_tools=False,
     )

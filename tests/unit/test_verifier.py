@@ -4,6 +4,7 @@ import pytest
 from agent_world_studio.scenarios import (
     FieldEquals,
     FieldLocator,
+    NewRecord,
     OrderedValues,
     PreserveUnrelated,
     RecordCount,
@@ -78,13 +79,16 @@ def test_number_field_accepts_equivalent_sqlite_real_and_rejects_bool():
         verify(verifier=verifier, initial=initial, final=final)
 
 
-def test_verifier_checks_reference_count_order_changes_and_unrelated_records():
+@pytest.mark.parametrize("initial_customer", ["A", "B"])
+def test_verifier_checks_reference_count_order_changes_and_unrelated_records(
+    initial_customer,
+):
     initial = {
         "domain": {
             "orders": [
                 {
                     "id": "17",
-                    "customer": "A",
+                    "customer": initial_customer,
                     "note": "old",
                     "received": "2025-01-01T00:00:00Z",
                     "delivered": "2025-01-02T00:00:00Z",
@@ -124,7 +128,7 @@ def test_verifier_checks_reference_count_order_changes_and_unrelated_records():
         ],
     )
     changed = deepcopy(initial)
-    changed["domain"]["orders"][0]["note"] = "new"
+    changed["domain"]["orders"][0].update(note="new", customer="A")
     correct = verify(verifier=verifier, initial=initial, final=changed)
     assert correct.score == 1
     assert all(r.passed for r in correct.assertions)
@@ -148,3 +152,30 @@ def test_verifier_checks_reference_count_order_changes_and_unrelated_records():
     del changed["domain"]["orders"][0]
     result = verify(verifier=verifier, initial=initial, final=changed)
     assert next(r for r in result.assertions if r.id == "exists").passed is False
+
+
+@pytest.mark.parametrize(
+    ("values", "row", "score"),
+    [
+        ({"note": "new"}, {"id": "17", "note": "new", "amount": None}, 1),
+        ({"note": "new"}, {"id": "17", "note": "new", "amount": 2}, 0),
+        ({"id": "17", "note": "new"}, {"id": "17", "note": "new"}, 1),
+        ({"id": "18", "note": "new"}, {"id": "17", "note": "new"}, 0),
+        ({"note": None}, {"id": "17"}, 0),
+    ],
+)
+def test_new_record_matches_supplied_id_and_leaves_unspecified_fields_null(
+    values, row, score
+):
+    verifier = VerifierSpec(
+        provider="automationbench",
+        assertions=[
+            NewRecord(id="created", entity="orders", values=values),
+            PreserveUnrelated(id="rest"),
+        ],
+    )
+    initial = {"domain": {"orders": []}, "provider": {}}
+    final = {"domain": {"orders": [row]}, "provider": {}}
+    result = verify(verifier=verifier, initial=initial, final=final)
+    assert result.score == score
+    assert result.assertions[0].passed is bool(score)

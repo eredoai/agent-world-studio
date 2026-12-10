@@ -29,6 +29,8 @@ outputs/atlas/
 
 Set `generation.models.default.model` and `generation.models.default.base_url` for an OpenAI-compatible endpoint that supports Chat Completions JSON mode. Export the endpoint's API key as `GENERATION_API_KEY`. [Atlas Logistics config](configs/examples/example.toml)
 
+Use HTTPS for generation and evaluation endpoints that receive an API key. Local servers on `localhost` or a loopback IP address can use HTTP.
+
 Select `"automationbench"` or `"env0"` in `[business.applications]`. With only `provider`, the generator chooses both the categories and the apps. Add a category to require it by default. Omit `app` to let the generator choose an app for that category.
 
 ```toml
@@ -127,6 +129,8 @@ uv run --locked --extra automationbench agws revalidate-scenarios \
   --bundle "$bundle" --output outputs/atlas/bundles/revalidated
 ```
 
+In the new bundle's `validation_report.json`, `revalidation` counts the scenarios attempted, passed, and failed during this replay and records rejection reasons by scenario ID. The top-level counts and rejections retain the generation history. `source_bundle_revision` identifies the bundle that was replayed.
+
 Open **Worlds** and select a revision to see its related task plans and scenario bundles. Within **Scenarios**, switch between **Instruction**, **Initial state**, and **Verifier replays**. Copy the URL to reopen the selected scenario or replay. **Evaluations** shows model, backend, harness and scores by bundle revision. Open a run to see each assertion and native trace. **Activity** shows generation progress, and **Artifacts** lets you search, preview, and download saved files. This local dashboard is a trusted author view. Give a solver the MCP stdio interface and rendered instruction. The bundle directory contains private scoring and solution data.
 
 A task can update business text fields, create authorized records, send Gmail messages, post to Slack, and reply in a supported Gmail or Slack thread. A single workflow can require several writes and use a condition or decimal arithmetic on readable fields. Each required outcome has its own assertion. Every accepted scenario passes the reference trajectory and fails the no-op, wrong-outcome and unrelated-mutation trajectories.
@@ -163,7 +167,13 @@ with bundle.open_session(scenario_id) as session:
     print(outcome.score)
 ```
 
+For custom assertions, pass `verifier=your_spec` to `verify`. A `FieldEquals` assertion with `require_change=False` accepts a field that already has the expected value or reaches it during the episode. Other fields remain subject to `PreserveUnrelated`.
+
+`NewRecord.values` specifies the fields of one new row. Every listed field must match, including `id` when supplied. Omit `id` to accept a generated ID. All other unspecified fields must be null.
+
 ## Evaluate a published bundle
+
+The `[evaluation]` table is optional for generation. Studio validates every setting supplied in that table when it reads the workflow. You can supply or override the backend and model later with the `--backend` and `--model` flags on `agws evaluate`.
 
 Use the same TOML you passed to `agws generate`. Set the model under test and its endpoint in `[evaluation]`. To run the Atlas example with the default `scripted` model, start its reference endpoint in a separate terminal. [Atlas workflow](configs/examples/example.toml)
 
@@ -179,6 +189,10 @@ uv run --locked --all-packages --extra inspect agws evaluate --config configs/ex
 ```
 
 Set `evaluation.scenario_ids` for a saved subset or pass `--scenario-id ID` for a one-off selection. Repeat the flag to select several cases. Evaluation automatically selects the only published bundle in `bundles/`. If there are several bundles or you want one stored elsewhere, pass `--bundle PATH` to both the scripted endpoint and `agws evaluate`. Each evaluation writes its own directory under `eval/`, including the resolved configuration, bundle revision, selected scenario IDs, and results. [Native Prime quickstart](environments/agent_world_studio_taskset/README.md)
+
+The saved `config.json` and each scored episode in `results.json` include `runtime_revision`, a SHA-256 digest of Studio's installed Python source files. Use it with `bundle_revision` to identify the grader and the scenario data behind a score.
+
+Studio publishes scores only when the runner reports every assertion declared by the scenario and the score agrees with those results. An episode earns 1 when every assertion passes and 0 when any assertion fails.
 
 ## Development
 
