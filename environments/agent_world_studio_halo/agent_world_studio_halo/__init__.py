@@ -99,7 +99,13 @@ class StudioEnvironment(NativeToolUseEnvironment):
     def _grade_episode(
         self, trajectory: Trajectory, context: dict[str, Any] | None = None
     ) -> EpisodeGrade:
-        result = self.workers[id(trajectory)].request(method="grade")
+        last = trajectory.messages[-1]
+        final_answer = (
+            last.content if last.role == "assistant" and not last.tool_calls else ""
+        )
+        result = self.workers[id(trajectory)].request(
+            method="grade", final_answer=final_answer
+        )
         score = result.pop("score")
         trajectory.info["studio"] = result
         return EpisodeGrade(objective=float(score))
@@ -135,6 +141,8 @@ async def evaluate(request: dict) -> None:
                 request["bundle_revision"],
                 task["id"],
             ]
+            if config.get("judge") is not None:
+                command.extend(["--judge-settings", json.dumps(config["judge"])])
             env = StudioEnvironment(
                 task, command, config["max_turns"], config["timeout_seconds"]
             )

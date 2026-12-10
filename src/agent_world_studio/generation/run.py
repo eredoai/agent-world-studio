@@ -1,8 +1,11 @@
 """Generate a world, task plans, and a portable scenario bundle."""
 
 import asyncio
+import tomllib
 from contextlib import nullcontext
 from pathlib import Path
+
+import tomli_w
 
 from ..artifacts import write_json, write_text
 from ..config import parse_workflow_config
@@ -25,7 +28,7 @@ def generate(
     config_path = Path(config)
     source = config_path.read_bytes()
     workflow = parse_workflow_config(source)
-    workflow.world_config()
+    settings = workflow.world_config()
     layout = workflow.layout(config_path, output_dir=output_dir)
     destination = layout.bundle(bundle_name)
     for path in (layout.world, layout.task_plans, destination):
@@ -38,7 +41,15 @@ def generate(
     stage = "world"
     try:
         write_json(status_path, {"stage": stage, "status": "running"})
-        write_text(snapshot, source.decode("utf-8"))
+        config_text = source.decode("utf-8")
+        if settings.tasks.behavior_catalog is not None:
+            catalog_copy = run / "behaviors.md"
+            catalog_source = config_path.parent / settings.tasks.behavior_catalog
+            write_text(catalog_copy, catalog_source.read_text(encoding="utf-8"))
+            fields = tomllib.loads(config_text)
+            fields["tasks"]["behavior_catalog"] = catalog_copy.name
+            config_text = tomli_w.dumps(fields)
+        write_text(snapshot, config_text)
         with asyncio.Runner() as runner:
             world = runner.run(
                 generate_world(

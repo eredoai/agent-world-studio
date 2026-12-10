@@ -101,6 +101,9 @@ class ResponseSent(ContractModel):
     reply_to_role: FieldName | None = None
     recipient: ValueSource
     value_from: ValueSource
+    reply_text: NonBlankText | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     calculation: Calculation | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -147,16 +150,37 @@ Outcome = Annotated[WriteIntent | Unchanged, Field(discriminator="type")]
 
 class TaskPlan(ContractModel):
     id: Slug
+    behavior_id: FieldName | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    behavior_kind: Literal["general", "direct_lookup", "calculate", "search"] | None = (
+        Field(default=None, exclude_if=lambda value: value is None)
+    )
+    behavior_guidance: NonBlankText | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    public_record_roles: list[FieldName] = Field(
+        default_factory=list, exclude_if=lambda roles: not roles
+    )
+    public_clues: NonBlankText | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    starting_facts: NonBlankText | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    success_condition: NonBlankText | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     instruction_template: NonBlankText
     bindings_required: list[FieldName]
     policy_ids: list[NonBlankText] = Field(default_factory=list)
     target_capabilities: Annotated[list[NonBlankText], Field(min_length=1)]
     difficulty_target: Literal["easy", "medium", "hard"]
-    initial_conditions: Annotated[list[Condition], Field(min_length=1)]
+    initial_conditions: list[Condition]
     initial_state_checks: list[InitialStateCheck] = Field(default_factory=list)
     required_tool_ids: Annotated[list[NonBlankText], Field(min_length=1)]
     allowed_tool_ids: Annotated[list[NonBlankText], Field(min_length=1)]
-    outcome_intents: Annotated[list[Outcome], Field(min_length=1)]
+    outcome_intents: list[Outcome]
     status: Literal["planned"] = "planned"
 
     @property
@@ -167,7 +191,49 @@ class TaskPlan(ContractModel):
 
     @model_validator(mode="after")
     def check_ids(self) -> Self:
+        if self.behavior_kind == "general":
+            records = {
+                item.role
+                for item in self.initial_conditions
+                if isinstance(item, RecordPresent)
+            }
+            if self.writes or len(records) != len(self.initial_conditions):
+                raise ValueError(
+                    "General plans declare record roles and defer action checks to population"
+                )
+            if not set(self.public_record_roles) <= records:
+                raise ValueError("Public record roles must be declared record roles")
+        elif (
+            not self.initial_conditions
+            or not self.outcome_intents
+            or self.public_record_roles
+        ):
+            raise ValueError(
+                "Typed plans require starting conditions, outcome intents and template placeholders for their public roles"
+            )
+        behavior_fields = (
+            self.behavior_id,
+            self.behavior_kind,
+            self.public_clues,
+            self.starting_facts,
+            self.success_condition,
+        )
+        if any(behavior_fields) and not all(behavior_fields):
+            raise ValueError(
+                "Behavior plans require an ID, kind, public clues, starting facts and success condition"
+            )
+        if (
+            any(
+                isinstance(step, ResponseSent) and step.reply_text is not None
+                for step in self.writes
+            )
+            and self.behavior_kind != "search"
+        ):
+            raise ValueError(
+                "A fixed reply text is supported only for a thread-search task"
+            )
         for names in (
+            self.public_record_roles,
             self.bindings_required,
             self.policy_ids,
             self.required_tool_ids,
@@ -231,7 +297,16 @@ class TaskFamilyDraft(ContractModel):
 
 
 class TaskFamilySpec(TaskFamilyDraft):
+    required_entities: list[EntityName]
     plans: Annotated[list[TaskPlan], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def check_required_entities(self) -> Self:
+        if not self.required_entities and any(
+            plan.behavior_kind != "general" for plan in self.plans
+        ):
+            raise ValueError("Families with typed plans must require a business entity")
+        return self
 
 
 class TaskPlans(ContractModel):
@@ -267,6 +342,9 @@ class TaskPlanReport(ContractModel):
     coverage: dict[str, JsonValue] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
+    unsupported_behaviors: dict[str, NonBlankText] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
 
 
 class TaskPlanManifest(ContractModel):

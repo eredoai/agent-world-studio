@@ -74,6 +74,16 @@ max_concurrency = 1
 # target_workflows = ["shipment management"]
 # target_capabilities = ["email"]
 
+# To generate tasks against a reusable, model-authored company population,
+# select the primary behaviors to cover in this world.
+# behavior_catalog = "./team-behaviors.md"
+# [tasks.behaviors]
+# direct_lookup = {}
+# calculate = {}
+# search = {}
+# summarize = {}
+# execute_dependent_steps = {}
+
 [scenarios]
 variants_per_plan = 2
 max_concurrency = 1

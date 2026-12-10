@@ -163,6 +163,7 @@ class WorldSession:
         self._runtime = runtime
         self._catalog = catalog.model_copy(deep=True)
         self._tools = {tool.id: tool for tool in self._catalog.tools}
+        self._trace: list[JsonObject] = []
         self._seed = deepcopy(domain_seed) if domain_seed is not None else {}
         with ExitStack() as ownership:
             self._db: sqlite3.Connection | None = ownership.enter_context(
@@ -204,8 +205,23 @@ class WorldSession:
                 error=ToolError(code="unknown_tool", message=f"Unknown tool {tool!r}")
             )
         if isinstance(spec, ProviderToolSpec):
-            return self._apps.execute(spec.native_name, args)
-        return self._runtime._business.execute(db, tool, args)
+            result = self._apps.execute(spec.native_name, args)
+        else:
+            result = self._runtime._business.execute(db, tool, args)
+        if result.success:
+            self._trace.append(
+                {
+                    "tool_id": tool,
+                    "arguments": deepcopy(args),
+                    "result": deepcopy(result.payload),
+                }
+            )
+        return result
+
+    @property
+    def trace(self) -> list[JsonObject]:
+        """Successful scoped tool calls in this attempt, with their public results."""
+        return deepcopy(self._trace)
 
     def state(self) -> WorldState:
         return {
@@ -224,6 +240,7 @@ class WorldSession:
                 self._runtime._verify_catalog(self._catalog, self._apps)
                 previous.close()
                 self._db = db
+                self._trace.clear()
                 ownership.pop_all()
         except BaseException:
             self.close()

@@ -120,7 +120,9 @@ variants_per_plan = 2
 backend = "python"
 ```
 
-Each generated task plan records its starting assumptions in `initial_state_checks` in `tasks.json`. An overdue-invoice follow-up can require a past due date. A vehicle booking can require that the parcel’s weight fits within the vehicle’s available capacity. The scenario generator uses these checks to choose the starting data and verifies the resulting records before replay. Each check applies to the roles named in its plan.
+The Sales workflow selects `direct_lookup`, `calculate` and `search` under `[tasks.behaviors]`. Its first bundle builds a reusable company database and 40 dated communications. To generate other behaviors, enable catalog entries such as `summarize` or `reconcile`, or supply your own Markdown guidance and examples. The generator authors the scenario data, private success checks and replay attempts. Each solver starts from an isolated copy of the published scenario. [Sales config](configs/sales.toml) · [Behavior selection and artifacts](docs/workflows.md#generate-task-plans)
+
+Task plans can record starting assumptions in `initial_state_checks` in `tasks.json`. An overdue-invoice follow-up can require a past due date. A vehicle booking can require that the parcel’s weight fits within the vehicle’s available capacity. The scenario generator uses these checks to choose the starting data and verifies the resulting records before replay. Each check applies to the roles named in its plan.
 
 The following command replays the saved plans and scenarios offline into a fresh bundle.
 

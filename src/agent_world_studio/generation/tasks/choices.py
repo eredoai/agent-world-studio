@@ -30,7 +30,7 @@ from ...task_plans import (
     ValueCondition,
     ValueSource,
 )
-from .capabilities import PlanningContracts, ToolCapabilities
+from .capabilities import PlanningContracts, ToolCapabilities, essential_readers
 
 
 class BranchChoice(ContractModel):
@@ -440,15 +440,7 @@ class FamilyMenu:
         effects = [compile_write(item) for item in writes]
         if unexpected := set(choice.additional_tool_ids) - self.optional_tools:
             raise ValueError(f"Unknown additional tools {sorted(unexpected)}")
-        candidates = set().union(*read_choices)
-        # Try removing the least useful readers first. Every source must retain a reader.
-        for tool in sorted(
-            candidates,
-            key=lambda name: (sum(name in group for group in read_choices), name),
-        ):
-            if all(group & (candidates - {tool}) for group in read_choices):
-                candidates.remove(tool)
-        required.update(candidates)
+        required.update(essential_readers(read_choices))
         record_roles = {r.role for r in self.records}
         if choice.evidence_subjects.keys() - used_evidence:
             raise ValueError("Declare subjects only for evidence used by the plan")

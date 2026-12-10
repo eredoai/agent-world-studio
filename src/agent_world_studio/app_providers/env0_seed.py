@@ -91,6 +91,9 @@ class SlackMessage(ContractModel):
     ts: Annotated[str, StringConstraints(pattern=r"^[0-9]+\.[0-9]+$")]
     text: NonBlankText
     created_at: NaiveDatetime
+    thread_ts: Annotated[str, StringConstraints(pattern=r"^[0-9]+\.[0-9]+$")] | None = (
+        Field(default=None, exclude_if=lambda value: value is None)
+    )
 
 
 class SlackWorkspaceData(ContractModel):

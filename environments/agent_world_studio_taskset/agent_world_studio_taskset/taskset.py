@@ -25,7 +25,13 @@ class StudioTask(vf.Task[StudioTaskData]):
 
     @vf.reward
     async def studio(self, trace: vf.Trace) -> float:
-        result = await asyncio.to_thread(self.worker.request, "grade")
+        responses = trace.assistant_messages
+        final_answer = ""
+        if responses and not responses[-1].tool_calls:
+            final_answer = responses[-1].content or ""
+        result = await asyncio.to_thread(
+            self.worker.request, "grade", final_answer=final_answer
+        )
         score = result.pop("score")
         trace.info["studio"] = result
         return float(score)
@@ -34,6 +40,7 @@ class StudioTask(vf.Task[StudioTaskData]):
 class StudioTasksetConfig(vf.TasksetConfig):
     world_path: Path | None = None
     studio_python: Path | None = None
+    judge_settings: str | None = None
 
 
 class StudioTaskset(vf.Taskset[StudioTask, StudioTasksetConfig]):
@@ -85,9 +92,10 @@ class StudioEnv(vf.SingleAgentEnv):
                 "Studio evaluation requires the null harness and subprocess runtime"
             )
         data = task.data
-        worker = EpisodeWorker(
-            [*self.taskset.worker_command, data.bundle_revision, data.id, "--mcp"]
-        )
+        command = [*self.taskset.worker_command, data.bundle_revision, data.id, "--mcp"]
+        if self.taskset.config.judge_settings is not None:
+            command.extend(["--judge-settings", self.taskset.config.judge_settings])
+        worker = EpisodeWorker(command)
         try:
             ready = await asyncio.to_thread(worker.receive)
             if ready["ready"] != data.id or ready["prompt"] != data.prompt:

@@ -42,10 +42,10 @@ class EpisodeWorker:
             )
         return json.loads(line)
 
-    def request(self, method: str) -> dict:
+    def request(self, method: str, **arguments: str) -> dict:
         writer = self.process.stdin
         assert writer is not None
-        writer.write(json.dumps({"method": method}) + "\n")
+        writer.write(json.dumps({"method": method, **arguments}) + "\n")
         writer.flush()
         return self.receive()
 

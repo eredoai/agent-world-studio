@@ -20,7 +20,9 @@ from pydantic import (
 from .models import (
     ContractModel,
     EntityName,
+    FieldName,
     GenerationConfig,
+    ModelSettings,
     NonBlankText,
     PolicySpec,
     ScaleSpec,
@@ -111,6 +113,18 @@ class BusinessSpec(ContractModel):
 PositiveCount = Annotated[int, Field(strict=True, gt=0)]
 
 
+class BehaviorSettings(ContractModel):
+    kind: Literal["general", "direct_lookup", "calculate", "search"] | None = None
+    guidance: NonBlankText | None = None
+
+
+def _behavior_settings(value: object) -> object:
+    return {} if value is True else value
+
+
+BehaviorInput = Annotated[BehaviorSettings, BeforeValidator(_behavior_settings)]
+
+
 class TaskSettings(ContractModel):
     families: PositiveCount = 5
     plans_per_family: PositiveCount = 2
@@ -118,6 +132,12 @@ class TaskSettings(ContractModel):
     seed: StrictInt | None = None
     target_workflows: list[NonBlankText] = Field(default_factory=list)
     target_capabilities: list[NonBlankText] = Field(default_factory=list)
+    behavior_catalog: Path | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    behaviors: dict[FieldName, BehaviorInput] | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
 
 
 class ScenarioSettings(ContractModel):
@@ -148,6 +168,9 @@ class EvaluationSettings(ContractModel):
     timeout_seconds: PositiveCount = 300
     max_concurrency: PositiveCount | None = None
     halo_executable: Path | None = None
+    judge: ModelSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("base_url")
     @classmethod

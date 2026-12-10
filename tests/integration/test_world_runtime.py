@@ -119,6 +119,30 @@ def test_bundle_load_checks_hashes_and_session_open_rejects_schema_drift(
         load_world(atlas_bundle).open_session()
 
 
+def test_successful_tool_receipts_are_isolated_from_callers_and_retry(
+    atlas_world_dir: Path, domain_seed: DomainRows
+):
+    world = load_world(atlas_world_dir)
+    with world.open_session(domain_seed=domain_seed) as session:
+        arguments = {"id": "O81"}
+        result = session.execute("orders.get", arguments)
+        assert isinstance(result, ToolSuccess)
+        expected = [
+            {
+                "tool_id": "orders.get",
+                "arguments": {"id": "O81"},
+                "result": {"id": "O81", "status": "paid"},
+            }
+        ]
+        arguments["id"] = "changed"
+        result.payload["status"] = "changed"
+        session.trace.clear()
+        assert isinstance(session.execute("unknown", {}), ToolFailure)
+        assert session.trace == expected
+        session.reset()
+        assert session.trace == []
+
+
 def test_load_world_rejects_manifest_status_that_disagrees_with_validation(
     atlas_bundle: Path,
 ) -> None:

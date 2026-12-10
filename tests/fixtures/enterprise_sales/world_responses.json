@@ -1,0 +1,30 @@
+{
+  "CompanyProfile": {
+    "name": "Meridian Sales",
+    "departments": [{"id": "sales", "name": "Sales", "roles": ["Sales representative"], "responsibilities": ["Prepare annual quotes for buyers."]}],
+    "business_processes": [{"id": "quote", "departments": ["sales"], "description": "Respond to buyer requests and price annual seat commitments."}]
+  },
+  "_ServicesDraft": {
+    "services": [{"id": "buyer_mail", "app": "gmail", "category": "email", "purpose": "Receive requests from buyers and deliver quotes."}]
+  },
+  "_GeneratedDomainModel": {
+    "entities": {
+      "opportunities": {"fields": {
+        "buyer": {"type": "reference", "target": "contacts", "required": true},
+        "stage": {"type": "string", "required": true},
+        "seats": {"type": "integer", "required": true},
+        "unit_price": {"type": "number", "required": true}
+      }},
+      "contacts": {"population_role": "customers", "fields": {
+        "name": {"type": "string", "required": true},
+        "email": {"type": "string", "required": true}
+      }}
+    }
+  },
+  "_DomainToolsDraft": {
+    "tools": [
+      {"id": "get_opportunity", "operation": "get", "entity": "opportunities", "read_fields": ["id", "buyer", "stage", "seats", "unit_price"]},
+      {"id": "get_contact", "operation": "get", "entity": "contacts", "read_fields": ["id", "name", "email"]}
+    ]
+  }
+}

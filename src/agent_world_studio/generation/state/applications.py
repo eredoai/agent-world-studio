@@ -1,7 +1,7 @@
 """Build native Gmail and Slack seeds from canonical business and evidence roles."""
 
 from base64 import urlsafe_b64decode
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from email.errors import HeaderParseError
 from email.headerregistry import Address
 from typing import NamedTuple
@@ -22,6 +22,16 @@ class _Channel(NamedTuple):
     members: list[str]
 
 
+class _Email(NamedTuple):
+    id: str
+    sender: str
+    subject: str
+    text: str
+    date: str
+    thread_id: str
+    recipient: str = "dispatch@example.test"
+
+
 class _Message(NamedTuple):
     id: str
     channel_id: str
@@ -29,6 +39,7 @@ class _Message(NamedTuple):
     text: str
     created_at: str
     user_id: str
+    thread_ts: str | None = None
 
 
 def gmail_sender_bindings(
@@ -80,6 +91,7 @@ def build_evidence(
     unrelated_message_id: str | None = None,
     unrelated_slack_channel: str | None = None,
     background: WorldBackground | None = None,
+    clock: datetime | None = None,
 ) -> tuple[JsonObject, dict[str, JsonObject]]:
     apps = {s.id: s.app for s in services.services}
     gmail = []
@@ -89,7 +101,7 @@ def build_evidence(
     users = [
         {"id": "UDISPATCH", "name": "Dispatcher", "email": "dispatch@example.test"}
     ]
-    anchor = scenario_time(seed, historical_days)
+    anchor = clock or scenario_time(seed, historical_days)
     start = anchor - timedelta(minutes=max(30, len(requirements) + 1))
     timestamp = start.replace(tzinfo=None).isoformat()
     for index, req in enumerate(requirements, 1):
@@ -103,12 +115,13 @@ def build_evidence(
             )
             ids[req.role] = native_id
             gmail.append(
-                (
+                _Email(
                     native_id,
                     sender,
                     f"Case {ids[req.subject_role]}",
                     body,
                     event_time.replace(tzinfo=None).isoformat(),
+                    stable_id(native_id, "thread"),
                 )
             )
         elif app == "slack":
@@ -140,12 +153,13 @@ def build_evidence(
 
     if unrelated_message_id is not None:
         gmail.append(
-            (
+            _Email(
                 unrelated_message_id,
                 f"contact-{unrelated_message_id[:8]}@example.test",
                 "Contact details",
                 "Please confirm the address for future correspondence.",
                 timestamp,
+                stable_id(unrelated_message_id, "thread"),
             )
         )
     if unrelated_slack_channel is not None:
@@ -177,7 +191,9 @@ def build_evidence(
             for p in group
         }
         history = "C" + stable_id(background.world_revision, "population/history")
-        first_slack = next((e for e in background.events if e.app == "slack"), None)
+        first_slack = next(
+            (e for e in background.events if e.app == "slack" and not e.thread_id), None
+        )
         if first_slack is not None:
             channels.append(
                 _Channel(
@@ -187,24 +203,65 @@ def build_evidence(
                     [u["id"] for u in users],
                 )
             )
-        for event in background.events:
-            at = event.at.replace(tzinfo=None).isoformat()
+        slack_roots = {}
+        slack_channels = {}
+        channel_ids = {
+            f"conversation-{e.thread_id[:8]}": "C" + e.thread_id
+            for e in background.events
+            if e.app == "slack" and e.thread_id and not e.channel
+        }
+        mailbox_users = {u["email"]: u["id"] for u in users}
+        for event in sorted(background.events, key=lambda e: e.at):
+            at = event.at.astimezone(UTC).replace(tzinfo=None).isoformat()
             if event.app == "gmail":
-                sender = emails.get(
+                sender = event.sender or emails.get(
                     event.customer_id or event.employee_id, "operations@example.test"
                 )
-                gmail.append((event.id, sender, event.subject, event.text, at))
+                gmail.append(
+                    _Email(
+                        event.id,
+                        sender,
+                        event.subject,
+                        event.text,
+                        at,
+                        event.thread_id or stable_id(event.id, "thread"),
+                        event.recipient or "dispatch@example.test",
+                    )
+                )
             elif event.app == "slack":
+                channel = history
+                ts = f"{event.at.timestamp():.6f}"
+                author = event.employee_id or "UDISPATCH"
+                parent = None
+                if event.thread_id:
+                    author = mailbox_users[event.sender]
+                    members = sorted({author, mailbox_users[event.recipient]})
+                    name = event.channel or f"conversation-{event.thread_id[:8]}"
+                    channel = channel_ids.get(name) or "C" + stable_id(
+                        background.world_revision, f"slack/channel/{name}"
+                    )
+                    if channel not in slack_channels:
+                        slack_channels[channel] = _Channel(channel, name, at, members)
+                    else:
+                        roster = slack_channels[channel].members
+                        roster.extend(
+                            member for member in members if member not in roster
+                        )
+                    parent = slack_roots.get(event.thread_id)
+                    if parent is None:
+                        slack_roots[event.thread_id] = ts
                 messages.append(
                     _Message(
                         event.id,
-                        history,
-                        f"{event.at.timestamp():.6f}",
+                        channel,
+                        ts,
                         event.text,
                         at,
-                        event.employee_id or "UDISPATCH",
+                        author,
+                        parent,
                     )
                 )
+        channels.extend(slack_channels.values())
         if (
             provider == "automationbench"
             and "hubspot" in apps.values()
@@ -230,15 +287,16 @@ def build_evidence(
             result["gmail"] = {
                 "messages": [
                     {
-                        "id": mid,
-                        "thread_id": stable_id(mid, "thread"),
-                        "from_": sender,
-                        "to": ["dispatch@example.test"],
-                        "subject": subject,
-                        "body_plain": body,
-                        "date": date + "Z",
+                        "id": m.id,
+                        "thread_id": m.thread_id,
+                        "from_": m.sender,
+                        "to": [m.recipient],
+                        "subject": m.subject,
+                        "body_plain": m.text,
+                        "date": m.date + "Z",
+                        "internal_date": m.date + "Z",
                     }
-                    for mid, sender, subject, body, date in gmail
+                    for m in gmail
                 ]
             }
         if channels or len(users) > 1:
@@ -250,10 +308,13 @@ def build_evidence(
                 ],
                 "messages": [
                     {
+                        "id": m.id,
                         "ts": m.ts,
                         "channel_id": m.channel_id,
                         "user_id": m.user_id,
                         "text": m.text,
+                        "created_at": m.created_at + "Z",
+                        **({"thread_ts": m.thread_ts} if m.thread_ts else {}),
                     }
                     for m in messages
                 ],
@@ -269,20 +330,20 @@ def build_evidence(
                             "displayName": "Dispatcher",
                         },
                         "threads": [
-                            {"id": stable_id(mid, "thread")}
-                            for mid, _, _, _, _ in gmail
+                            {"id": key}
+                            for key in dict.fromkeys(m.thread_id for m in gmail)
                         ],
                         "messages": [
                             {
-                                "id": mid,
-                                "threadId": stable_id(mid, "thread"),
-                                "sender": sender,
-                                "to": "dispatch@example.test",
-                                "subject": subject,
-                                "body": body,
-                                "internalDate": date,
+                                "id": m.id,
+                                "threadId": m.thread_id,
+                                "sender": m.sender,
+                                "to": m.recipient,
+                                "subject": m.subject,
+                                "body": m.text,
+                                "internalDate": m.date,
                             }
-                            for mid, sender, subject, body, date in gmail
+                            for m in gmail
                         ],
                     }
                 }
@@ -311,7 +372,10 @@ def build_evidence(
                             for c in channels
                             for member in c.members
                         ],
-                        "messages": [m._asdict() for m in messages],
+                        "messages": [
+                            {k: v for k, v in m._asdict().items() if v is not None}
+                            for m in messages
+                        ],
                     }
                 }
             }

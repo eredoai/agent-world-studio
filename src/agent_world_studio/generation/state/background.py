@@ -1,11 +1,20 @@
 """Stable company people and historical events shared by a world's scenarios."""
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from ...models import CompanySpec, DomainModel, JsonObject, ServicesSpec
+from ...artifacts import write_json
+from ...config import WorldConfig
+from ...llm.client import StructuredGenerator
+from ...llm.rendering import render_prompt
+from ...models import CompanySpec, DomainModel, JsonObject, ScaleSpec, ServicesSpec
 from ...runtime.domain_store import DomainRows
-from ...runtime.seeds import earliest_scenario_time, stable_id
+from ...runtime.seeds import earliest_scenario_time, scenario_time, stable_id
+from ...runtime.world import WorldDefinition
 from ...scenarios import BackgroundPerson, HistoricalEvent, WorldBackground
+from ...task_plans import TaskPlans
+from .company_data import CompanyData, CompanyDataRequest
 
 
 _FIRST = (
@@ -189,3 +198,79 @@ def build_background(
             domain, {"customers": customers, "employees": employees}, revision
         ),
     )
+
+
+async def load_or_generate_background(
+    world_path: Path,
+    world: WorldDefinition,
+    config: WorldConfig,
+    generator: StructuredGenerator,
+    plans: TaskPlans,
+) -> WorldBackground:
+    """Publish one complete baseline per world and reuse the winner of a concurrent build."""
+    from ...runtime.bundle import containing_bundle, load_bundle
+
+    bundle_path = containing_bundle(world_path)
+    path = (bundle_path or world_path) / "background.json"
+    scale = world.company.scale or ScaleSpec()
+    domain = world.domain
+    end = scenario_time("", 1)
+    start = end - timedelta(
+        days=scale.historical_days if scale.historical_days is not None else 1
+    )
+    apps = {s.app for s in world.services.services} & {"gmail", "slack"}
+    revision = world.manifest.world_revision
+
+    request = CompanyDataRequest(revision, domain, scale, apps, start, end)
+    if bundle_path is not None:
+        saved = load_bundle(bundle_path).background
+        if saved is not None and (
+            saved.format_version == 2 or any(e.sender for e in saved.events)
+        ):
+            return request.validate_saved(saved)
+    elif path.exists():
+        return request.validate_saved(
+            WorldBackground.model_validate_json(path.read_bytes())
+        )
+    if scale.events and not apps:
+        raise ValueError(
+            "The configured communication count needs an available Gmail or Slack app"
+        )
+    prompt = render_prompt(
+        __package__,
+        "background.jinja2",
+        context={
+            "company": world.company.model_dump(mode="json"),
+            "business": config.business.description,
+            "schema": domain.model_dump(mode="json"),
+            "apps": sorted(apps),
+            "scale": scale.model_dump(mode="json"),
+            "window": {"start": start.isoformat(), "end": end.isoformat()},
+            "plans": [
+                plan.model_dump(mode="json")
+                for family in plans.families
+                for plan in family.plans
+            ],
+        },
+        response_model=CompanyData,
+    )
+    proposal = await generator.generate(
+        system_prompt=prompt.system,
+        user_prompt=prompt.user,
+        settings=config.generation.model_for("state"),
+        response_model=CompanyData,
+        validation_context=request,
+    )
+    if bundle_path is not None:
+        # A legacy bundle is immutable. The caller publishes this baseline in its new bundle.
+        return proposal.background
+    with TemporaryDirectory(dir=world_path) as staging:
+        staged = Path(staging) / path.name
+        write_json(staged, proposal.background)
+        try:
+            path.hardlink_to(staged)
+        except FileExistsError:
+            return request.validate_saved(
+                WorldBackground.model_validate_json(path.read_bytes())
+            )
+    return proposal.background

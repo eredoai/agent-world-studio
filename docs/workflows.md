@@ -6,7 +6,7 @@ Run the commands from the repository root. They use the Atlas Logistics workflow
 
 Set `model` and `base_url` in `[generation.models.default]`. The endpoint must support OpenAI-compatible Chat Completions with JSON mode. Include the version prefix in `base_url`, such as `/v1`. Export the endpoint's API key in the variable named by `api_key_env`. The Atlas configuration uses `GENERATION_API_KEY` and initially points at a local endpoint.
 
-Override an operation with a complete table such as `[generation.models.tasks]`, including `model`, `base_url`, `api_key_env`, and `temperature`. Each override can use its own endpoint and key. The available operations are `company`, `services`, `domain_model`, `domain_tools`, `tasks`, `state`, and `verifiers`. The `verifiers` model can draft a negative replay example. Studio derives scoring assertions from the task plan and runs them in Python. Use `timeout_seconds` to override the 60-second default request timeout. [Model override examples](../configs/examples/example.toml)
+Override an operation with a complete table such as `[generation.models.tasks]`, including `model`, `base_url`, `api_key_env`, and `temperature`. Each override can use its own endpoint and key. The available operations are `company`, `services`, `domain_model`, `domain_tools`, `tasks`, `state`, and `verifiers`. For general behaviors the `verifiers` model writes the public request, private grader and replay attempts after inspecting the populated scenario. Use `timeout_seconds` to override the 60-second default request timeout. [Model override examples](../configs/examples/example.toml)
 
 ## Choose an app environment
 
@@ -52,9 +52,25 @@ uv run --locked --extra automationbench agws validate-tasks \
 
 Inspect the plans in `task_plans/tasks.json` and rejected proposals in `task_plans/validation_report.json`. Set `tasks.families` and `tasks.plans_per_family` to control how many plans Studio requests. Set `tasks.max_concurrency` to plan families in parallel. If you generated the world outside the workflow output tree, pass its path with `--world`.
 
+Choose behaviors by their level-two Markdown heading. The planner receives each selected section's guidance and examples and binds its proposal to the world's available tools. It cycles through the feasible selections within the plan budget. The plan report records rejections and accepted counts. Workflows that omit the table use the family planner. [Packaged behavior catalog](../src/agent_world_studio/behaviors.md)
+
+```toml
+[tasks.behaviors]
+direct_lookup = {}
+aggregate = {}
+summarize = {}
+execute_dependent_steps = {}
+```
+
+To add a behavior, set `behavior_catalog = "./team-behaviors.md"` under `[tasks]`. In that file, write a section such as `## review_renewal` with the instruction and a few examples. Enable it with `review_renewal = {}` under `[tasks.behaviors]`. You can also supply inline guidance, for example `review_renewal = { guidance = "Compare the customer's renewal request with its approved contract terms." }`.
+
+The Sales defaults for `direct_lookup` and `calculate` deliver a field or arithmetic result by email. The `search` default grades a reply in the latest matching Gmail thread. Set `kind = "general"` on any of these three to use the model-authored grader. The other catalog entries use that grader by default.
+
 ## Generate scenarios
 
 Build concrete business records and app data from the plans. Studio publishes scenarios only after the reference and negative replays pass their checks.
+
+For behavior-directed plans, the first run saves the model-authored company database and history at `world/background.json`. The configured event count covers company communications across the available Gmail and Slack apps in addition to the business rows. Each variant binds roles to saved identities and adds missing rows or correspondence to its own seed. Subsequent bundles from that world reuse the saved population. The bundle includes its own `background.json`, and its validation report records `published_by_behavior`. The search reference calls the public mailbox tool and compares message times. Separate replays test an older matching thread and a newer off-topic thread.
 
 ```sh
 uv run --locked --extra generation --extra automationbench agws generate-scenarios \
@@ -63,9 +79,11 @@ uv run --locked --extra generation --extra automationbench agws generate-scenari
 
 Use `scenarios.variants_per_plan` to control how many variants Studio attempts per plan and `scenarios.max_concurrency` to build variants in parallel. Set `--bundle-name` to publish a new bundle from the same world and plans. Use `--world` and `--plans` to select inputs outside the workflow's output tree. To run all three stages together, use `agws generate` as in the [Atlas example](../README.md#try-the-example).
 
+For general behaviors, the model binds existing records and messages or authors missing facts. Once the simulator loads them, the model sees the actual starting snapshot and scoped tools. It authors read-only SQL checks over rows, apps, successful tool calls and the final answer. For a written response it can also author a rubric and a query that selects the evidence the judge should use. A later reference action can take its ID or another argument from an earlier tool result. Publication requires a successful reference and failed empty and incorrect attempts. Inspect each scenario's `verifier.json`, `reference_solution.json` and `validation_report.json` to review those checks.
+
 ## Validate a bundle
 
-Validate the bundle inventory and replay the published scenarios using saved data. You can also replay and republish to a fresh directory. Both commands run without a generation endpoint.
+Both commands below verify the bundle inventory and replay the controls without a generation endpoint. The second command also republishes the passing scenarios to a fresh directory. Offline replay reuses a saved semantic judgment only for its exact task, criterion, evidence and control answer. Evaluating a new written answer calls the configured judge.
 
 ```sh
 uv run --locked --extra automationbench agws validate \
@@ -86,6 +104,8 @@ uv run --locked --extra automationbench --extra runtime \
 To serve one published scenario, choose an ID from the bundle manifest and replace `--world PATH` with `--bundle outputs/atlas/bundles/default --scenario ID`. The server returns the rendered task as MCP instructions and exposes its allowed tools. Keep the bundle and dashboard on the evaluator side because they contain private assertions and reference actions.
 
 ## Evaluate a published bundle
+
+For scenarios with a written-answer rubric, the evaluator sends the agent's final answer, task, grading criterion and selected starting facts to a judge. Set the judge's `model`, `base_url`, `api_key_env` and `temperature` under `[evaluation.judge]`. If omitted, the workflow uses `[generation.models.verifiers]` or its default generation model. Install the `generation` extra for these judge calls. All runners grade the attempt's own successful tool calls and public tool results alongside its answer and state.
 
 Set the agent model, endpoint, and API key variable in `[evaluation]`. Choose one of three runners:
 
@@ -112,7 +132,7 @@ Use `--bundle PATH` on both the scripted endpoint and `agws evaluate` if you hav
 
 ## Use your own verifier
 
-The Python SDK can score the initial and final session snapshots. Use `verify(scenario=..., initial=..., final=...)` for the bundle's published assertions. To supply your own declarative checks, pass `verifier=...` with a `VerifierSpec` in place of `scenario=...`. For custom scoring logic, use the same snapshots in your own runner. [Verifier schema](../src/agent_world_studio/scenarios.py) · [Python scoring API](../src/agent_world_studio/verification/scoring.py)
+The Python SDK can score the initial and final session snapshots. Use `verify(scenario=..., initial=..., final=...)` for the bundle's published assertions. For general tasks, pass the agent's text as `final_answer` and `session.trace` as `trace`. If the verifier includes a rubric, pass `judge=model_judge(settings)` using your own `ModelSettings`, or supply a callable that maps a `RubricInput` to a `RubricDecision`. To supply your own declarative checks, pass `verifier=...` with a `VerifierSpec` in place of `scenario=...`. [Verifier schema](../src/agent_world_studio/scenarios.py) · [Python scoring API](../src/agent_world_studio/verification/scoring.py) · [Judge API](../src/agent_world_studio/verification/judge.py)
 
 ```python
 from agent_world_studio import load_bundle, verify

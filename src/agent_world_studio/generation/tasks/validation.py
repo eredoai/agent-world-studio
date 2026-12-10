@@ -10,8 +10,10 @@ from ...artifacts import artifact_revision
 from ...initial_state import validate_initial_state_checks
 from ...models import (
     DomainField,
+    DomainToolSpec,
     EnumField,
     PolicySpec,
+    ProviderToolSpec,
     ReferenceField,
     ScalarField,
 )
@@ -108,11 +110,17 @@ def check_plan(
         [r.entity for r in records.values()], set(domain.entities), "entities"
     )
     validate_initial_state_checks(plan, domain)
-    _require_known(
-        family.required_entities,
-        {r.entity for r in records.values()},
-        "required family entities in plan",
-    )
+    record_entities = {r.entity for r in records.values()}
+    if plan.behavior_kind:
+        _require_known(
+            sorted(record_entities), set(family.required_entities), "family entities"
+        )
+    else:
+        _require_known(
+            family.required_entities,
+            record_entities,
+            "required family entities in plan",
+        )
 
     bindings = set(_PLACEHOLDER.findall(plan.instruction_template))
     plain = _PLACEHOLDER.sub("", plan.instruction_template)
@@ -140,6 +148,42 @@ def check_plan(
                 or field.target != target.entity
             ):
                 raise ValueError(f"Invalid reference {r.role}.{name} to role {role!r}")
+
+    if plan.behavior_kind == "general":
+        scoped = [catalog[name] for name in plan.allowed_tool_ids]
+        tool_entities = {
+            tool.entity for tool in scoped if isinstance(tool, DomainToolSpec)
+        }
+        tool_services = {
+            tool.service_id for tool in scoped if isinstance(tool, ProviderToolSpec)
+        }
+        _require_known(sorted(tool_entities), set(domain.entities), "tool entities")
+        _require_known(
+            sorted(tool_entities), set(family.required_entities), "family entities"
+        )
+        _require_known(sorted(tool_services), set(services), "tool services")
+        _require_known(
+            sorted(tool_services), set(family.required_services), "family services"
+        )
+        if plan.bindings_required or evidence or plan.writes:
+            raise ValueError(
+                "General plans resolve the public request and executable outcomes after population"
+            )
+        public_entities = {records[role].entity for role in plan.public_record_roles}
+        if missing := record_entities - tool_entities - public_entities:
+            if not tool_services:
+                raise ValueError(
+                    f"No scoped tool can expose record evidence for {sorted(missing)}"
+                )
+        if (
+            not tool_services
+            and not public_entities
+            and all("id" in tool.parameters.get("required", []) for tool in scoped)
+        ):
+            raise ValueError(
+                "A by-ID-only tool scope needs a public record role or a discovery tool"
+            )
+        return
 
     def require_service(service_id: str, apps: set[str]) -> str:
         service = services.get(service_id)
@@ -193,6 +237,45 @@ def check_plan(
     actions = plan.writes
     if not actions:
         raise ValueError("Each plan needs a substantive write outcome")
+    if plan.behavior_kind:
+        if (
+            len(actions) != 1
+            or not isinstance(actions[0], ResponseSent)
+            or actions[0].condition is not None
+        ):
+            raise ValueError("Behavior plans require one unconditional email outcome")
+        response = actions[0]
+        if plan.behavior_kind == "search":
+            searches = tools.search_email(response.service_id)
+            if (
+                not searches
+                or not response.reply_to_role
+                or not response.reply_text
+                or plan.bindings_required
+                or response.calculation
+                or response.value_from
+                != ValueSource(role=response.reply_to_role, field="content")
+            ):
+                raise ValueError(
+                    "Thread search requires public clues, a scoped search tool, and a fixed reply to the selected email"
+                )
+            operations.append(set(searches))
+        elif (
+            response.reply_to_role
+            or response.recipient.role not in records
+            or response.value_from.role not in records
+            or (response.calculation is not None) != (plan.behavior_kind == "calculate")
+            or (
+                response.calculation
+                and (
+                    response.calculation.operand == response.value_from
+                    or response.calculation.operand.role not in records
+                )
+            )
+        ):
+            raise ValueError(
+                "Lookup and calculation require a record value and a new email; calculation requires two distinct numeric fields"
+            )
     if sum(action.condition is not None for action in actions) > 1:
         raise ValueError("Only one decision can vary across a plan's scenario variants")
     destinations = [
@@ -235,7 +318,18 @@ def check_plan(
                     )
         else:
             for value in value_sources:
-                require_text(value)
+                if plan.behavior_kind == "direct_lookup":
+                    if source_field(value).type not in {
+                        "string",
+                        "enum",
+                        "number",
+                        "integer",
+                    }:
+                        raise ValueError(
+                            "Direct lookup requires a readable text, enum or numeric field"
+                        )
+                else:
+                    require_text(value)
         if isinstance(action, FieldChanged):
             target = records.get(action.role)
             if target is None or action.field not in domain.writable_fields.get(
@@ -347,9 +441,14 @@ def check_plan(
                 and source_field(action.recipient).type != "string"
             ):
                 raise ValueError("An email recipient must use a string field")
-    _require_known(
-        family.required_services, used_services, "required family services in plan"
-    )
+    if plan.behavior_kind:
+        _require_known(
+            sorted(used_services), set(family.required_services), "family services"
+        )
+    else:
+        _require_known(
+            family.required_services, used_services, "required family services in plan"
+        )
     if extra := evidence.keys() - used_evidence:
         raise ValueError(
             f"Evidence roles do not contribute to the outcome: {sorted(extra)}"
@@ -367,6 +466,19 @@ def plan_structure(plan: TaskPlan) -> str:
     Changing a field, test literal, wording, or unused contextual record alone
     does not add a workflow. Distinct roles in one store represent separate reads.
     """
+    if plan.behavior_kind == "general":
+        return json.dumps(
+            {
+                "behavior": plan.behavior_id,
+                "tools": sorted(plan.required_tool_ids),
+                "entities": sorted(
+                    item.entity
+                    for item in plan.initial_conditions
+                    if isinstance(item, RecordPresent)
+                ),
+            },
+            sort_keys=True,
+        )
     requirements = {item.role: item for item in plan.initial_conditions}
     names: dict[str, str] = {}
     counts: Counter[str] = Counter()
@@ -446,6 +558,10 @@ def summarize(plans: TaskPlans) -> tuple[dict[str, str], list[list[str]], dict]:
             for plan in all_plans
         ),
     }
+    if any(p.behavior_id for p in all_plans):
+        coverage["behaviors"] = dict(
+            Counter(p.behavior_id for p in all_plans if p.behavior_id)
+        )
     return signatures, near_duplicates, coverage
 
 

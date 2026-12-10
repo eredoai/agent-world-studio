@@ -33,6 +33,8 @@ atlas_eval -m no-op --client.base_url http://127.0.0.1:18731/v1 --run.dir atlas-
 
 Each run writes `traces.jsonl` and `configs/resolved/run.json` under `outputs/atlas/eval/<run-dir>/`. Allow enough turns for each reference trajectory and its final response. The reference control should finish with `studio=1` and the no-op with `studio=0`. Check the episode's `ok` and `errors` fields to distinguish a completed no-op from a failed model request.
 
+For written-answer rubrics, `agws evaluate` passes the workflow's judge settings to Prime. When launching `vf-run` directly, pass `--env.taskset.judge_settings` with the same settings as a JSON string. Include the judge model ID, base URL, API key environment variable name and temperature. The Studio worker needs the `generation` extra and access to that environment variable.
+
 ## Live model
 
 | Setting | Value to supply |

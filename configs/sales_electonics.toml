@@ -1,0 +1,73 @@
+output_dir = "../outputs/sales"
+
+[business]
+name = "Fieldstone Sales"
+industry = "B2B software sales"
+description = """
+Fieldstone sells annual software subscriptions to facilities teams. Sales reps keep
+accounts, contacts, leads, and opportunities in the world's business records.
+Buyers confirm requirements and request quotes by email. Account executives and
+deal desk staff review exceptions and hand off closed deals in Slack.
+"""
+business_activities = [
+    "Qualify inbound leads from buyer emails and record the buyer's stated requirement.",
+    "Match a contact to the correct account and update their role from a confirmed introduction.",
+    "Answer a buyer's quote request by multiplying the approved annual unit price by the requested seat count.",
+    "Advance an opportunity from a deal desk decision and post the handoff in Slack. Use the escalation note for a blocked deal and the standard handoff note otherwise.",
+    "Create a follow-up linked to the opportunity from an agreed next step in a sales call recap and email the buyer.",
+]
+entities = [
+    { accounts = "Each company has a name, territory, and account tier. The account directory is read-only." },
+    { contacts = "Each individual buyer belongs to an account and has a name, email, and job title. Sales reps may directly edit the job title when the buyer confirms a change." },
+    { leads = "Each inbound lead has a contact email, qualification status, and a plain-text buyer requirement. Sales reps may directly edit the qualification status and buyer requirement." },
+    { opportunities = "Each deal links to its account and primary contact. Store its stage as text, seat count as an integer, approved annual USD price per seat as a number, a boolean escalation flag, and separate text notes for standard handoff and escalation. Account executives may directly edit the stage and next step." },
+    { follow_ups = "Sales reps may create a follow-up with two required fields: a reference to the opportunity and the agreed action as plain text." },
+]
+
+[[business.policies]]
+id = "confirmed_stage"
+text = "Use the stage confirmed by the deal desk when advancing an opportunity."
+
+[[business.policies]]
+id = "approved_quote"
+text = "Quote annual prices in USD using the approved unit price on the buyer's opportunity."
+
+[business.applications]
+provider = "automationbench"
+email = { app = "gmail" }
+team_messaging = { app = "slack" }
+
+[business.scale]
+employees = 12
+customers = 30
+historical_days = 90
+events = 40
+
+[generation]
+seed = 42
+
+[generation.models.default]
+model = "gpt-6.1-sol"
+base_url = "http://127.0.0.1:18001/v1"
+api_key_env = "GENERATION_API_KEY" # The local Codex server accepts any nonempty value.
+temperature = 0.2
+timeout_seconds = 620.0
+
+# 20 task plans, each materialized as one runnable training scenario.
+[tasks]
+families = 5
+plans_per_family = 4
+max_concurrency = 1
+
+[scenarios]
+variants_per_plan = 1
+max_concurrency = 1
+backend = "python"
+
+# Evaluate the Sales bundle through Halo using the local scripted model.
+[evaluation]
+backend = "halo"
+halo_executable = "../environments/agent_world_studio_halo/.venv/bin/agws-halo"
+model = "scripted"
+base_url = "http://127.0.0.1:18731/v1"
+max_turns = 6

@@ -656,3 +656,204 @@ def test_generated_plans_reload_and_pin_world_revision(
     assert not (partial / "manifest.json").exists()
     kept = TaskPlans.model_validate_json((partial / "tasks.json").read_bytes())
     assert [f.id for f in kept.families] == ["dispatch_status"]
+
+
+@pytest.mark.parametrize("reject_last", [True, False])
+def test_behavior_coverage_and_custom_guidance(world_contracts, reject_last):
+    import asyncio
+    from contextlib import nullcontext
+
+    from agent_world_studio.config import TaskSettings, parse_world_config
+    from agent_world_studio.generation.tasks.behaviors import generate_behavior_plans
+    from agent_world_studio.llm.client import InvalidModelResponse
+    from agent_world_studio.models import ScalarField
+    from agent_world_studio.task_plans import TaskPlanReport
+
+    # The source must be both declared by the schema and visible on an approved reader.
+    order = world_contracts.domain.entities["orders"]
+    if reject_last:
+        world_contracts.company.scale.historical_days = 0
+    order.fields["email"] = ScalarField(type="string", required=True)
+    order.fields["seats"] = ScalarField(type="integer", required=True)
+    reader = next(t for t in world_contracts.catalog.tools if t.id == "orders.get")
+    reader.returns["properties"] = {
+        "id": {"type": "string"},
+        "email": {"type": "string"},
+        "seats": {"type": "integer"},
+    }
+    world_contracts.catalog.tools = [
+        tool
+        for tool in world_contracts.catalog.tools
+        if tool.source == "provider" or tool.id == reader.id
+    ]
+    settings = TaskSettings(
+        families=2,
+        plans_per_family=2,
+        behaviors={
+            "search": {},
+            "direct_lookup": True,
+            "order_confirmation": {
+                "kind": "direct_lookup",
+                "guidance": "Confirm the order's seat count by email.",
+            },
+            "calculate": {},
+        },
+    )
+    settings_path = Path(__file__).parents[2] / "configs/examples/example.toml"
+    model = parse_world_config(settings_path.read_bytes()).generation.model_for("tasks")
+    report = TaskPlanReport(world_id="atlas", world_revision="a" * 64, status="running")
+    attempted = []
+
+    class Generator:
+        async def generate(
+            self, *, response_model, user_prompt, validation_context, **kwargs
+        ):
+            behavior = validation_context.behavior.id
+            attempted.append(behavior)
+            assert "Read and report a specific fact" in user_prompt
+            assert "What delivery date is currently on order 4812?" in user_prompt
+            if behavior == "order_confirmation":
+                assert "Confirm the order's seat count by email." in user_prompt
+            if reject_last and validation_context.plan_id == "order_confirmation_004":
+                raise InvalidModelResponse("No readable field in proposal")
+            raw = {
+                "goal": f"Confirm the seat count for dispatch request {len(attempted)}.",
+                "public_clues": "Give the known order identifier.",
+                "starting_facts": "An order has a seat count and customer email.",
+                "success_condition": "Send the count on its own line to the order recipient.",
+                "business_process_id": "shipment_coordination",
+                "service_id": "company_email",
+                "value_field": "orders.seats",
+                "recipient_field": "orders.email",
+            }
+            return response_model.model_validate(raw, context=validation_context)
+
+    plans, versions = asyncio.run(
+        generate_behavior_plans(
+            world_contracts, settings, model, Generator(), report, nullcontext, 42
+        )
+    )
+    assert attempted[:4] == ["direct_lookup", "order_confirmation"] * 2
+    assert len(plans.families) == 2
+    assert [len(family.plans) for family in plans.families] == [
+        2,
+        1 if reject_last else 2,
+    ]
+    assert summarize(plans)[2]["behaviors"] == {
+        "direct_lookup": 2,
+        "order_confirmation": 1 if reject_last else 2,
+    }
+    assert set(report.unsupported_behaviors) == {"search", "calculate"}
+    if reject_last:
+        assert "history window" in report.unsupported_behaviors["search"]
+    assert report.accepted == (3 if reject_last else 4)
+    assert report.rejected == (2 if reject_last else 0)
+    assert report.attempted == report.accepted + report.rejected == len(attempted)
+    assert versions["behaviors"]
+    for family in plans.families:
+        for plan in family.plans:
+            check_plan(world_contracts, family, plan)
+            assert plan.behavior_kind == "direct_lookup"
+            assert set(plan.required_tool_ids) == {"company_email.send", "orders.get"}
+
+
+def test_behavior_settings_require_known_or_defined_behavior():
+    from agent_world_studio.config import TaskSettings
+    from agent_world_studio.generation.tasks.behaviors import enabled_behaviors
+
+    assert TaskSettings().behaviors is None
+    with pytest.raises(ValidationError):
+        TaskSettings(behaviors={})
+    settings = TaskSettings(behaviors={"lookup_typo": {}})
+    with pytest.raises(ValueError, match="Unknown behavior"):
+        enabled_behaviors(settings.behaviors)
+
+
+def test_general_behaviors_use_catalog_and_read_only_tools(world_contracts, tmp_path):
+    import asyncio
+    from contextlib import nullcontext
+
+    from agent_world_studio.config import TaskSettings, parse_world_config
+    from agent_world_studio.generation.tasks.behaviors import generate_behavior_plans
+    from agent_world_studio.task_plans import TaskPlanReport
+
+    custom = "Investigate a delayed order using its real status."
+    catalog_file = tmp_path / "catalog.md"
+    catalog_file.write_text(
+        f"## delivery_inquiry\n\n{custom}\n\n**Examples**\n- Why is my order delayed?\n"
+    )
+    settings = TaskSettings(
+        families=4,
+        plans_per_family=1,
+        behavior_catalog=catalog_file.name,
+        behaviors={
+            "summarize": {},
+            "delivery_inquiry": {},
+            "direct_lookup": {"kind": "general"},
+            "brief_customer": {
+                "guidance": "Brief a customer on the status of one order."
+            },
+        },
+    )
+    workflow_path = Path(__file__).parents[2] / "configs/examples/example.toml"
+    model = parse_world_config(workflow_path.read_bytes()).generation.model_for("tasks")
+    report = TaskPlanReport(world_id="atlas", world_revision="a" * 64, status="running")
+    world_contracts.catalog.tools = [
+        t for t in world_contracts.catalog.tools if t.id == "orders.get"
+    ]
+
+    class Generator:
+        async def generate(
+            self, *, response_model, user_prompt, validation_context, **kwargs
+        ):
+            assert response_model.__name__ == "GeneralBehaviorProposal"
+            assert validation_context.behavior.kind == "general"
+            assert "orders.get" in user_prompt
+            if validation_context.behavior.id == "delivery_inquiry":
+                assert "Why is my order delayed?" in user_prompt
+            raw = {
+                "goal": "Answer the customer's question using the current order status.",
+                "public_clues": "The ID of the customer's order.",
+                "starting_facts": "An order has a known status and an associated customer.",
+                "success_condition": "The final reply states the current status.",
+                "business_process_id": "shipment_coordination",
+                "records": {"order": "orders"},
+                "public_record_roles": ["order"],
+                "required_tool_ids": ["orders.get"],
+            }
+            for invalid in (
+                {"required_tool_ids": ["orders.invented"]},
+                {"public_record_roles": ["missing"]},
+                {"public_record_roles": []},
+                {"records": {"order": "absent_entity"}},
+            ):
+                with pytest.raises(ValidationError):
+                    response_model.model_validate(
+                        raw | invalid, context=validation_context
+                    )
+            return response_model.model_validate(raw, context=validation_context)
+
+    plans, _ = asyncio.run(
+        generate_behavior_plans(
+            world_contracts,
+            settings,
+            model,
+            Generator(),
+            report,
+            nullcontext,
+            1,
+            config_dir=tmp_path,
+        )
+    )
+    assert report.accepted == 4
+    assert not report.unsupported_behaviors
+    assert summarize(plans)[2]["behaviors"] == dict.fromkeys(settings.behaviors, 1)
+    for family in plans.families:
+        (plan,) = family.plans
+        assert plan.behavior_kind == "general"
+        assert plan.writes == []
+        assert plan.public_record_roles == ["order"]
+        assert plan.required_tool_ids == plan.allowed_tool_ids == ["orders.get"]
+        check_plan(world_contracts, family, plan)
+        if plan.behavior_id == "delivery_inquiry":
+            assert custom in plan.behavior_guidance

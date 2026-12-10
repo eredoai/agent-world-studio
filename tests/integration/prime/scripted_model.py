@@ -11,9 +11,13 @@ from verifiers.v1.dialects.chat import ChatDialect
 
 from agent_world_studio.runtime.bundle import load_bundle
 from agent_world_studio.scenarios import ToolCall
+from agent_world_studio.verification.trajectory import resolve_arguments
 
 
-def scripted_model(cases: dict[str, list[ToolCall]]) -> web.Application:
+def scripted_model(
+    cases: dict[str, list[ToolCall]],
+    final_answers: dict[str, str] | None = None,
+) -> web.Application:
     dialect = ChatDialect()
 
     async def complete(request: web.Request) -> web.StreamResponse:
@@ -28,10 +32,20 @@ def scripted_model(cases: dict[str, list[ToolCall]]) -> web.Application:
             raise web.HTTPBadRequest(text="Prompt does not match a configured scenario")
         actions = cases[instruction]
         turn = sum(msg["role"] == "assistant" for msg in body["messages"])
-        message = {"role": "assistant", "content": "Done"}
+        final_answer = (
+            (final_answers or {}).get(instruction, "Done")
+            if model == "scripted"
+            else "Done"
+        )
+        message = {"role": "assistant", "content": final_answer}
         reason = "stop"
         if model == "scripted" and turn < len(actions):
             action = actions[turn]
+            results = [
+                json.loads(msg["content"])
+                for msg in body["messages"]
+                if msg["role"] == "tool"
+            ]
             message = {
                 "role": "assistant",
                 "content": None,
@@ -41,7 +55,9 @@ def scripted_model(cases: dict[str, list[ToolCall]]) -> web.Application:
                         "type": "function",
                         "function": {
                             "name": action.tool_id,
-                            "arguments": json.dumps(action.arguments),
+                            "arguments": json.dumps(
+                                resolve_arguments(action.arguments, results)
+                            ),
                         },
                     }
                 ],
@@ -100,13 +116,18 @@ if __name__ == "__main__":
             "The scripted fixture requires a loopback base_url with an explicit port"
         )
     cases = {}
+    final_answers = {}
     for scenario_id in ids:
         scenario = bundle.scenario(scenario_id)
         if scenario.task.instruction in cases:
             parser.error("Scripted controls require distinguishable public prompts")
         cases[scenario.task.instruction] = scenario.reference_solution.actions
+        if scenario.reference_solution.final_answer:
+            final_answers[scenario.task.instruction] = (
+                scenario.reference_solution.final_answer
+            )
     web.run_app(
-        scripted_model(cases),
+        scripted_model(cases, final_answers),
         host="127.0.0.1",
         port=endpoint.port,
     )

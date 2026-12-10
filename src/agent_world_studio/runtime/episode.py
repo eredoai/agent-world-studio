@@ -3,6 +3,7 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from ..artifacts import runtime_revision
 from ..bundle_manifest import BundleManifest
@@ -10,6 +11,9 @@ from ..scenarios import ScenarioArtifacts, VerificationResult
 from ..verification.scoring import verify
 from .bundle import EvaluationBundle
 from .session import WorldSession, WorldState
+
+if TYPE_CHECKING:
+    from ..verification.judge import RubricJudge
 
 
 @dataclass
@@ -23,9 +27,16 @@ class StudioEpisode:
         self.session.reset()
         self.initial = self.session.state()
 
-    def grade(self) -> VerificationResult:
+    def grade(
+        self, final_answer: str = "", *, judge: "RubricJudge | None" = None
+    ) -> VerificationResult:
         return verify(
-            scenario=self.scenario, initial=self.initial, final=self.session.state()
+            scenario=self.scenario,
+            initial=self.initial,
+            final=self.session.state(),
+            final_answer=final_answer,
+            trace=self.session.trace,
+            judge=judge,
         )
 
     def diagnostics(self, result: VerificationResult) -> dict:

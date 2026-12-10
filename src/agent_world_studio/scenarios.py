@@ -2,9 +2,17 @@
 
 from typing import Annotated, Literal, Self
 
-from pydantic import AwareDatetime, ConfigDict, Field, JsonValue, model_validator
+from pydantic import (
+    AwareDatetime,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StringConstraints,
+    model_validator,
+)
 
 from .chronology import ChronologyRule, ChronologyObservation
+from .general_tasks import GeneralVerifier
 
 from .models import (
     ContractModel,
@@ -32,6 +40,12 @@ class BackgroundPerson(ContractModel):
         return f"{self.first_name} {self.last_name}"
 
 
+ParticipantEmail = Annotated[
+    str, StringConstraints(pattern=r"^[^@\s,;<>]+@[^@\s,;<>]+$")
+]
+SlackChannelName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]{1,80}$")]
+
+
 class HistoricalEvent(ContractModel):
     id: NonBlankText
     at: AwareDatetime
@@ -40,11 +54,35 @@ class HistoricalEvent(ContractModel):
     employee_id: str | None
     subject: NonBlankText
     text: NonBlankText
+    sender: ParticipantEmail | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    recipient: ParticipantEmail | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    thread_id: NonBlankText | None = Field(default=None, exclude_if=lambda v: v is None)
+    channel: SlackChannelName | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+
+    @model_validator(mode="after")
+    def check_communication(self) -> Self:
+        if self.channel and (self.app != "slack" or not self.thread_id):
+            raise ValueError("A named channel requires a threaded Slack communication")
+        participants = (self.sender, self.recipient, self.thread_id)
+        if any(participants):
+            if not all(participants) or not self.app:
+                raise ValueError(
+                    "Authored messages require an app, sender, recipient and thread"
+                )
+            if self.app == "gmail" and self.at.microsecond % 1000:
+                raise ValueError("Gmail timestamps support millisecond precision")
+        return self
 
 
 class WorldBackground(ContractModel):
     kind: Literal["world_background"] = "world_background"
-    format_version: Literal[1] = 1
+    format_version: Literal[1, 2] = 1
     world_revision: Sha256Digest
     as_of: AwareDatetime
     customers: list[BackgroundPerson]
@@ -70,9 +108,13 @@ class WorldBackground(ContractModel):
                 raise ValueError(
                     f"Background rows in {entity} require unique nonblank IDs"
                 )
+        staff = {p.email for p in self.employees} | {"dispatch@example.test"}
+        slack_times = set()
+        thread_channels = {}
         for event in self.events:
             if (
                 event.at > self.as_of
+                or (self.format_version == 2 and not event.sender)
                 or (
                     event.customer_id is not None and event.customer_id not in customers
                 )
@@ -83,6 +125,20 @@ class WorldBackground(ContractModel):
                 raise ValueError(
                     f"Invalid background event time or participant: {event.id}"
                 )
+            if event.app == "slack" and event.thread_id:
+                parties = frozenset((event.sender, event.recipient))
+                if not parties <= staff or event.at in slack_times:
+                    raise ValueError(
+                        f"Unknown Slack participant or duplicate timestamp: {event.id}"
+                    )
+                slack_times.add(event.at)
+                if (
+                    thread_channels.setdefault(event.thread_id, event.channel)
+                    != event.channel
+                ):
+                    raise ValueError(
+                        "All messages in a Slack thread must use the same channel"
+                    )
         return self
 
 
@@ -242,13 +298,26 @@ class VerifierSpec(ContractModel):
     format_version: Literal[1] = 1
     provider: NonBlankText
     scoring: Literal["all_required"] = "all_required"
-    assertions: Annotated[list[Assertion], Field(min_length=1)]
+    assertions: list[Assertion]
+    general: GeneralVerifier | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     policy_assertions: dict[NonBlankText, Slug] = Field(
         default_factory=dict, exclude_if=lambda value: not value
     )
 
+    @property
+    def assertion_ids(self) -> list[str]:
+        if self.general is not None:
+            return self.general.assertion_ids
+        return [a.id for a in self.assertions]
+
     @model_validator(mode="after")
     def check_assertions(self) -> Self:
+        if self.general is not None:
+            if self.assertions or self.policy_assertions:
+                raise ValueError("Supply one verifier format per scenario")
+            return self
         if len({item.id for item in self.assertions}) != len(self.assertions):
             raise ValueError("Duplicate verifier assertion ID")
         if not any(
@@ -290,14 +359,39 @@ class ToolCall(ContractModel):
     arguments: JsonObject
 
 
+class SearchAlternatives(ContractModel):
+    older_thread: ToolCall
+    other_topic: ToolCall
+
+
 class ReferenceSolution(ContractModel):
-    actions: Annotated[list[ToolCall], Field(min_length=1)]
-    wrong_actions: Annotated[list[ToolCall], Field(min_length=1)]
-    side_effect_actions: Annotated[list[ToolCall], Field(min_length=1)]
+    actions: list[ToolCall]
+    wrong_actions: list[ToolCall]
+    side_effect_actions: list[ToolCall]
+    final_answer: str = Field(default="", exclude_if=lambda value: not value)
+    wrong_answer: str = Field(default="", exclude_if=lambda value: not value)
+    search_alternatives: SearchAlternatives | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def check_trajectories(self) -> Self:
+        if not self.actions and not self.final_answer.strip():
+            raise ValueError("Supply reference actions or a final answer")
+        if not self.wrong_actions and not self.wrong_answer.strip():
+            raise ValueError("Supply a plausible incorrect action or answer")
+        return self
 
 
 class ReplayResult(VerificationResult):
-    case: Literal["reference", "no_op", "wrong_outcome", "unrelated_mutation"]
+    case: Literal[
+        "reference",
+        "no_op",
+        "wrong_outcome",
+        "unrelated_mutation",
+        "older_thread",
+        "other_topic",
+    ]
 
 
 class ScenarioValidationReport(ValidationReport):
@@ -315,6 +409,9 @@ class RevalidationReport(ContractModel):
 
 
 class BundleValidationReport(ValidationReport):
+    published_by_behavior: dict[NonBlankText, NonNegativeCount] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
     kind: Literal["scenario_bundle_validation"] = "scenario_bundle_validation"
     attempted: int
     accepted: int

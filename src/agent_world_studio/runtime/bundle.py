@@ -1,6 +1,7 @@
 """Publish and load portable, content-checked scenario bundles."""
 
 import json
+from collections import Counter
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
@@ -22,7 +23,7 @@ from ..generation.tasks.validation import (
     resolve_policies,
     validate_tasks,
 )
-from ..models import EntityName
+from ..models import EntityName, ScaleSpec
 from ..scenarios import (
     BundleValidationReport,
     EmailSent,
@@ -58,11 +59,23 @@ def _inside(root: Path, name: str) -> Path:
     return path
 
 
+def containing_bundle(input_path: Path) -> Path | None:
+    """Identify the published bundle that owns a world or plan directory."""
+    source = input_path.resolve()
+    manifest = source.parent / "manifest.json"
+    if source.name in {"world", "task_plans"} and manifest.is_file():
+        metadata = json.loads(manifest.read_bytes())
+        if isinstance(metadata, dict) and metadata.get("kind") == "evaluation_bundle":
+            return source.parent
+    return None
+
+
 def begin_bundle(*, world_path: Path, plans_path: Path, output_dir: Path) -> Path:
     world_path, plans_path = Path(world_path), Path(plans_path)
     world = load_world(world_path)
     _, plans = load_task_plans(world, plans_path)
-    root = check_new_output(output_dir, [world_path, plans_path])
+    inputs = [containing_bundle(path) or path for path in (world_path, plans_path)]
+    root = check_new_output(output_dir, inputs)
     for source, folder, hashes in (
         (world_path, "world", world.manifest.artifact_hashes),
         (plans_path, "task_plans", plans.artifact_hashes),
@@ -352,17 +365,12 @@ def _load_contents(
         background = WorldBackground.model_validate_json(
             (root / "background.json").read_bytes()
         )
-        scale = world.company.scale
-        if (
-            background.world_revision != manifest.world_revision
-            or scale is None
-            or (
-                len(background.customers),
-                len(background.employees),
-                len(background.events),
-            )
-            != (scale.customers or 0, scale.employees or 0, scale.events or 0)
-        ):
+        scale = world.company.scale or ScaleSpec()
+        if background.world_revision != manifest.world_revision or (
+            len(background.customers),
+            len(background.employees),
+            len(background.events),
+        ) != (scale.customers or 0, scale.employees or 0, scale.events or 0):
             raise ValueError(
                 "Background population differs from its world revision or scale"
             )
@@ -446,19 +454,28 @@ def _load_contents(
             )
         replays = item.validation_report.replays
         evidence = {replay.case: replay.score for replay in replays}
+        expected_scores = {
+            "reference": 1,
+            "no_op": 0,
+            "wrong_outcome": 0,
+            "unrelated_mutation": 0,
+        }
+        general = plan.behavior_kind == "general"
+        if general != (item.verifier.general is not None):
+            raise ValueError(f"Verifier format disagrees with the plan for {key!r}")
+        if not item.reference_solution.side_effect_actions:
+            if not general:
+                raise ValueError(f"Missing unrelated mutation control for {key!r}")
+            del expected_scores["unrelated_mutation"]
+        if plan.behavior_kind == "search":
+            expected_scores.update(older_thread=0, other_topic=0)
         if (
             item.validation_report.status != "passed"
-            or len(replays) != 4
-            or evidence
-            != {
-                "reference": 1,
-                "no_op": 0,
-                "wrong_outcome": 0,
-                "unrelated_mutation": 0,
-            }
+            or len(replays) != len(expected_scores)
+            or evidence != expected_scores
         ):
             raise ValueError(f"Incomplete replay evidence for scenario {key!r}")
-        assertion_ids = [a.id for a in item.verifier.assertions]
+        assertion_ids = item.verifier.assertion_ids
         for replay in replays:
             if [
                 a.id for a in replay.assertions
@@ -470,6 +487,16 @@ def _load_contents(
                 )
         scenarios[key] = item
     revalidation = report.revalidation
+    if scenario_id is None:
+        published = Counter(
+            item.plan.behavior_id
+            for item in scenarios.values()
+            if item.plan.behavior_id
+        )
+        if Counter(report.published_by_behavior) != published:
+            raise ValueError(
+                "Published behavior counts disagree with the bundle inventory"
+            )
     if revalidation is not None and (
         report.source_bundle_revision is None
         or revalidation.attempted > report.accepted

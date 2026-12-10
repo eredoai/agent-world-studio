@@ -8,6 +8,7 @@ from ...task_plans import (
     EvidencePresent,
     TaskPlan,
 )
+from .search import SearchClues
 
 
 def render_task(
@@ -18,6 +19,7 @@ def render_task(
     public_ids: dict[str, str],
     app_names: dict[str, str],
     policies: list[PolicySpec],
+    search: SearchClues | None = None,
 ) -> TaskSpec:
     bindings = {role + "_id": value for role, value in public_ids.items()}
     instruction = re.sub(
@@ -26,8 +28,14 @@ def render_task(
         plan.instruction_template,
     )
     locators = []
+    if search is not None:
+        instruction += (
+            f"\nFind the latest email from {search.sender} whose subject contains "
+            f'"{search.subject_contains}". Reply in that thread with this exact text:\n'
+            f"{plan.writes[0].reply_text}"
+        )
     for req in plan.initial_conditions:
-        if req.role + "_id" in plan.bindings_required:
+        if search is not None or req.role + "_id" in plan.bindings_required:
             continue
         if isinstance(req, EvidencePresent):
             kind = (

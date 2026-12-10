@@ -55,6 +55,7 @@ generation = [
     { name = "httpx" },
     { name = "jinja2" },
     { name = "rich" },
+    { name = "tomli-w" },
 ]
 inspect = [
     { name = "agent-client-protocol" },
@@ -93,6 +94,7 @@ requires-dist = [
     { name = "rich", marker = "extra == 'generation'", specifier = ">=15,<16" },
     { name = "starlette", marker = "extra == 'dashboard'", specifier = ">=1.0,<2" },
     { name = "starlette", marker = "extra == 'runtime'", specifier = ">=1.0,<2" },
+    { name = "tomli-w", marker = "extra == 'generation'", specifier = ">=1.2,<2" },
     { name = "uvicorn", marker = "extra == 'dashboard'", specifier = ">=0.27,<1" },
     { name = "uvicorn", marker = "extra == 'env0'", specifier = ">=0.27,<1" },
     { name = "uvicorn", marker = "extra == 'runtime'", specifier = ">=0.52,<1" },

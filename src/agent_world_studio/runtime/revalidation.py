@@ -26,6 +26,7 @@ def revalidate_scenarios(
     report.status = "unverified"
     replay = RevalidationReport()
     report.revalidation = replay
+    report.published_by_behavior = dict.fromkeys(report.published_by_behavior, 0)
     passed_families = set()
     root = begin_bundle(
         world_path=source / "world", plans_path=source / "task_plans", output_dir=output
@@ -46,6 +47,8 @@ def revalidate_scenarios(
                 write_scenario(root, item)
                 replay.passed += 1
                 passed_families.add(item.scenario.family_id)
+                if item.plan.behavior_id:
+                    report.published_by_behavior[item.plan.behavior_id] += 1
             write_json(root / "validation_report.json", report)
         if not replay.passed:
             raise InfeasibleScenario("No scenarios passed offline revalidation")

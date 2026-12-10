@@ -53,6 +53,8 @@ def _prime(config: SavedConfig, directory: Path, env: dict[str, str]) -> list[di
     ]
     if config.max_concurrency is not None:
         args.extend(["-c", str(config.max_concurrency)])
+    if config.judge is not None:
+        args.extend(["--env.taskset.judge_settings", config.judge.model_dump_json()])
     subprocess.run(args, check=True, stdout=sys.stderr, env=env)
     episodes = []
     for line in (directory / "prime/traces.jsonl").read_text().splitlines():
@@ -146,7 +148,7 @@ def _run(
         if episode.runtime_revision != config.runtime_revision:
             raise ValueError("Runner scored with a different Studio runtime revision")
         verifier = bundle.scenario(episode.scenario_id).verifier
-        if episode.assertions.keys() != {a.id for a in verifier.assertions}:
+        if episode.assertions.keys() != set(verifier.assertion_ids):
             raise ValueError(
                 f"Runner assertion IDs differ from scenario {episode.scenario_id!r}"
             )

@@ -34,6 +34,8 @@ from ...verification.email import email_body_matches
 
 
 def value_for(effect: WriteIntent, read: Callable[[ValueSource], JsonValue]) -> str:
+    if isinstance(effect, ResponseSent) and effect.reply_text is not None:
+        return effect.reply_text
     source = effect.value_from
     if effect.condition is not None:
         branch = RealizedBranch.from_effect(effect, read(effect.condition.source))
@@ -69,15 +71,21 @@ def _value_from(
                     result = left - right
                 case "multiply":
                     result = left * right
-        rendered = format(result, "f")
-        if not result:
-            return "0"
-        return rendered.rstrip("0").rstrip(".") if "." in rendered else rendered
+        return _decimal_text(result)
+    if isinstance(effect, ResponseSent) and type(value) in (int, float):
+        return _decimal_text(Decimal(str(value)))
     if not isinstance(value, str) or not value.strip():
         raise InfeasibleScenario(
             f"{source.role}.{source.field} is not usable message or field content"
         )
     return value
+
+
+def _decimal_text(value: Decimal) -> str:
+    if not value:
+        return "0"
+    rendered = format(value, "f")
+    return rendered.rstrip("0").rstrip(".") if "." in rendered else rendered
 
 
 def compile_verifier(

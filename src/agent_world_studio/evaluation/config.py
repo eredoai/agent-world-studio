@@ -3,7 +3,12 @@ from typing import Literal
 
 from pydantic import Field
 
-from ..config import Backend, EvaluationSettings, parse_workflow_config
+from ..config import (
+    Backend,
+    EvaluationSettings,
+    GenerationSettings,
+    parse_workflow_config,
+)
 from ..config import ScenarioIds as ScenarioIds
 from ..models import ContractModel, NonBlankText
 
@@ -32,6 +37,11 @@ class EvaluationConfig(EvaluationSettings):
             raise ValueError("Evaluating requires an [evaluation] table")
         layout = workflow.layout(path)
         settings = workflow.evaluation.model_dump(exclude_unset=True) | overrides
+        if settings.get("judge") is None and "generation" in workflow.world_settings:
+            generation = GenerationSettings.model_validate(
+                workflow.world_settings["generation"]
+            )
+            settings["judge"] = generation.models.verifiers or generation.models.default
         settings["output_dir"] = layout.root / "eval"
         if "bundle" not in settings:
             published = sorted(

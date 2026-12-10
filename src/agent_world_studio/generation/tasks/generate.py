@@ -38,6 +38,7 @@ from ...task_plans import (
 )
 from .. import gather_batch
 from ..progress import StageProgress, generation_stage
+from .behaviors import generate_behavior_plans
 from .capabilities import PlanningContracts, ToolCapabilities
 from .choices import FamilyMenu, PlanChoice
 from .validation import (
@@ -232,16 +233,40 @@ async def _generate(
     generator: StructuredGenerator,
     report: TaskPlanReport,
     progress: StageProgress,
+    config_dir: Path,
 ) -> dict[str, int]:
     options = config.tasks
     seed = options.seed if options.seed is not None else config.generation.seed
     company = world.company
     context = _world_context(world)
     for service in world.services.services:
-        if service.id not in context["services"]:
+        if options.behaviors is None and service.id not in context["services"]:
             report.warnings.append(
                 f"Service {service.id!r} ({service.app}) has no supported task-generation operations."
             )
+    if options.behaviors is not None:
+        bundle, prompt_versions = await generate_behavior_plans(
+            world,
+            options,
+            model,
+            generator,
+            report,
+            progress,
+            seed,
+            config_dir=config_dir,
+        )
+        return _publish_plans(
+            world,
+            config,
+            output,
+            model,
+            report,
+            progress,
+            seed,
+            context,
+            bundle,
+            prompt_versions,
+        )
     family_prompt = render_prompt(
         __package__,
         "families.jinja2",
@@ -249,7 +274,9 @@ async def _generate(
             "company": company.name,
             "processes": [p.model_dump() for p in company.business_processes],
             "capabilities": context,
-            "settings": options.model_dump(exclude_none=True),
+            "settings": options.model_dump(
+                mode="json", exclude_none=True, exclude={"behavior_catalog"}
+            ),
             "seed": seed,
         },
         response_model=FamilyProposals,
@@ -384,8 +411,34 @@ async def _generate(
         raise ValueError(
             f"Plan slots exhausted their bounded proposals: {', '.join(failed_slots)}"
         )
+    return _publish_plans(
+        world,
+        config,
+        output,
+        model,
+        report,
+        progress,
+        seed,
+        context,
+        saved_plans(),
+        prompt_versions,
+    )
+
+
+def _publish_plans(
+    world: PlanningContracts,
+    config: WorldConfig,
+    output: Path,
+    model: ModelSettings,
+    report: TaskPlanReport,
+    progress: StageProgress,
+    seed: int,
+    context: dict,
+    bundle: TaskPlans,
+    prompt_versions: dict[str, str],
+) -> dict[str, int]:
+    options = config.tasks
     with progress("checking task plan coverage"):
-        bundle = saved_plans()
         report.signatures, report.near_duplicates, report.coverage = summarize(bundle)
         used_services = {
             tool.service_id
@@ -402,9 +455,13 @@ async def _generate(
             report.warnings.append(
                 "Review near-duplicate plans with matching tools, state and outcome structure."
             )
-        if options.families >= 5 and (
-            not report.coverage["conditional_plans"]
-            or report.coverage["distinct_structures"] < options.families
+        if (
+            options.behaviors is None
+            and options.families >= 5
+            and (
+                not report.coverage["conditional_plans"]
+                or report.coverage["distinct_structures"] < options.families
+            )
         ):
             raise ValueError(
                 "Task generation missed the structural coverage or conditional-reasoning target"
@@ -482,10 +539,18 @@ async def generate_tasks(
                         OpenAICompatibleGenerator(client),
                         report,
                         progress,
+                        config_path.parent,
                     )
             else:
                 summary.counts = await _generate(
-                    contracts, settings, output, model, generator, report, progress
+                    contracts,
+                    settings,
+                    output,
+                    model,
+                    generator,
+                    report,
+                    progress,
+                    config_path.parent,
                 )
         except (Exception, asyncio.CancelledError) as error:
             report.status = "failed"

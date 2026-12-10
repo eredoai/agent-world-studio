@@ -1,0 +1,42 @@
+output_dir = "run"
+
+[business]
+name = "Meridian Sales"
+description = "The sales desk quotes annual software seats and tracks buyer requests."
+entities = ["contacts", "opportunities"]
+
+[business.applications]
+provider = "automationbench"
+email = { app = "gmail" }
+
+[business.scale]
+customers = 1
+employees = 1
+historical_days = 90
+events = 40
+
+[generation.models.default]
+model = "sales-fixture"
+base_url = "http://127.0.0.1:18849/v1"
+api_key_env = "SALES_FIXTURE_KEY"
+temperature = 0.0
+
+[tasks]
+families = 3
+plans_per_family = 1
+max_concurrency = 3
+
+[tasks.behaviors]
+direct_lookup = {}
+calculate = {}
+search = {}
+
+[scenarios]
+variants_per_plan = 1
+max_concurrency = 3
+
+[evaluation]
+backend = "inspect-ai"
+model = "scripted"
+base_url = "http://127.0.0.1:18850/v1"
+max_turns = 8

@@ -21,6 +21,8 @@ from ..scenarios import (
     VerifierSpec,
 )
 from .predicates import evaluate_invariant, record
+from .general import check_general
+from .judge import RubricJudge
 from .email import email_body_matches
 from .slack import check_slack, slack_messages
 
@@ -64,6 +66,9 @@ def verify(
     final: WorldState,
     scenario: ScenarioArtifacts | None = None,
     verifier: VerifierSpec | None = None,
+    final_answer: str = "",
+    trace: list[JsonObject] | None = None,
+    judge: RubricJudge | None = None,
 ) -> VerificationResult:
     """Malformed inspection data is an infrastructure error and propagates to the caller."""
     if (scenario is None) == (verifier is None):
@@ -71,6 +76,18 @@ def verify(
     if scenario is not None:
         verifier = scenario.verifier
     assert verifier is not None
+    if verifier.general is not None:
+        return check_general(
+            verifier.general,
+            provider=verifier.provider,
+            initial=initial,
+            final=final,
+            answer=final_answer,
+            trace=trace or [],
+            judge=judge,
+            instruction=scenario.task.instruction if scenario else "",
+            clock=scenario.scenario.clock if scenario else None,
+        )
     remaining = deepcopy(final)
     results = {}
     for assertion in verifier.assertions:

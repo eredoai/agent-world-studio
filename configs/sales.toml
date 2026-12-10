@@ -59,15 +59,20 @@ families = 5
 plans_per_family = 4
 max_concurrency = 1
 
+[tasks.behaviors]
+direct_lookup = {}
+calculate = {}
+search = {}
+
 [scenarios]
 variants_per_plan = 1
 max_concurrency = 1
 backend = "python"
 
-# For Halo evaluation, uncomment this section and set the model and endpoint.
-# [evaluation]
-# backend = "halo"
-# halo_executable = "../environments/agent_world_studio_halo/.venv/bin/agws-halo"
-# model = "scripted"
-# base_url = "http://127.0.0.1:18731/v1"
-# max_turns = 3
+# Evaluate the Sales bundle through Halo using the local scripted model.
+[evaluation]
+backend = "halo"
+halo_executable = "../environments/agent_world_studio_halo/.venv/bin/agws-halo"
+model = "scripted"
+base_url = "http://127.0.0.1:18731/v1"
+max_turns = 6

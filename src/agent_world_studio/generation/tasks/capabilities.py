@@ -15,6 +15,16 @@ from ...models import (
 from ...runtime.world import WorldDefinition
 
 
+def essential_readers(groups: list[set[str]]) -> set[str]:
+    candidates = set().union(*groups)
+    for tool in sorted(
+        candidates, key=lambda name: (sum(name in group for group in groups), name)
+    ):
+        if all(group & (candidates - {tool}) for group in groups):
+            candidates.remove(tool)
+    return candidates
+
+
 @dataclass(frozen=True)
 class PlanningContracts:
     """A private copy of the world data used across a set of plan checks."""
@@ -104,6 +114,15 @@ class ToolCapabilities:
     def send_email(self, service_id: str) -> list[str]:
         return self._provider_operations(
             service_id, {"gmail_send_email": {"to", "subject", "body"}}
+        )
+
+    def search_email(self, service_id: str) -> list[str]:
+        return self._provider_operations(
+            service_id,
+            {
+                "gmail_find_email": {"query", "max_results"},
+                "gmail_list_emails": {"query", "max_results"},
+            },
         )
 
     def post_slack(self, service_id: str, *, threaded: bool) -> list[str]:

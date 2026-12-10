@@ -1,11 +1,18 @@
 """Construct reference calls by reading only the agent's public locators and tools."""
 
+from datetime import UTC, datetime, timedelta
+
 from pydantic import JsonValue
 
 from ...models import JsonObject
 from ...runtime.session import WorldSession
 from ...runtime.world import WorldDefinition
-from ...scenarios import InfeasibleScenario, ReferenceSolution, ToolCall
+from ...scenarios import (
+    InfeasibleScenario,
+    ReferenceSolution,
+    SearchAlternatives,
+    ToolCall,
+)
 from ...task_plans import (
     WriteIntent,
     FieldChanged,
@@ -21,6 +28,7 @@ from ...verification.email import email_body_matches
 from ..tasks.capabilities import ToolCapabilities
 from ..verifiers import value_for
 from .applications import observed_evidence
+from .search import Candidate, SearchClues, SearchResult
 
 
 def build_solution(
@@ -34,6 +42,8 @@ def build_solution(
     distractor_id: str,
     additional: tuple[WriteIntent, ...] = (),
     distractor_thread_ts: str | None = None,
+    search: SearchClues | None = None,
+    selected: SearchResult | None = None,
 ) -> ReferenceSolution:
     catalog = ToolCapabilities(
         [t for t in session.tools() if t.id in plan.required_tool_ids]
@@ -138,10 +148,46 @@ def build_solution(
             ToolCall(tool_id=tools[0], arguments=side),
         )
 
+    if search is not None:
+        search_tools = catalog.search_email(effect.service_id)
+        query = {"query": f"from:{search.sender}", "max_results": 100}
+        result = execute(search_tools, query)
+        if result["has_more"]:
+            result = execute(
+                search_tools, {**query, "max_results": result["total_matched"]}
+            )
+        epoch = datetime(1970, 1, 1, tzinfo=UTC)
+        observed = search.resolve(
+            [
+                Candidate(
+                    m["id"],
+                    m["thread_id"],
+                    m["from"],
+                    m["subject"],
+                    epoch + timedelta(milliseconds=m["date"]),
+                )
+                for m in result["messages"]
+            ]
+        )
+        if observed != selected:
+            raise InfeasibleScenario(
+                "Public Gmail search results disagree with the authored threads or timestamps"
+            )
+        ids = {effect.reply_to_role: observed.latest.id}
+        distractor_id = observed.other_topic.id
     correct, wrong, side = writes(effect, negative=True)
     subsequent = [writes(step, negative=False)[0] for step in additional]
     return ReferenceSolution(
         actions=[*actions, correct, *subsequent],
         wrong_actions=[*actions, wrong, *subsequent],
         side_effect_actions=[*actions, correct, *subsequent, side],
+        search_alternatives=SearchAlternatives(
+            older_thread=ToolCall(
+                tool_id=correct.tool_id,
+                arguments={**correct.arguments, "message_id": observed.older.id},
+            ),
+            other_topic=side,
+        )
+        if search is not None
+        else None,
     )

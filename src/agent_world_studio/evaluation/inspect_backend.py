@@ -46,10 +46,22 @@ def _tool(episode: StudioEpisode, spec: ToolSpec) -> Tool:
 
 
 def _task(episode: StudioEpisode, config: EvaluationConfig) -> Task:
+    judge = None
+    if config.judge is not None:
+        from ..verification.judge import model_judge
+
+        judge = model_judge(config.judge)
+
     @scorer(metrics=[mean()], name="studio")
     def studio_scorer():
         async def score(state: TaskState, target: Target) -> Score:
-            result = episode.grade()
+            output = state.output
+            final_answer = (
+                output.completion
+                if not output.empty and not output.message.tool_calls
+                else ""
+            )
+            result = episode.grade(final_answer, judge=judge)
             return Score(value=result.score, metadata=episode.diagnostics(result))
 
         return score
