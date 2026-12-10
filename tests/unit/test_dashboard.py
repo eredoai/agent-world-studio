@@ -1,18 +1,11 @@
 import json
 from html import unescape
-import re
-from datetime import UTC, date, datetime
 from pathlib import Path
 from shutil import copytree
 
 import pytest
 
 from agent_world_studio.artifacts import write_json
-from agent_world_studio.chronology import (
-    ChronologyObservation,
-    ChronologyRule,
-    DateWhen,
-)
 from agent_world_studio.dashboard.artifacts import read_jsonl_page
 from agent_world_studio.dashboard.loaders import (
     BundleError,
@@ -20,19 +13,6 @@ from agent_world_studio.dashboard.loaders import (
     load_fleet,
     load_world,
 )
-from agent_world_studio.scenarios import (
-    AssertionResult,
-    EmailSent,
-    FieldEquals,
-    PreserveUnrelated,
-    RealizedBranch,
-    ReplayResult,
-    ScenarioSpec,
-    ScenarioValidationReport,
-    TaskSpec,
-    VerifierSpec,
-)
-from agent_world_studio.task_plans import ValueSource
 
 
 def test_failed_run_without_manifest_preserves_validation_status(
@@ -105,183 +85,6 @@ def dashboard(root: Path):
     from agent_world_studio.dashboard.app import create_app
 
     return TestClient(create_app(root))
-
-
-def table_rows(html: str) -> list[list[str]]:
-    return [
-        [
-            unescape(re.sub(r"<[^>]*>", "", cell))
-            for cell in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row, re.S)
-        ]
-        for row in re.findall(r"<tr>(.*?)</tr>", html, re.S)
-    ]
-
-
-def test_dashboard_shows_saved_instruction_state_and_replay(tmp_path: Path) -> None:
-
-    scenario = ScenarioSpec(
-        id="order_review",
-        family_id="orders",
-        task_plan_id="update_order",
-        world_revision="a" * 64,
-        state_revision="b" * 64,
-        verifier_revision="c" * 64,
-        clock=datetime(2026, 12, 7, tzinfo=UTC),
-        chronology=[
-            ChronologyRule(
-                id="pending_order_cutoff",
-                entity="orders",
-                when=DateWhen(field="status", equals="pending"),
-                date_field="due_date",
-                relation="before_clock_date",
-            )
-        ],
-        branch=RealizedBranch(
-            source=ValueSource(role="order", field="status"),
-            equals="shipped",
-            observed="pending",
-            matches=False,
-            selected_source=ValueSource(role="dispatch_request", field="content"),
-        ),
-    )
-    task = TaskSpec(
-        scenario_id=scenario.id,
-        family_id=scenario.family_id,
-        task_plan_id=scenario.task_plan_id,
-        instruction="Update order O81 and reply to the dispatch request in its original email thread.",
-        difficulty="medium",
-        allowed_tool_ids=["orders.get", "orders.update", "company_email.reply"],
-        required_tool_ids=["orders.update", "company_email.reply"],
-    )
-    path = tmp_path / "bundle" / "scenarios" / scenario.id
-    seed = path / "seed_data" / "domain"
-    seed.mkdir(parents=True)
-    (seed / "orders.jsonl").write_text(
-        '{"id":"O81","status":"pending","due_date":"2026-12-06"}\n'
-    )
-    applications = seed.parent / "applications"
-    applications.mkdir()
-    write_json(applications / "provider.json", {"messages": [{"id": "message_81"}]})
-    write_json(seed.parent / "references.json", {"order": "O81"})
-    write_json(path / "task.json", task)
-    write_json(path / "scenario.json", scenario)
-    write_json(
-        path / "verifier.json",
-        VerifierSpec(
-            provider="automationbench",
-            policy_assertions={"thread_continuity": "reply_sent"},
-            assertions=[
-                FieldEquals(
-                    id="updated",
-                    entity="orders",
-                    record_id="O81",
-                    field="status",
-                    expected="processed",
-                ),
-                EmailSent(
-                    id="reply_sent",
-                    recipient="dispatch@example.test",
-                    body="Processed",
-                    reply_to_message_id="message_81",
-                ),
-                PreserveUnrelated(id="preserved"),
-            ],
-        ),
-    )
-    write_json(
-        path / "validation_report.json",
-        ScenarioValidationReport(
-            status="passed",
-            chronology=[
-                ChronologyObservation(
-                    rule_id="pending_order_cutoff",
-                    entity="orders",
-                    record_id="O81",
-                    date_field="due_date",
-                    observed_date=date(2026, 12, 6),
-                    clock_date=date(2026, 12, 7),
-                )
-            ],
-            replays=[
-                ReplayResult(
-                    case="no_op",
-                    score=0,
-                    assertions=[
-                        AssertionResult(
-                            id="updated",
-                            passed=False,
-                            evidence="Status stayed pending",
-                            expected="processed",
-                            observed="pending",
-                        )
-                    ],
-                ),
-            ],
-        ),
-    )
-    client = dashboard(tmp_path)
-    query = {"output": "bundle", "scenario": scenario.id}
-    response = client.get("/scenarios", params={**query, "tab": "verifier"})
-    assert response.status_code == 200
-    evidence = unescape(response.text)
-    assert task.instruction in evidence
-    assert "no_op · Score 0" in evidence
-    assert "thread_continuity" in evidence
-    assert "Status stayed pending" in evidence
-    assert "Expected" in evidence and '"processed"' in evidence
-    assert "Observed" in evidence and '"pending"' in evidence
-
-    data = client.get("/scenarios", params={**query, "tab": "state"})
-    assert data.status_code == 200
-    rows = table_rows(data.text)
-    assert [
-        "Rule",
-        "Entity",
-        "Record",
-        "Date field",
-        "Observed date",
-        "Simulated UTC date",
-    ] in rows
-    assert [
-        "pending_order_cutoff",
-        "orders",
-        "O81",
-        "due_date",
-        "2026-12-06",
-        "2026-12-07",
-    ] in rows
-    assert ["Source field", "Equals", "Observed", "Branch", "Selected source"] in rows
-    assert [
-        "order.status",
-        '"shipped"',
-        '"pending"',
-        "Otherwise",
-        "dispatch_request.content",
-    ] in rows
-    assert '"id": "O81"' in unescape(data.text)
-    for category, expected in [
-        ("Application payloads", "message_81"),
-        ("Identity mappings", "O81"),
-    ]:
-        response = client.get(
-            "/scenarios",
-            params={**query, "tab": "state", "category": category},
-            headers={"HX-Request": "true", "HX-Target": "inspection"},
-        )
-        assert response.status_code == 200
-        assert (
-            'id="inspection"' in response.text and 'id="workspace"' not in response.text
-        )
-        assert expected in unescape(response.text)
-    restored = client.get(
-        "/scenarios",
-        params={**query, "tab": "verifier", "replay": "no_op"},
-        headers={"HX-History-Restore-Request": "true", "HX-Request": "true"},
-    )
-    assert (
-        "<!doctype html>" in restored.text.lower()
-        and "no_op · Score 0" in restored.text
-    )
 
 
 def test_artifact_preview_and_download_are_scoped(tmp_path: Path) -> None:

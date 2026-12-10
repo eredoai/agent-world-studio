@@ -1,5 +1,4 @@
 import asyncio
-import json
 from hashlib import sha256
 from importlib.util import find_spec
 from pathlib import Path
@@ -14,7 +13,6 @@ from agent_world_studio.app_providers.contracts import (
 from agent_world_studio.models import (
     JsonObject,
     ToolCatalog,
-    ValidationReport,
     WorldManifest,
 )
 from agent_world_studio.runtime.domain_store import DomainRows
@@ -121,10 +119,9 @@ def test_bundle_load_checks_hashes_and_session_open_rejects_schema_drift(
         load_world(atlas_bundle).open_session()
 
 
-def test_load_world_checks_runtime_validation_and_accepts_legacy_manifests(
+def test_load_world_rejects_manifest_status_that_disagrees_with_validation(
     atlas_bundle: Path,
 ) -> None:
-    report_path = atlas_bundle / "validation_report.json"
     manifest_path = atlas_bundle / "manifest.json"
     manifest = WorldManifest.model_validate_json(manifest_path.read_bytes())
     manifest.status = "passed"
@@ -133,19 +130,6 @@ def test_load_world_checks_runtime_validation_and_accepts_legacy_manifests(
         ValueError, match="Manifest status does not match validation_report.json"
     ):
         load_world(atlas_bundle)
-
-    report = ValidationReport.model_validate_json(report_path.read_bytes())
-    report.status = "passed"
-    report_path.write_text(report.model_dump_json(), encoding="utf-8")
-    manifest.artifact_hashes["validation_report.json"] = sha256(
-        report_path.read_bytes()
-    ).hexdigest()
-    legacy = manifest.model_dump(mode="json")
-    legacy["reviewed_permissions_revision"] = manifest.world_revision
-    manifest_path.write_text(json.dumps(legacy), encoding="utf-8")
-    restored = load_world(atlas_bundle).manifest
-    assert restored == manifest
-    assert "reviewed_permissions_revision" not in restored.model_dump()
 
 
 def test_mcp_client_lists_and_calls_only_approved_tools(

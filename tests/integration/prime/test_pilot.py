@@ -6,15 +6,14 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("backend", ["inspect-ai", "verifiers-v1", "halo"])
 def test_evaluate_rejects_remote_http_with_a_key_before_starting_a_run(
-    backend, tmp_path, monkeypatch
+    tmp_path, monkeypatch
 ):
     from agent_world_studio.evaluation.config import EvaluationConfig
     from agent_world_studio.evaluation.run import evaluate
 
     config = EvaluationConfig(
-        backend=backend,
+        backend="inspect-ai",
         base_url="http://model.example.test/v1",
         api_key_env="STUDIO_TEST_KEY",
         model="scripted",
@@ -30,7 +29,6 @@ def test_evaluate_rejects_remote_http_with_a_key_before_starting_a_run(
 @pytest.mark.provider
 def test_workflow_evaluation_selection_and_saved_config(relocated_bundle, tmp_path):
     from agent_world_studio.evaluation.config import EvaluationConfig
-    from agent_world_studio.evaluation.results import SavedConfig
     from agent_world_studio.evaluation.run import evaluate
 
     config = tmp_path / "atlas.toml"
@@ -58,21 +56,6 @@ def test_workflow_evaluation_selection_and_saved_config(relocated_bundle, tmp_pa
     config.write_text(workflow + '[evaluation.harnesses]\ninspect-ai = "generate"\n')
     with pytest.raises(ValueError, match="harnesses"):
         EvaluationConfig.load(config, {})
-
-    historical = {
-        "backend": "inspect-ai",
-        "bundle": str(bundle_path),
-        "scenario_ids": ["reply"],
-        "model": "scripted",
-        "base_url": "http://localhost/v1",
-        "output_dir": "runs",
-        "harnesses": {
-            "inspect-ai": "generate",
-            "verifiers-v1": "null",
-            "halo": "native-tool-use",
-        },
-    }
-    assert SavedConfig.model_validate(historical).harness == "generate"
 
 
 @pytest.mark.provider

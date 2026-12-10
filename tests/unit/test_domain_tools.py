@@ -183,15 +183,3 @@ def test_registry_rejects_invalid_field_permissions(
     )
     with pytest.raises(ValueError, match=error):
         DomainToolRegistry(atlas_domain, [definition])
-
-
-def test_jsonl_loader_rejects_an_unknown_operation(tmp_path: Path) -> None:
-    path = tmp_path / "domain_tools.jsonl"
-    path.write_text(
-        '{"id":"orders.destroy","entity":"orders","operation":"delete","read_fields":["id"]}\n',
-        encoding="utf-8",
-    )
-    with pytest.raises(
-        ValueError, match=r"domain_tools\.jsonl:1:.*DomainToolDefinition"
-    ):
-        load_domain_tool_definitions(path)

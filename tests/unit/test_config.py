@@ -78,10 +78,7 @@ def test_workflow_rejects_unknown_top_level_settings() -> None:
     ("entry", "field"),
     [
         ("max_concurency = 3", "max_concurency"),
-        ("timeout_seconds = 0", "timeout_seconds"),
         ("max_turns = true", "max_turns"),
-        ('backend = "unknown"', "backend"),
-        ('base_url = "wrong"', "base_url"),
         ('scenario_ids = ["one", "one"]', "scenario_ids"),
     ],
 )

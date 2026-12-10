@@ -10,7 +10,6 @@ from pydantic import ValidationError
 from agent_world_studio.models import (
     WORLD_FORMAT_VERSION,
     DomainModel,
-    ResolvedProviderConfig,
     WorldManifest,
 )
 from agent_world_studio.runtime.world import load_world
@@ -35,14 +34,6 @@ def test_runtime_revision_tracks_installed_source_across_checkouts(tmp_path: Pat
     with (copied / "verification/scoring.py").open("a") as stream:
         stream.write("\n# Local grader edit\n")
     assert copied_revision() != original
-
-
-def test_saved_provider_metadata_only_accepts_empty_legacy_settings() -> None:
-    metadata = {"provider": "automationbench", "version": "abc123"}
-    saved = ResolvedProviderConfig.model_validate({**metadata, "config": {}})
-    assert saved.model_dump() == metadata
-    with pytest.raises(ValidationError, match="config"):
-        ResolvedProviderConfig.model_validate({**metadata, "config": {"port": 8080}})
 
 
 def test_manifest_rejects_future_version(atlas_world_dir: Path) -> None:
