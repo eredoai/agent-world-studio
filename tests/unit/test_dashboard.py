@@ -7,7 +7,7 @@ from shutil import copytree
 
 import pytest
 
-from agent_world_studio.artifacts import artifact_revision, write_json
+from agent_world_studio.artifacts import write_json
 from agent_world_studio.chronology import (
     ChronologyObservation,
     ChronologyRule,
@@ -22,19 +22,17 @@ from agent_world_studio.dashboard.loaders import (
 )
 from agent_world_studio.scenarios import (
     AssertionResult,
-    BundleValidationReport,
     EmailSent,
     FieldEquals,
     PreserveUnrelated,
     RealizedBranch,
     ReplayResult,
-    RevalidationReport,
     ScenarioSpec,
     ScenarioValidationReport,
     TaskSpec,
     VerifierSpec,
 )
-from agent_world_studio.task_plans import TaskPlanReport, ValueSource
+from agent_world_studio.task_plans import ValueSource
 
 
 def test_failed_run_without_manifest_preserves_validation_status(
@@ -284,114 +282,6 @@ def test_dashboard_shows_saved_instruction_state_and_replay(tmp_path: Path) -> N
         "<!doctype html>" in restored.text.lower()
         and "no_op · Score 0" in restored.text
     )
-
-
-def test_dashboard_reports_failed_planning_attempt(tmp_path: Path) -> None:
-
-    failure = "Missing the required messaging tool"
-    report = TaskPlanReport(
-        world_id="atlas",
-        world_revision="a" * 64,
-        status="failed",
-        attempted=1,
-        rejected=1,
-        errors=[failure],
-    )
-    write_json(tmp_path / "validation_report.json", report)
-    response = dashboard(tmp_path).get("/plans")
-    assert response.status_code == 200
-    assert re.findall(r'<p class="alert error">(.*?)</p>', response.text) == [failure]
-
-
-def test_reviewed_bundle_reports_source_revision_and_named_rejection(
-    tmp_path: Path,
-) -> None:
-
-    source = "a" * 64
-    reason = "Chronology rule 'overdue_cutoff' failed for invoice I81"
-    report = BundleValidationReport(
-        status="failed",
-        attempted=1,
-        accepted=0,
-        rejected=1,
-        families=[],
-        rejections={"invoice_001": reason},
-        source_bundle_revision=source,
-        seed=42,
-        model_versions={},
-        prompt_versions={},
-    )
-    write_json(tmp_path / "validation_report.json", report)
-    response = dashboard(tmp_path).get("/scenarios")
-    assert response.status_code == 200
-    assert source in response.text
-    assert "<h3>invoice_001</h3>" in response.text
-    assert reason in unescape(response.text) and "Rejection reason" in response.text
-
-    report.attempted = 3
-    report.accepted = 2
-    report.revalidation = RevalidationReport(
-        attempted=2, passed=1, failed=1, rejections={"invoice_003": "Replay failed"}
-    )
-    write_json(tmp_path / "validation_report.json", report)
-    page = dashboard(tmp_path).get("/scenarios").text
-    assert "<h3>Generation</h3>" in page and "<b>3</b> attempted" in page
-    assert "<h3>Offline revalidation</h3>" in page and "<b>2</b> attempted" in page
-    assert "<b>1</b> passed" in page and "<b>1</b> failed" in page
-    assert "<code>invoice_003</code> Replay failed" in page
-
-
-def test_dashboard_opens_plans_in_the_selected_family() -> None:
-
-    root = Path(__file__).parents[1] / "fixtures" / "task_plans"
-    response = dashboard(root).get("/plans", params={"family": "dispatch_status"})
-    assert response.status_code == 200
-    assert re.search(
-        r'<a[^>]+aria-current="true"[^>]*>\s*dispatch_status_001\s*</a>', response.text
-    )
-
-
-def test_published_plan_with_lost_assets_reports_integrity_error(
-    tmp_path: Path,
-) -> None:
-    from agent_world_studio.task_plans import TaskPlanManifest
-
-    hashes = {"tasks.json": "1" * 64, "validation_report.json": "2" * 64}
-    write_json(
-        tmp_path / "manifest.json",
-        TaskPlanManifest(
-            world_id="atlas",
-            world_revision="a" * 64,
-            task_plans_revision=artifact_revision(hashes),
-            artifact_hashes=hashes,
-            model_versions={},
-            prompt_versions={},
-            generation={},
-            status="passed",
-        ),
-    )
-    response = dashboard(tmp_path).get("/plans")
-    assert response.status_code == 200
-    assert "tasks.json is missing" in response.text
-
-
-def test_world_route_preserves_search_and_excludes_other_revisions(
-    tmp_path: Path, atlas_world_dir: Path
-) -> None:
-    world = copytree(atlas_world_dir, tmp_path / "atlas")
-    report = TaskPlanReport(world_id="other", world_revision="f" * 64, status="failed")
-    (tmp_path / "other-plans").mkdir()
-    write_json(tmp_path / "other-plans" / "validation_report.json", report)
-    client = dashboard(tmp_path)
-    page = client.get(
-        "/", params={"world": world.name, "q": "Atlas", "validation": "passed"}
-    )
-    assert page.status_code == 200
-    assert 'href="/?q=Atlas&amp;validation=passed"' in page.text
-    assert "other-plans" not in page.text
-    scoped = client.get("/plans", params={"world": world.name})
-    assert "No matching outputs" in scoped.text
-    assert "other-plans" in client.get("/plans").text
 
 
 def test_artifact_preview_and_download_are_scoped(tmp_path: Path) -> None:

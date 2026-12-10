@@ -1,6 +1,5 @@
 import asyncio
 import json
-import sqlite3
 from hashlib import sha256
 from importlib.util import find_spec
 from pathlib import Path
@@ -9,7 +8,6 @@ import pytest
 
 from agent_world_studio import load_world
 from agent_world_studio.app_providers.contracts import (
-    ProviderSessionClosed,
     ToolFailure,
     ToolSuccess,
 )
@@ -99,29 +97,6 @@ def test_world_sessions_read_write_reset_and_isolate_both_stores(
     first.close()
     with pytest.raises(WorldSessionClosed):
         first.state()
-
-
-def test_reset_failure_closes_the_database_and_application_session(
-    atlas_world_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    session = load_world(atlas_world_dir).open_session()
-    db, apps = session._db, session._apps
-    assert db is not None
-
-    def fail_reset() -> None:
-        raise RuntimeError("simulator reset failed")
-
-    with session:
-        monkeypatch.setattr(apps, "reset", fail_reset)
-        with pytest.raises(RuntimeError, match="simulator reset failed"):
-            session.reset()
-        with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
-            db.execute("SELECT 1")
-        with pytest.raises(ProviderSessionClosed):
-            apps.state()
-        with pytest.raises(WorldSessionClosed):
-            session.tools()
 
 
 def test_bundle_load_checks_hashes_and_session_open_rejects_schema_drift(

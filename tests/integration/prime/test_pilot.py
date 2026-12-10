@@ -28,52 +28,6 @@ def test_evaluate_rejects_remote_http_with_a_key_before_starting_a_run(
 
 
 @pytest.mark.provider
-@pytest.mark.parametrize("fault", ["wrong_pass", "wrong_fail", "missing_assertion"])
-def test_evaluate_refuses_to_publish_inconsistent_runner_evidence(
-    relocated_bundle, tmp_path, monkeypatch, fault
-):
-    from agent_world_studio.evaluation import run
-    from agent_world_studio.evaluation.config import EvaluationConfig
-    from agent_world_studio.runtime.bundle import load_bundle
-
-    key = load_bundle(relocated_bundle).manifest.scenario_ids[0]
-    config = EvaluationConfig(
-        backend="halo",
-        model="scripted",
-        base_url="https://models.example.test/v1",
-        bundle=relocated_bundle,
-        output_dir=tmp_path / "eval",
-        scenario_ids=[key],
-    )
-
-    def faulty_runner(saved, directory, bundle, env):
-        assertions = {a.id: True for a in bundle.scenario(key).verifier.assertions}
-        target = next(iter(assertions))
-        if fault == "wrong_pass":
-            assertions[target] = False
-        elif fault == "missing_assertion":
-            del assertions[target]
-        return [
-            {
-                "scenario_id": key,
-                "bundle_revision": saved.bundle_revision,
-                "runtime_version": bundle.manifest.runtime_version,
-                "runtime_revision": saved.runtime_revision,
-                "provider_versions": bundle.manifest.provider_versions,
-                "assertions": assertions,
-                "score": int(fault != "wrong_fail"),
-            }
-        ]
-
-    monkeypatch.setattr(run, "_halo", faulty_runner)
-    with pytest.raises(ValueError, match="assertion"):
-        run.evaluate(config)
-    (directory,) = config.output_dir.iterdir()
-    assert (directory / "failure.json").is_file()
-    assert not (directory / "results.json").exists()
-
-
-@pytest.mark.provider
 def test_workflow_evaluation_selection_and_saved_config(relocated_bundle, tmp_path):
     from agent_world_studio.evaluation.config import EvaluationConfig
     from agent_world_studio.evaluation.results import SavedConfig

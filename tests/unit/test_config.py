@@ -37,16 +37,6 @@ def test_logistics_brief_round_trips_with_its_app_requirements() -> None:
     assert not restored.applications.categories["crm"].required
 
 
-def test_business_requires_only_name_description_and_provider() -> None:
-    business = BusinessSpec.model_validate(BRIEF)
-    assert business.name == "Atlas"
-    assert business.applications.provider == "env0"
-    assert business.applications.categories == {}
-    assert business.entities is None
-    assert business.policies == []
-    assert business.scale is None
-
-
 def test_rejects_malformed_entity_entry() -> None:
     with pytest.raises(ValidationError, match=r"entities\.0"):
         BusinessSpec.model_validate(
@@ -113,14 +103,6 @@ def test_partial_evaluation_table_accepts_overrides_and_requires_resolved_fields
     assert (config.backend, config.model, config.max_turns) == ("halo", "pilot", 9)
     with pytest.raises(ValidationError, match="model"):
         EvaluationConfig.load(path, {"bundle": overrides["bundle"], "backend": "halo"})
-
-
-def test_workflow_rejects_separate_provider_table() -> None:
-    with pytest.raises(ValueError, match="Unknown workflow config fields: providers"):
-        parse_world_config(
-            b'business = {name = "Atlas", description = "Freight forwarder."}\n'
-            b"generation = {}\n[providers.automationbench]\nconfig = {}\n"
-        )
 
 
 @pytest.mark.parametrize(

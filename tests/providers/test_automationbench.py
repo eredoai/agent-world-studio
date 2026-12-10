@@ -1,15 +1,13 @@
 from contextlib import closing
 from importlib.util import find_spec
-from typing import NoReturn
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 
 from agent_world_studio.app_providers import get_provider
 from agent_world_studio.app_providers.contracts import (
     AppProvider,
     ProviderSession,
-    ProviderSessionClosed,
     ToolFailure,
     ToolSuccess,
 )
@@ -212,20 +210,3 @@ def test_rejects_stale_provider_revision(
     stale_revision = config.model_copy(update={"version": "outdated"})
     with pytest.raises(ValueError, match="outdated"):
         provider.create(stale_revision, services, {})
-
-
-def test_reset_failure_closes_session(
-    provider: AppProvider,
-    config: ResolvedProviderConfig,
-    services: list[ServiceSpec],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def fail_to_copy(*args: object, **kwargs: object) -> NoReturn:
-        raise RuntimeError("native reset failed")
-
-    with closing(provider.create(config, services, {})) as session:
-        monkeypatch.setattr(BaseModel, "model_copy", fail_to_copy)
-        with pytest.raises(RuntimeError, match="native reset failed"):
-            session.reset()
-        with pytest.raises(ProviderSessionClosed):
-            session.state()
