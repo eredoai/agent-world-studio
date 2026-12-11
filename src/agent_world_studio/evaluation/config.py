@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field
 
@@ -10,7 +10,10 @@ from ..config import (
     parse_workflow_config,
 )
 from ..config import ScenarioIds as ScenarioIds
-from ..models import ContractModel, NonBlankText
+from ..models import ContractModel, ModelSettings, NonBlankText
+
+if TYPE_CHECKING:
+    from ..runtime.bundle import EvaluationBundle
 
 
 class Harnesses(ContractModel):
@@ -29,6 +32,20 @@ class EvaluationConfig(EvaluationSettings):
     @property
     def harness(self) -> str:
         return Harnesses().model_dump(by_alias=True)[self.backend]
+
+    def native_judge(self, bundle: "EvaluationBundle") -> ModelSettings | None:
+        if self.judge is not None:
+            return self.judge
+        for key in self.scenario_ids or bundle.manifest.scenario_ids:
+            general = bundle.scenario(key).verifier.general
+            if general is not None and general.rubric is not None:
+                return ModelSettings(
+                    model=self.model,
+                    base_url=self.base_url,
+                    api_key_env=self.api_key_env,
+                    temperature=0,
+                )
+        return None
 
     @classmethod
     def load(cls, path: Path, overrides: dict) -> "EvaluationConfig":

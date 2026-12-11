@@ -1,23 +1,38 @@
 import json
-from contextlib import ExitStack
-from itertools import batched
+import shutil
+import sys
+from contextlib import ExitStack, redirect_stdout
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 from inspect_ai import Task, eval as inspect_eval
 from inspect_ai.dataset import Sample
+from inspect_ai.hooks import (
+    Hooks,
+    SampleAttemptStart,
+    SampleEnd,
+    TaskEnd,
+    TaskStart,
+    hooks,
+)
 from inspect_ai.model import get_model
 from inspect_ai.scorer import Score, Target, mean, scorer
-from inspect_ai.solver import TaskState, generate, use_tools
+from inspect_ai.solver import Generate, Solver, TaskState, generate, solver
 from inspect_ai.tool import Tool, ToolDef, ToolError, ToolParams
-from pydantic import model_serializer
+from pydantic import AnyHttpUrl, model_serializer
 
 from ..app_providers.contracts import ToolFailure
-from ..models import JsonObject, ToolSpec
-from ..runtime.bundle import EvaluationBundle
+from ..models import JsonObject, ModelSettings, ToolSpec, require_secure_model_endpoint
+from ..runtime.bundle import EvaluationBundle, load_bundle
 from ..runtime.episode import StudioEpisode, open_episode
 from .config import EvaluationConfig
-from .results import SavedConfig
+from .recording import RunRecorder
+
+
+_attempt_run: ContextVar[RunRecorder | None] = ContextVar(
+    "studio_inspect_run", default=None
+)
 
 
 class PublishedParameters(ToolParams):
@@ -45,76 +60,210 @@ def _tool(episode: StudioEpisode, spec: ToolSpec) -> Tool:
     ).as_tool()
 
 
-def _task(episode: StudioEpisode, config: EvaluationConfig) -> Task:
-    judge = None
-    if config.judge is not None:
-        from ..verification.judge import model_judge
+def studio_task(
+    bundle: EvaluationBundle,
+    path: Path,
+    scenario_ids: list[str],
+    *,
+    output_dir: Path,
+    company: str | None,
+    max_turns: int,
+    timeout_seconds: int,
+    judge_settings: ModelSettings | None,
+    record_directory: Path | None = None,
+) -> Task:
+    attempts: dict[str, tuple[ExitStack, StudioEpisode]] = {}
 
-        judge = model_judge(config.judge)
+    @solver
+    def open_scenario() -> Solver:
+        async def solve(state: TaskState, generate: Generate) -> TaskState:
+            if _attempt_run.get() is None:
+                raise ValueError(
+                    "The Inspect task could not initialize its Studio result directory"
+                )
+            # One session per Inspect sample attempt, including concurrent epochs.
+            stack = ExitStack()
+            key = str(state.sample_id)
+            with stack:
+                episode = stack.enter_context(open_episode(bundle, key))
+                state.tools = [_tool(episode, spec) for spec in episode.session.tools()]
+                attempts[state.uuid] = stack.pop_all(), episode
+            return state
+
+        return solve
 
     @scorer(metrics=[mean()], name="studio")
     def studio_scorer():
         async def score(state: TaskState, target: Target) -> Score:
+            _, episode = attempts[state.uuid]
             output = state.output
             final_answer = (
                 output.completion
                 if not output.empty and not output.message.tool_calls
                 else ""
             )
+            recorder = _attempt_run.get()
+            assert recorder is not None
+            judge = None
+            if recorder.config.judge is not None:
+                from ..verification.judge import model_judge
+
+                judge = model_judge(recorder.config.judge)
             result = episode.grade(final_answer, judge=judge)
             return Score(value=result.score, metadata=episode.diagnostics(result))
 
         return score
 
-    scenario = episode.scenario
-    tools = [_tool(episode, spec) for spec in episode.session.tools()]
+    async def close_scenario(state: TaskState) -> None:
+        attempt = attempts.pop(state.uuid, None)
+        if attempt is not None:
+            attempt[0].close()
+
     return Task(
-        name=scenario.scenario.id,
-        dataset=[Sample(id=scenario.scenario.id, input=scenario.task.instruction)],
-        solver=[use_tools(*tools), generate()],
+        dataset=[
+            Sample(id=key, input=bundle.scenario(key).task.instruction)
+            for key in scenario_ids
+        ],
+        setup=open_scenario(),
+        solver=generate(),
+        cleanup=close_scenario,
         scorer=studio_scorer(),
-        turn_limit=config.max_turns,
-        time_limit=config.timeout_seconds,
+        turn_limit=max_turns,
+        time_limit=timeout_seconds,
+        metadata={
+            "studio_evaluation": {
+                "bundle": str(path.resolve()),
+                "revision": bundle.manifest.bundle_revision,
+                "company": company,
+                "output_dir": str(output_dir.resolve()),
+                "judge": judge_settings.model_dump(mode="json")
+                if judge_settings
+                else None,
+                "record_directory": str(record_directory) if record_directory else None,
+            }
+        },
     )
+
+
+@hooks("studio_results", "Write portable scores alongside the native Inspect log.")
+class StudioResults(Hooks):
+    def __init__(self) -> None:
+        self.runs: dict[str, list[RunRecorder]] = {}
+
+    async def on_task_start(self, data: TaskStart) -> None:
+        spec = data.spec
+        settings = (spec.metadata or {}).get("studio_evaluation")
+        if settings is None:
+            return
+        if directory := settings["record_directory"]:
+            self.runs[data.eval_id] = [RunRecorder.open(Path(directory))]
+            return
+
+        model = get_model()
+        endpoint = model.api.base_url
+        if not endpoint:
+            raise ValueError("Specify --model-base-url for the Studio evaluation")
+        # model_args in the Inspect log belong to Inspect. The portable run
+        # records only the endpoint and the evaluator's key variable name.
+        key_env = (model.api.api_key_vars or ["STUDIO_API_KEY"])[0]
+        if model.api.api_key and model.api.api_key != "EMPTY":
+            require_secure_model_endpoint(AnyHttpUrl(endpoint))
+        config = EvaluationConfig(
+            backend="inspect-ai",
+            model=spec.model.removeprefix("openai-api/studio/"),
+            bundle=settings["bundle"],
+            output_dir=settings["output_dir"],
+            base_url=endpoint,
+            api_key_env=key_env,
+            scenario_ids=spec.dataset.sample_ids,
+            judge=settings["judge"],
+        )
+        bundle = load_bundle(config.bundle, expected_revision=settings["revision"])
+        config.judge = config.native_judge(bundle)
+        self.runs[data.eval_id] = [
+            RunRecorder.create(
+                config,
+                bundle,
+                company=settings["company"],
+                harness=spec.solver or "generate",
+                limits={
+                    "max_turns": spec.config.turn_limit,
+                    "timeout_seconds": spec.config.time_limit,
+                    "max_concurrency": spec.config.max_samples,
+                },
+            )
+            for _ in range(spec.config.epochs or 1)
+        ]
+
+    async def on_sample_attempt_start(self, data: SampleAttemptStart) -> None:
+        # Inspect logs hook errors as warnings. Fail the solver setup when its
+        # required output or model configuration could not be established.
+        _attempt_run.set(None)
+        if runs := self.runs.get(data.eval_id):
+            recorder = runs[data.summary.epoch - 1]
+            recorder.start(str(data.summary.id))
+            _attempt_run.set(recorder)
+
+    async def on_sample_end(self, data: SampleEnd) -> None:
+        if not (runs := self.runs.get(data.eval_id)):
+            return
+        sample = data.sample
+        recorder = runs[sample.epoch - 1]
+        grade = (sample.scores or {}).get("studio")
+        if (
+            sample.error
+            or (sample.limit and sample.limit.type in {"time", "working"})
+            or grade is None
+        ):
+            recorder.fail("ValueError", str(sample.id))
+        else:
+            recorder.complete(grade.metadata | {"score": grade.value})
+
+    async def on_task_end(self, data: TaskEnd) -> None:
+        for recorder in self.runs.pop(data.eval_id, []):
+            log = data.log
+            native = Path(log.location)
+            if native.parent.resolve() != recorder.directory and native.is_file():
+                shutil.copyfile(native, recorder.directory / native.name)
+            if log.status != "success":
+                recorder.fail("ValueError")
+            elif not (recorder.directory / "failure.json").exists():
+                recorder.finish()
 
 
 def run_inspect(
-    config: SavedConfig, directory: Path, bundle: EvaluationBundle, *, api_key: str
-) -> list[dict]:
-    model = get_model(
-        f"openai-api/studio/{config.model}",
-        base_url=config.base_url,
-        api_key=api_key,
-        responses_api=False,
-        strict_tools=False,
+    recorder: RunRecorder, bundle: EvaluationBundle, *, api_key: str
+) -> None:
+    config = recorder.config
+    # get_model announces registered hooks on stdout. Keep CLI JSON machine-readable.
+    with redirect_stdout(sys.stderr):
+        model = get_model(
+            f"openai-api/studio/{config.model}",
+            base_url=config.base_url,
+            api_key=api_key,
+            responses_api=False,
+            strict_tools=False,
+        )
+    task = studio_task(
+        bundle,
+        config.bundle,
+        config.scenario_ids,
+        output_dir=config.output_dir,
+        company=config.company,
+        max_turns=config.max_turns,
+        timeout_seconds=config.timeout_seconds,
+        judge_settings=config.judge,
+        record_directory=recorder.directory,
     )
-    episodes = []
-    limit = config.max_concurrency or 1
-    for batch in batched(config.scenario_ids, limit):
-        with ExitStack() as sessions:
-            tasks = [
-                _task(sessions.enter_context(open_episode(bundle, key)), config)
-                for key in batch
-            ]
-            logs = inspect_eval(
-                tasks,
-                model=model,
-                max_tasks=limit,
-                log_dir=str(directory),
-                display="none",
-                retry_on_error=0,
-                score_on_error=False,
-            )
-        for log in logs:
-            scenario_id = log.eval.task
-            if log.status != "success" or not log.samples:
-                reason = log.error.message if log.error else log.status
-                raise ValueError(f"Inspect failed for {scenario_id}: {reason}")
-            (sample,) = log.samples
-            if sample.error or sample.scores is None:
-                raise ValueError(f"Inspect failed for {scenario_id}: {sample.error}")
-            if sample.limit and sample.limit.type in {"time", "working"}:
-                raise ValueError(f"Inspect timed out for {scenario_id}")
-            score = sample.scores["studio"]
-            episodes.append(score.metadata | {"score": score.value})
-    return episodes
+    (log,) = inspect_eval(
+        task,
+        model=model,
+        max_samples=config.max_concurrency or 1,
+        log_dir=str(recorder.directory),
+        display="none",
+        retry_on_error=0,
+        score_on_error=False,
+    )
+    if log.status != "success":
+        reason = log.error.message if log.error else log.status
+        raise ValueError(f"Inspect evaluation failed: {reason}")

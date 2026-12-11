@@ -73,3 +73,18 @@ allow-direct-references = true
 
 [tool.uv.workspace]
 members = ["environments/agent_world_studio_taskset"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"pyproject.toml" = "agent_world_studio/publication/assets/pyproject.toml"
+"uv.lock" = "agent_world_studio/publication/assets/uv.lock"
+"environments/agent_world_studio_taskset/agent_world_studio_taskset" = "agent_world_studio/publication/assets/environments/agent_world_studio_taskset/agent_world_studio_taskset"
+"environments/agent_world_studio_taskset/pyproject.toml" = "agent_world_studio/publication/assets/environments/agent_world_studio_taskset/pyproject.toml"
+"environments/agent_world_studio_taskset/README.md" = "agent_world_studio/publication/assets/environments/agent_world_studio_taskset/README.md"
+"environments/agent_world_studio_halo/agent_world_studio_halo" = "agent_world_studio/publication/assets/environments/agent_world_studio_halo/agent_world_studio_halo"
+"environments/agent_world_studio_halo/pyproject.toml" = "agent_world_studio/publication/assets/environments/agent_world_studio_halo/pyproject.toml"
+"environments/agent_world_studio_halo/uv.lock" = "agent_world_studio/publication/assets/environments/agent_world_studio_halo/uv.lock"
+"environments/agent_world_studio_halo/.python-version" = "agent_world_studio/publication/assets/environments/agent_world_studio_halo/.python-version"
+"environments/agent_world_studio_halo/scripts" = "agent_world_studio/publication/assets/environments/agent_world_studio_halo/scripts"
+"environments/agent_world_studio_halo/LICENSE" = "agent_world_studio/publication/assets/environments/agent_world_studio_halo/LICENSE"
+"environments/agent_world_studio_halo/APACHE-2.0.txt" = "agent_world_studio/publication/assets/environments/agent_world_studio_halo/APACHE-2.0.txt"
+"environments/agent_world_studio_halo/PROVENANCE.md" = "agent_world_studio/publication/assets/environments/agent_world_studio_halo/PROVENANCE.md"

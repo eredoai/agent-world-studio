@@ -32,15 +32,21 @@ from .summary import display_name, run_label
 type Query = Mapping[str, str]
 
 
-def selected_world(root: Path, name: str) -> Path:
+def selected_world(
+    root: Path, name: str, *, sources: tuple[Path, ...] | None = None
+) -> Path:
     path = root / name
-    if path not in discover_worlds(root) or not path.resolve().is_relative_to(root):
+    if path not in discover_worlds(
+        root, sources=sources
+    ) or not path.resolve().is_relative_to(root):
         raise BundleError("This world is no longer available in the workspace.")
     return path
 
 
-def registry(root: Path, query: Query) -> dict:
-    fleet = load_fleet(root)
+def registry(
+    root: Path, query: Query, *, sources: tuple[Path, ...] | None = None
+) -> dict:
+    fleet = load_fleet(root, sources=sources)
     search = query.get("q", "").casefold()
     status = query.get("validation", "")
     groups = {}
@@ -104,14 +110,23 @@ def registry(root: Path, query: Query) -> dict:
     return {"groups": rows, "counts": counts}
 
 
-def world_view(root: Path, path: Path, world: WorldView, query: Query) -> dict:
+def world_view(
+    root: Path,
+    path: Path,
+    world: WorldView,
+    query: Query,
+    *,
+    sources: tuple[Path, ...] | None = None,
+) -> dict:
     tab = query.get("tab", "overview")
     data = {"world": world, "tab": tab}
     if tab == "overview" and world.manifest:
         for key, kind in (("plans", "task_plans"), ("bundles", "evaluation_bundle")):
             data[key] = [
                 p.relative_to(root).as_posix()
-                for p in scoped_outputs(root, kind, world.manifest.world_revision)
+                for p in scoped_outputs(
+                    root, kind, world.manifest.world_revision, sources=sources
+                )
             ]
     elif tab == "files":
         data.update(files_view(root, query, scope=path))
@@ -132,9 +147,14 @@ def world_view(root: Path, path: Path, world: WorldView, query: Query) -> dict:
 
 
 def files_view(
-    root: Path, query: Query, *, scope: Path | None = None, evaluations: bool = False
+    root: Path,
+    query: Query,
+    *,
+    scope: Path | None = None,
+    evaluations: bool = False,
+    sources: tuple[Path, ...] | None = None,
 ) -> dict:
-    files = list_artifacts(scope or root, evaluations_only=evaluations)
+    files = list_artifacts(scope or root, evaluations_only=evaluations, sources=sources)
     listed = [
         f
         for f in files
@@ -161,16 +181,23 @@ def files_view(
     return data
 
 
-def stage_view(root: Path, query: Query, page: str, world: WorldView | None) -> dict:
+def stage_view(
+    root: Path,
+    query: Query,
+    page: str,
+    world: WorldView | None,
+    *,
+    sources: tuple[Path, ...] | None = None,
+) -> dict:
     kind = "task_plans" if page == "plans" else "evaluation_bundle"
     if world:
         paths = (
-            scoped_outputs(root, kind, world.manifest.world_revision)
+            scoped_outputs(root, kind, world.manifest.world_revision, sources=sources)
             if world.manifest
             else []
         )
     else:
-        paths = stage_outputs(root, kind)
+        paths = stage_outputs(root, kind, sources=sources)
     names = [p.relative_to(root).as_posix() for p in paths]
     chosen = query.get("output", names[0] if names else "")
     data = {"outputs": names, "output": chosen}
@@ -261,11 +288,11 @@ def stage_view(root: Path, query: Query, page: str, world: WorldView | None) -> 
                     ),
                 )
     if manifest:
-        sources = load_fleet(root).worlds if world is None else [world]
+        worlds = load_fleet(root, sources=sources).worlds if world is None else [world]
         source = next(
             (
                 w
-                for w in sources
+                for w in worlds
                 if w.manifest
                 and w.manifest.world_revision == manifest.world_revision
                 and not w.changed_artifacts

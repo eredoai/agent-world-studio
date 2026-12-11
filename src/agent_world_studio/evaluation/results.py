@@ -1,10 +1,12 @@
 """Portable scores shared by all three evaluation backends and the dashboard."""
 
-from typing import Literal, Self
+from datetime import datetime
+from typing import Annotated, Literal, Self
 
 from pydantic import Field, StrictBool, model_validator
 
-from ..models import ContractModel, Sha256Digest
+from ..config import PositiveCount
+from ..models import ContractModel, NonBlankText, Sha256Digest, Slug
 from .config import Backend, EvaluationConfig, Harnesses, ScenarioIds
 
 
@@ -16,6 +18,19 @@ class SavedConfig(EvaluationConfig):
     # Earlier run configurations only recorded the revision in results.json.
     bundle_revision: Sha256Digest | None = None
     runtime_revision: Sha256Digest | None = None
+    company: Slug | None = None
+    started_at: datetime | None = None
+    harness_name: NonBlankText | None = None
+    # Native runners can disable these limits or use sub-second timeouts.
+    max_turns: PositiveCount | None = 6
+    timeout_seconds: (
+        PositiveCount | Annotated[float, Field(strict=True, gt=0)] | None
+    ) = 300
+    assertion_ids: dict[Slug, list[str]] = Field(default_factory=dict)
+
+    @property
+    def harness(self) -> str:
+        return self.harness_name or super().harness
 
 
 class ScoredEpisode(ContractModel):
@@ -36,6 +51,25 @@ class ScoredEpisode(ContractModel):
             )
         return self
 
+    def check_identity(self, config: SavedConfig, scenario_id: str) -> None:
+        if self.scenario_id != scenario_id:
+            raise ValueError(
+                f"Runner grade belongs to a different scenario than {scenario_id!r}"
+            )
+        if (
+            config.bundle_revision is not None
+            and self.bundle_revision != config.bundle_revision
+        ):
+            raise ValueError("Runner scored a different bundle revision")
+        if self.runtime_revision != config.runtime_revision:
+            raise ValueError("Runner scored with a different Studio runtime revision")
+        if config.assertion_ids and self.assertions.keys() != set(
+            config.assertion_ids.get(scenario_id, ())
+        ):
+            raise ValueError(
+                f"Runner assertion IDs differ from scenario {scenario_id!r}"
+            )
+
 
 class SavedScores(ContractModel):
     backend: Backend
@@ -44,3 +78,17 @@ class SavedScores(ContractModel):
     directory: str
     bundle_revision: Sha256Digest
     episodes: list[ScoredEpisode]
+
+
+class AttemptStart(ContractModel):
+    started_at: datetime
+
+
+class AttemptGrade(ContractModel):
+    completed_at: datetime
+    episode: ScoredEpisode
+
+
+class AttemptFailure(ContractModel):
+    failed_at: datetime
+    error: str

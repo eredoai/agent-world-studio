@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 from pydantic import JsonValue
@@ -64,15 +65,57 @@ def _generate_world(args: argparse.Namespace) -> JsonValue:
 
 
 def _generate_bundle(args: argparse.Namespace) -> JsonValue:
+    from .config import parse_workflow_config
     from .generation.run import generate
 
-    with console_progress(sys.stderr) as progress:
-        path = generate(
-            config=args.config,
-            output_dir=args.output,
-            bundle_name=args.bundle_name,
-            progress=progress,
+    if len(args.config) > 1 and not args.publish_to:
+        raise ValueError("Multiple configs require a shared --publish-to destination")
+    if args.publish_to and (args.publish_to.exists() or args.publish_to.is_symlink()):
+        raise FileExistsError(
+            f"Publication destination already exists: {args.publish_to}"
         )
+    if args.backend and not args.publish_to:
+        raise ValueError("Select published backends with --publish-to")
+    workflows = [parse_workflow_config(path.read_bytes()) for path in args.config]
+    roots = [
+        workflow.layout(path, output_dir=args.output).root
+        for workflow, path in zip(workflows, args.config, strict=True)
+    ]
+    counts = Counter(roots)
+    roots = [
+        root / config.stem if counts[root] > 1 else root
+        for config, root in zip(args.config, roots, strict=True)
+    ]
+    if len(set(roots)) != len(roots):
+        raise ValueError("Configs sharing an output directory need distinct filenames")
+    with console_progress(sys.stderr) as progress:
+        paths = [
+            generate(
+                config=config,
+                output_dir=root,
+                bundle_name=args.bundle_name,
+                progress=progress,
+            )
+            for config, root in zip(args.config, roots, strict=True)
+        ]
+    if not args.publish_to:
+        return {"output": str(paths[0])}
+    from .publication.publisher import publish
+
+    configured = [
+        w.evaluation.backend if w.evaluation and w.evaluation.backend else "halo"
+        for w in workflows
+    ]
+    path = publish(
+        paths, args.publish_to, backends=args.backend or list(dict.fromkeys(configured))
+    )
+    return {"output": str(path), "bundles": [str(bundle) for bundle in paths]}
+
+
+def _publish(args: argparse.Namespace) -> JsonValue:
+    from .publication.publisher import publish
+
+    path = publish(args.bundle, args.publish_to, backends=args.backend or ["halo"])
     return {"output": str(path)}
 
 
@@ -240,9 +283,10 @@ def main(argv: list[str] | None = None) -> None:
     bundle.add_argument(
         "--config",
         "--world",
+        action="append",
         required=True,
         type=Path,
-        help="Workflow TOML",
+        help="One company workflow TOML (repeat with --publish-to)",
     )
     bundle.add_argument(
         "--output",
@@ -254,6 +298,25 @@ def main(argv: list[str] | None = None) -> None:
         help="Directory name under output_dir/bundles (default: default)",
     )
     bundle.set_defaults(run=_generate_bundle)
+
+    publish = commands.add_parser(
+        "publish", help="Package validated bundles as a runnable repository"
+    )
+    publish.add_argument("--bundle", type=Path, action="append", required=True)
+    publish.set_defaults(run=_publish)
+    for command in (bundle, publish):
+        command.add_argument(
+            "--publish-to",
+            type=Path,
+            required=command is publish,
+            help="Fresh recipient repository directory",
+        )
+        command.add_argument(
+            "--backend",
+            action="append",
+            choices=["halo", "verifiers-v1", "inspect-ai"],
+            help="Include this native runner (repeatable)",
+        )
 
     tasks = commands.add_parser(
         "generate-tasks", help="Generate task plans for a runtime-validated world"

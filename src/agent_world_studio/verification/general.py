@@ -4,7 +4,7 @@ from copy import deepcopy
 from datetime import datetime
 
 from ..artifacts import digest_json
-from ..general_tasks import GeneralVerifier
+from ..general_tasks import AnswerRubric, GeneralVerifier
 from ..models import JsonObject
 from ..runtime.session import WorldState
 from ..scenarios import AssertionResult, InfeasibleScenario, VerificationResult
@@ -45,6 +45,26 @@ def _allow_domain(
             ]
 
 
+def _new_mail(initial: dict, final: dict, recipient: str, provider: str) -> list[dict]:
+    existing = {m["id"] for m in initial["messages"]}
+    matches = []
+    for m in final["messages"]:
+        if m["id"] in existing or m.get("cc") or m.get("bcc"):
+            continue
+        if provider == "automationbench":
+            sent, recipients = "SENT" in m["label_ids"], m["to"]
+        else:
+            sent, recipients = m["isSent"], [m["to"]]
+        if sent and [r.casefold() for r in recipients] == [recipient.casefold()]:
+            matches.append(m)
+    return matches
+
+
+def _mailbox(state: WorldState, provider: str) -> dict:
+    gmail = state["provider"]["gmail"]
+    return gmail["users"]["default"] if provider == "env0" else gmail
+
+
 def _allow_email(
     spec: GeneralVerifier, initial: WorldState, remaining: WorldState, provider: str
 ) -> None:
@@ -52,27 +72,10 @@ def _allow_email(
         return
     if "gmail" not in initial["provider"]:
         raise InfeasibleScenario("Email scope requires a Gmail service")
-    old = initial["provider"]["gmail"]
-    after = remaining["provider"]["gmail"]
-    if provider == "env0":
-        old, after = old["users"]["default"], after["users"]["default"]
-    original_ids = {m["id"] for m in old["messages"]}
+    old, after = _mailbox(initial, provider), _mailbox(remaining, provider)
     removed_threads = set()
     for scope in spec.emails:
-        allowed = []
-        for m in after["messages"]:
-            if m["id"] in original_ids or m.get("cc") or m.get("bcc"):
-                continue
-            if provider == "automationbench":
-                sent = "SENT" in m["label_ids"]
-                recipients = m["to"]
-            else:
-                sent = m["isSent"]
-                recipients = [m["to"]]
-            if sent and [r.casefold() for r in recipients] == [
-                scope.recipient.casefold()
-            ]:
-                allowed.append(m)
+        allowed = _new_mail(old, after, scope.recipient, provider)
         if len(allowed) <= scope.max_count:
             for m in allowed:
                 after["messages"].remove(m)
@@ -200,6 +203,46 @@ def _allow_slack_dms(
                     after["channels"].remove(channel)
 
 
+def _rubric_text(
+    rubric: AnswerRubric,
+    initial: WorldState,
+    final: WorldState,
+    answer: str,
+    provider: str,
+) -> str:
+    if rubric.target == "final_answer":
+        return answer
+    destination = rubric.destination
+    assert destination is not None
+    if rubric.target == "sent_email":
+        messages = _new_mail(
+            _mailbox(initial, provider),
+            _mailbox(final, provider),
+            destination,
+            provider,
+        )
+        body = "body_plain" if provider == "automationbench" else "body"
+        return messages[0][body] if len(messages) == 1 else ""
+    before = initial["provider"]["slack"]
+    after = final["provider"]["slack"]
+    channels = {destination}
+    if rubric.target == "slack_dm":
+        channels = {
+            c["id"]
+            for c in after["channels"]
+            if c["channel_type"] == "dm"
+            and c["is_private"]
+            and sorted(c["member_ids"]) == sorted(["UAUTHUSER", destination])
+        }
+    existing = {(m["channel_id"], m["ts"]) for m in slack_messages(before, provider)}
+    messages = [
+        m
+        for m in slack_messages(after, provider)
+        if m["channel_id"] in channels and (m["channel_id"], m["ts"]) not in existing
+    ]
+    return messages[0]["text"] if len(messages) == 1 else ""
+
+
 def check_general(
     spec: GeneralVerifier,
     *,
@@ -240,10 +283,11 @@ def check_general(
                 instruction=instruction,
                 criterion=rubric.criterion,
                 evidence=facts,
-                answer=answer,
+                answer=_rubric_text(rubric, initial, final, answer, provider),
+                target=rubric.target,
             )
-            if not answer.strip():
-                passed, reason = False, "The attempt supplied no final answer."
+            if not item.answer.strip():
+                passed, reason = False, f"No unique nonempty text for {rubric.target}."
             elif judge is None:
                 raise ValueError(
                     "Grading a written answer against a rubric requires evaluator judge settings"

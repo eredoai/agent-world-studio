@@ -105,7 +105,9 @@ To serve one published scenario, choose an ID from the bundle manifest and repla
 
 ## Evaluate a published bundle
 
-For scenarios with a written-answer rubric, the evaluator sends the agent's final answer, task, grading criterion and selected starting facts to a judge. Set the judge's `model`, `base_url`, `api_key_env` and `temperature` under `[evaluation.judge]`. If omitted, the workflow uses `[generation.models.verifiers]` or its default generation model. Install the `generation` extra for these judge calls. All runners grade the attempt's own successful tool calls and public tool results alongside its answer and state.
+The generator can choose a semantic rubric for a general task. It saves the criterion, a query for relevant starting facts and the text to grade. A rubric defaults to the final answer. For email or Slack, it identifies the destination, and the grader reads the body of the new message there. Deterministic assertions check delivery and permitted state changes. The judge returns a boolean verdict and a reason.
+
+Set the judge's `model`, `base_url`, `api_key_env` and `temperature` under `[evaluation.judge]`. If omitted, the author workflow uses `[generation.models.verifiers]` or its default generation model. A published collection defaults to the evaluated model and endpoint. Each runner uses the same verifier.
 
 Set the agent model, endpoint, and API key variable in `[evaluation]`. Choose one of three runners:
 
@@ -166,4 +168,12 @@ For a Fieldstone Sales Bench release, run the launcher, MCP isolation, and evalu
 ```sh
 uv run --directory outputs/bundles/sales-bench --locked python \
   "$PWD/tests/release/check_sales_bench.py"
+```
+
+For a collection containing Fieldstone Sales, run the published launcher and native Halo checks with the collection's installed Python.
+
+```sh
+repo=/path/to/checkout
+uv run --directory "$repo" --locked python "$PWD/tests/release/check_published_sales.py"
+uv run --directory "$repo" --locked python "$PWD/tests/release/check_native_halo.py"
 ```

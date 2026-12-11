@@ -1,0 +1,90 @@
+# Published evaluations
+
+{% for item in catalog.companies %}
+- **{{ item.name }}** · `companies/{{ item.id }}/eval.py`
+{% endfor %}
+
+## Setup
+
+Install uv and CPython 3.13 with SQLite 3.37 or newer.{% if 'halo' in catalog.backends %} Install CPython 3.12 for Halo as well.{% endif %} From the repository root, install the locked runtime, simulators and selected runners.
+
+```sh
+uv run --locked --python 3.13 --no-python-downloads python eval.py setup
+```
+
+{% if 'halo' in catalog.backends %}
+Halo uses its own installed CPython 3.12. Its CLI runs the harness and starts a CPython 3.13 worker from the root environment for the Studio scenario. Both projects include a lockfile. [Halo revision and CPU evaluation adaptations](halo/PROVENANCE.md)
+{% endif %}
+The first sync can download dependencies. Inspection, MCP and scoring controls work offline after setup.
+
+## Inspect and score
+
+```sh
+uv run python eval.py companies
+uv run python eval.py tasks
+company=companies/{{ company.id }}/eval.py
+task={{ task }}
+uv run python "$company" task "$task"
+uv run python "$company" apps
+uv run python "$company" tools --task "$task"
+uv run python "$company" tables --task "$task"
+uv run python "$company" rows TABLE --task "$task" --limit 5
+uv run python "$company" app-data APP --task "$task"
+uv run python "$company" controls
+```
+
+Choose TABLE from `tables` and APP from `apps`. Use `tools TOOL_ID` for the argument schema. Controls replay the reference and negative attempts in fresh sessions and save assertion details to `results/`.
+
+Configure a stdio MCP client to launch one server per attempt. Use the absolute checkout path for `--directory`.
+
+```sh
+uv run --directory /path/to/checkout --no-sync python companies/{{ company.id }}/eval.py serve --task {{ task }}
+```
+
+## Evaluate a model
+
+Use an OpenAI-compatible Chat Completions endpoint with tool calling. Set `EVAL_API_KEY` or pass `--api-key` if it requires credentials.
+
+```sh
+uv run python eval.py evaluate --model my-model --endpoint http://localhost:8000/v1
+uv run python companies/{{ company.id }}/eval.py evaluate --model my-model --endpoint http://localhost:8000/v1 --task {{ task }}
+uv run python eval.py dashboard
+```
+
+The root command runs each company. The company script selects its own bundle. Available values for `--backend` are {{ catalog.backends | join(', ') }}. The first is the default. Set `--max-turns` and `--timeout-seconds` to change the limits per attempt. The dashboard reads live progress, assertion outcomes and completed scores from `results/`. Each run keeps its native trace alongside the shared report.
+
+Tasks with semantic criteria use the supplied model and endpoint as the judge by default. Override with `--judge-model`, `--judge-endpoint` and `JUDGE_API_KEY`. The rubric specifies the criterion, starting evidence and the answer or sent message to grade. Every assertion must pass for a task to score 1.
+
+## Native runners
+
+{% if 'halo' in catalog.backends %}
+### Halo
+
+```sh
+uv run --project halo --locked halo run eval-env --root halo \
+  --dataset companies/{{ company.id }}/bundle --task {{ task }} \
+  --model my-model --base_url http://localhost:8000/v1
+```
+{% endif %}
+{% if 'verifiers-v1' in catalog.backends %}
+### Prime Verifiers
+
+Use an endpoint that supports streaming Chat Completions and the published tool names.
+
+```sh
+EVAL_API_KEY="${EVAL_API_KEY:-EMPTY}" uv run vf-run agent-world-studio-taskset \
+  --env.taskset.world_path companies/{{ company.id }}/bundle \
+  --env.agent.harness.id null --env.agent.runtime.type subprocess \
+  --client.type eval --client.api_key_var EVAL_API_KEY -r 1 \
+  -m my-model --client.base_url http://localhost:8000/v1
+```
+{% endif %}
+{% if 'inspect-ai' in catalog.backends %}
+### Inspect AI
+
+```sh
+STUDIO_API_KEY="${EVAL_API_KEY:-EMPTY}" uv run inspect eval inspect_tasks.py@studio \
+  -T company={{ company.id }} --model openai-api/studio/my-model \
+  --model-base-url http://localhost:8000/v1 -M responses_api=false -M strict_tools=false
+```
+{% endif %}

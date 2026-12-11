@@ -1,6 +1,6 @@
 """Portable success criteria and permitted changes for catalog-directed cases."""
 
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import Field, PositiveInt, model_validator
 
@@ -15,6 +15,12 @@ class QueryCheck(ContractModel):
 class AnswerRubric(ContractModel):
     criterion: NonBlankText
     evidence_sql: NonBlankText
+    target: Literal["final_answer", "sent_email", "slack_post", "slack_dm"] = Field(
+        default="final_answer", exclude_if=lambda value: value == "final_answer"
+    )
+    destination: NonBlankText | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class PermittedUpdate(ContractModel):
@@ -92,4 +98,15 @@ class GeneralVerifier(ContractModel):
             raise ValueError(
                 "A task permitting writes needs a deterministic check of its effect"
             )
+        if self.rubric:
+            destinations = {
+                "final_answer": {None},
+                "sent_email": {e.recipient for e in self.emails},
+                "slack_post": {p.channel_id for p in self.slack_posts},
+                "slack_dm": {d.recipient_id for d in self.slack_dms},
+            }
+            if self.rubric.destination not in destinations[self.rubric.target]:
+                raise ValueError(
+                    "A message rubric must identify its permitted destination; a final answer has none"
+                )
         return self

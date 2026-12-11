@@ -106,6 +106,24 @@ def test_pilot_native_scores_and_tool_schemas(
         body = await request.json()
         auth_headers.append(request.headers.get("Authorization"))
         bodies.append(body)
+        if backend == "halo" and body["model"] == "no-op":
+            instruction = next(
+                m["content"] for m in body["messages"] if m["role"] == "user"
+            )
+            key = by_instruction[instruction].scenario.id
+            (running,) = [
+                run
+                for run in (tmp_path / "workspace/eval").glob("halo-*")
+                if not (run / "results.json").exists()
+            ]
+            progress = running / "progress"
+            async with asyncio.timeout(5):
+                while not (progress / f"{key}.start.json").exists():
+                    await asyncio.sleep(0.02)
+            previous = bundle.manifest.scenario_ids.index(key)
+            if previous:
+                earlier = bundle.manifest.scenario_ids[previous - 1]
+                assert (progress / f"{earlier}.grade.json").is_file()
         if overlap is not None:
             waiting.add(
                 next(m["content"] for m in body["messages"] if m["role"] == "user")

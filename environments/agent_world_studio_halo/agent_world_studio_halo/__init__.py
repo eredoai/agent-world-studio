@@ -3,10 +3,12 @@
 import asyncio
 import json
 import os
+import re
 import select
 import subprocess
 import sys
 from functools import partial
+from itertools import count
 from pathlib import Path
 from typing import Any
 
@@ -55,19 +57,50 @@ class StudioWorker:
             self.process.stdout.close()
 
 
+def function_names(ids: list[str]) -> dict[str, str]:
+    """Assign unique Chat Completions names while retaining qualified Studio IDs."""
+    valid = re.compile(r"[A-Za-z0-9_-]{1,64}").fullmatch
+    names = {key: key for key in ids if valid(key)}
+    used = set(names.values())
+    for key in sorted(set(ids) - names.keys()):
+        candidate = key.replace(".", "__")
+        if valid(candidate) and candidate not in used:
+            names[key] = candidate
+            used.add(candidate)
+    aliases = (f"studio_tool_{n}" for n in count(1))
+    for key in sorted(set(ids) - names.keys()):
+        candidate = next(aliases)
+        while candidate in used:
+            candidate = next(aliases)
+        names[key] = candidate
+    return names
+
+
 class StudioEnvironment(NativeToolUseEnvironment):
     def __init__(
-        self, task: dict, worker_command: list[str], max_turns: int, timeout: int
+        self,
+        task: dict,
+        worker_command: list[str],
+        max_turns: int,
+        timeout: int,
+        *,
+        portable_names: bool = False,
     ) -> None:
         self.task = task
         self.worker_command = worker_command
         self.timeout = timeout
         self.workers: dict[int, StudioWorker] = {}
         registry = NativeToolRegistry()
+        names = (
+            function_names([tool["id"] for tool in task["tools"]])
+            if portable_names
+            else {}
+        )
         for spec in task["tools"]:
+            name = names.get(spec["id"], spec["id"])
             registry.register(
                 NativeTool(
-                    name=spec["id"],
+                    name=name,
                     description=spec["description"],
                     input_schema=spec["parameters"],
                     handler=partial(self.call, spec["id"]),
@@ -128,6 +161,11 @@ async def evaluate(request: dict) -> None:
     )
     results = {}
     limit = asyncio.Semaphore(config.get("max_concurrency") or 1)
+
+    def event(**message) -> None:
+        if request.get("report_events"):
+            print("AGWS_EVENT " + json.dumps(message), flush=True)
+
     async with build_openai_client(
         config["base_url"], os.environ.get(config["api_key_env"]) or "EMPTY"
     ) as client:
@@ -171,12 +209,26 @@ async def evaluate(request: dict) -> None:
                 (sample,) = row["samples"]
                 if error := sample.get("error") or sample.get("generation_error"):
                     raise RuntimeError(f"Halo episode {task['id']} failed: {error}")
+                event(
+                    method="complete",
+                    episode=sample["trajectory"]["info"]["studio"]
+                    | {"score": sample["reward"]},
+                )
             finally:
                 env.close()
 
         async def run_with_limit(task: dict) -> None:
             async with limit:
-                await run_task(task)
+                event(method="start", scenario_id=task["id"])
+                try:
+                    await run_task(task)
+                except BaseException as error:
+                    event(
+                        method="fail",
+                        scenario_id=task["id"],
+                        error=type(error).__name__,
+                    )
+                    raise
 
         async with asyncio.TaskGroup() as jobs:
             for task in request["tasks"]:

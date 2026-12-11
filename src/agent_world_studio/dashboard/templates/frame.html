@@ -15,7 +15,7 @@
   {% for group, keys in [('Workspace',['worlds','plans','scenarios','evaluations']),('Inspect',['activity','compare','files'])] %}
     <div class="nav-group">
       <p>{{ group }}</p>
-      {% for key in keys %}
+      {% for key in keys if key in nav %}
         <a href="{{ link('worlds',world=none) if key=='worlds' else link(key) }}"
            {% if key==page %}aria-current="page"{% endif %}><span aria-hidden="true">{{ glyph[key] }}</span>{{ nav[key] }}</a>
       {% endfor %}

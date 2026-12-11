@@ -175,6 +175,29 @@ For custom assertions, pass `verifier=your_spec` to `verify`. A `FieldEquals` as
 
 ## Evaluate a published bundle
 
+### Publish a recipient repository
+
+Use `agws publish` to package one or more validated bundles with their original revisions. The publisher uses uv to lock dependencies and Git to create a cloneable local repository with an initial release commit. Select the native runners with repeated `--backend` flags. The default for an existing bundle is Halo.
+
+```sh
+uv run --locked --extra generation --extra automationbench agws publish \
+  --bundle outputs/fieldstone/bundles/default --bundle outputs/atlas/bundles/default \
+  --backend halo --backend verifiers-v1 --backend inspect-ai \
+  --publish-to releases/business-evals
+```
+
+To generate one company per workflow and package the results together, pass multiple configs to `agws generate`.
+
+```sh
+uv run --locked --extra generation --extra automationbench agws generate \
+  --config configs/fieldstone.toml --config configs/atlas.toml \
+  --publish-to releases/business-evals
+```
+
+Each workflow keeps its own generation output. If several configs specify the same output directory, Studio creates a subdirectory named for each config. The published collection uses the configured evaluation backends unless you pass `--backend`. Its README includes locked setup, direct native commands and examples for its companies. The root `eval.py` runs the collection, `companies/<company_id>/eval.py` runs that company, and `eval.py dashboard` reads the shared `results/` directory.
+
+### Run a bundle in Studio
+
 The `[evaluation]` table is optional for generation. Studio validates every setting supplied in that table when it reads the workflow. You can supply or override the backend and model later with the `--backend` and `--model` flags on `agws evaluate`.
 
 Use the same TOML you passed to `agws generate`. Set the model under test and its endpoint in `[evaluation]`. To run the Atlas example with the default `scripted` model, start its reference endpoint in a separate terminal. [Atlas workflow](configs/examples/example.toml)

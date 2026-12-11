@@ -71,10 +71,14 @@ async def _serve(session: WorldSession, instruction: str | None = None) -> None:
         await server.run(reader, writer, server.create_initialization_options())
 
 
-async def serve_scenario(path: Path, scenario_id: str) -> None:
+async def serve_scenario(
+    path: Path, scenario_id: str, *, expected_revision: str | None = None
+) -> None:
     from .bundle import load_bundle
 
-    bundle = load_bundle(path, scenario_id=scenario_id)
+    bundle = load_bundle(
+        path, scenario_id=scenario_id, expected_revision=expected_revision
+    )
     with bundle.open_session(scenario_id) as session:
         await _serve(session, bundle.scenario(scenario_id).task.instruction)
 

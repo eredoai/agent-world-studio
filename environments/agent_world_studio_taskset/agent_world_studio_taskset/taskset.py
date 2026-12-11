@@ -2,14 +2,26 @@ import asyncio
 import json
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
+from contextvars import ContextVar
 from functools import cached_property
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import verifiers.v1 as vf
+from verifiers.v1.clients import ModelContext
+from verifiers.v1.configs.client import resolve_api_key, resolve_headers
+from verifiers.v1.env import RunSlot
 from verifiers.v1.mcp import SharedToolServer
+from verifiers.v1.utils.trace_store import append_episode
 
 from .worker import EpisodeWorker
+
+if TYPE_CHECKING:
+    from agent_world_studio.evaluation.recording import RunRecorder
+
+
+_run_judge: ContextVar[str | None] = ContextVar("studio_run_judge", default=None)
 
 
 class StudioTaskData(vf.TaskData):
@@ -40,6 +52,7 @@ class StudioTask(vf.Task[StudioTaskData]):
 class StudioTasksetConfig(vf.TasksetConfig):
     world_path: Path | None = None
     studio_python: Path | None = None
+    record_directory: Path | None = None
     judge_settings: str | None = None
 
 
@@ -81,6 +94,99 @@ class StudioTaskset(vf.Taskset[StudioTask, StudioTasksetConfig]):
 
 
 class StudioEnv(vf.SingleAgentEnv):
+    def _recorder(self, slot: RunSlot, ctx: ModelContext) -> "RunRecorder | None":
+        settings = self.taskset.config
+        path = settings.world_path.resolve()
+        root = path.parent.parent.parent
+        published = (
+            path.name == "bundle"
+            and path.parent.parent.name == "companies"
+            and (root / "catalog.json").is_file()
+        )
+        if settings.record_directory is None and not published:
+            return None
+
+        from pydantic import AnyHttpUrl
+        from agent_world_studio.evaluation.config import EvaluationConfig
+        from agent_world_studio.evaluation.recording import RunRecorder
+        from agent_world_studio.models import (
+            ModelSettings,
+            require_secure_model_endpoint,
+        )
+        from agent_world_studio.publication.catalog import Catalog
+        from agent_world_studio.runtime.bundle import load_bundle
+
+        if resolve_api_key(ctx.client) != "EMPTY" or resolve_headers(ctx.client):
+            require_secure_model_endpoint(AnyHttpUrl(ctx.client.base_url))
+        if settings.record_directory is not None:
+            return RunRecorder.open(settings.record_directory)
+        company = Catalog.load(root).select(path.parent.name)
+        key = slot.task.data.id
+        bundle = load_bundle(
+            path, scenario_id=key, expected_revision=company.bundle_revision
+        )
+        config = EvaluationConfig(
+            backend="verifiers-v1",
+            bundle=path,
+            scenario_ids=[key],
+            output_dir=root / "results",
+            model=ctx.model,
+            base_url=ctx.client.base_url,
+            api_key_env=ctx.client.api_key_var,
+            judge=ModelSettings.model_validate_json(settings.judge_settings)
+            if settings.judge_settings
+            else None,
+        )
+        config.judge = config.native_judge(bundle)
+        return RunRecorder.create(
+            config,
+            bundle,
+            company=company.id,
+            limits={
+                "max_turns": self.config.agent.max_turns,
+                "timeout_seconds": self.config.timeout.episode,
+            },
+        )
+
+    async def run_slot(
+        self,
+        slot: RunSlot,
+        ctx: ModelContext,
+        semaphore: asyncio.Semaphore | None = None,
+        on_complete: Callable[[vf.Episode], Awaitable[None]] | None = None,
+        on_trace: Callable[[vf.Trace], None] | None = None,
+    ) -> vf.Episode:
+        recorder = self._recorder(slot, ctx)
+        if recorder is None:
+            return await super().run_slot(slot, ctx, semaphore, on_complete, on_trace)
+        key = slot.task.data.id
+        recorder.start(key)
+        judge = recorder.config.judge
+        token = _run_judge.set(judge.model_dump_json() if judge else None)
+        try:
+            episode = await super().run_slot(
+                slot, ctx, semaphore, on_complete, on_trace
+            )
+            if self.taskset.config.record_directory is None:
+                # The native CLI owns its log directory. Preserve its exact trace
+                # with the portable score for this independent rollout as well.
+                await append_episode(recorder.directory, episode, asyncio.Lock())
+            if not episode.ok or episode.is_timeout:
+                recorder.fail("PrimeEpisodeError", key)
+            else:
+                (trace,) = episode.traces
+                recorder.complete(
+                    trace.info["studio"] | {"score": trace.rewards["studio"].score}
+                )
+                if self.taskset.config.record_directory is None:
+                    recorder.finish()
+            return episode
+        except BaseException as error:
+            recorder.fail(type(error).__name__, key)
+            raise
+        finally:
+            _run_judge.reset(token)
+
     async def run(self, task: StudioTask, agents: vf.Agents) -> None:
         agent = self.config.agent
         if (
@@ -93,8 +199,8 @@ class StudioEnv(vf.SingleAgentEnv):
             )
         data = task.data
         command = [*self.taskset.worker_command, data.bundle_revision, data.id, "--mcp"]
-        if self.taskset.config.judge_settings is not None:
-            command.extend(["--judge-settings", self.taskset.config.judge_settings])
+        if judge_settings := self.taskset.config.judge_settings or _run_judge.get():
+            command.extend(["--judge-settings", judge_settings])
         worker = EpisodeWorker(command)
         try:
             ready = await asyncio.to_thread(worker.receive)

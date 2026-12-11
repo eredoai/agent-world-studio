@@ -30,8 +30,22 @@ NAV = {
 }
 
 
-def create_app(root: Path) -> Starlette:
+def create_app(root: Path, *, published: bool = False) -> Starlette:
     root = root.resolve()
+    nav = NAV
+    bundle_sources = result_sources = artifact_sources = None
+    if published:
+        from ..publication.catalog import Catalog
+
+        nav = {
+            key: NAV[key]
+            for key in ("worlds", "plans", "scenarios", "evaluations", "files")
+        }
+        bundle_sources = tuple(
+            company.bundle(root) for company in Catalog.load(root).companies
+        )
+        result_sources = (root / "results",)
+        artifact_sources = (*bundle_sources, *result_sources)
     templates = Environment(
         loader=FileSystemLoader(ASSETS / "templates"),
         autoescape=select_autoescape(["html"]),
@@ -51,12 +65,13 @@ def create_app(root: Path) -> Starlette:
         stage_steps=summary.stage_steps,
         duration=summary.format_duration,
         elapsed=summary.elapsed,
-        nav=NAV,
+        nav=nav,
+        published=published,
     )
 
     def dashboard(request: Request) -> HTMLResponse:
         page = request.path_params.get("page", "worlds")
-        if page not in NAV:
+        if page not in nav:
             raise HTTPException(404)
         query = dict(request.query_params)
 
@@ -94,7 +109,7 @@ def create_app(root: Path) -> Starlette:
             if page in ("worlds", "plans", "scenarios") and (
                 name := query.get("world")
             ):
-                path = views.selected_world(root, name)
+                path = views.selected_world(root, name, sources=bundle_sources)
                 try:
                     world = load_world(path)
                 except (BundleError, OSError) as error:
@@ -112,22 +127,41 @@ def create_app(root: Path) -> Starlette:
                         data.update(
                             title=summary.display_name(world),
                             template="world.html",
-                            **views.world_view(root, path, world, query),
+                            **views.world_view(
+                                root, path, world, query, sources=bundle_sources
+                            ),
                         )
             if page == "worlds" and not query.get("world"):
-                data.update(views.registry(root, query))
+                data.update(views.registry(root, query, sources=bundle_sources))
             elif page in ("plans", "scenarios"):
-                data.update(views.stage_view(root, query, page, data["world"]))
+                data.update(
+                    views.stage_view(
+                        root, query, page, data["world"], sources=bundle_sources
+                    )
+                )
             elif page == "evaluations" and not (
                 query.get("file") or query.get("artifacts")
             ):
                 data.update(
-                    evaluation_view(root, query.get("run"), query.get("revision"))
+                    evaluation_view(
+                        root,
+                        query.get("run"),
+                        query.get("revision"),
+                        result_sources=result_sources,
+                        bundle_sources=bundle_sources,
+                    )
                 )
             elif page in ("files", "evaluations"):
                 data.update(
                     template="files.html",
-                    **views.files_view(root, query, evaluations=page == "evaluations"),
+                    **views.files_view(
+                        root,
+                        query,
+                        evaluations=page == "evaluations",
+                        sources=result_sources
+                        if page == "evaluations"
+                        else artifact_sources,
+                    ),
                 )
             elif page == "activity":
                 data.update(views.activity(root, query))
@@ -168,7 +202,10 @@ def create_app(root: Path) -> Starlette:
     def download(request: Request) -> FileResponse:
         name = request.query_params.get("file")
         file = visible_artifact(root, name or "")
-        if file is None:
+        if file is None or (
+            artifact_sources is not None
+            and not any(file.resolve().is_relative_to(p) for p in artifact_sources)
+        ):
             raise HTTPException(404)
         return FileResponse(
             file,

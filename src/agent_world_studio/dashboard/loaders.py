@@ -67,11 +67,13 @@ class Fleet:
     unreadable: dict[Path, str]
 
 
-def discover_worlds(root: Path) -> list[Path]:
+def discover_worlds(
+    root: Path, *, sources: tuple[Path, ...] | None = None
+) -> list[Path]:
     """Find worlds while leaving downstream manifests to their own inspectors."""
     return sorted(
         folder
-        for folder, files, kind, has_scenarios in output_folders(root)
+        for folder, files, kind, has_scenarios in output_folders(root, sources=sources)
         if kind == "world"
         or (
             kind is None
@@ -82,11 +84,13 @@ def discover_worlds(root: Path) -> list[Path]:
     )
 
 
-def load_fleet(root: Path, *, selected: Path | None = None) -> Fleet:
+def load_fleet(
+    root: Path, *, selected: Path | None = None, sources: tuple[Path, ...] | None = None
+) -> Fleet:
     worlds: list[WorldView] = []
     unreadable: dict[Path, str] = {}
     if selected is None:
-        paths = discover_worlds(root)
+        paths = discover_worlds(root, sources=sources)
     elif selected.is_relative_to(root) and (
         (selected / "run_status.json").is_file()
         or (selected / "manifest.json").is_file()

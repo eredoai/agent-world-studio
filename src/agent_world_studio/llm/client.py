@@ -62,8 +62,9 @@ class StructuredGenerator(Protocol):
 
 
 class OpenAICompatibleGenerator:
-    def __init__(self, client: httpx.AsyncClient) -> None:
+    def __init__(self, client: httpx.AsyncClient, *, require_key: bool = True) -> None:
         self._client = client
+        self._require_key = require_key
 
     async def generate(
         self,
@@ -75,11 +76,12 @@ class OpenAICompatibleGenerator:
         validation_context: object | None = None,
     ) -> ResponseT:
         api_key = os.environ.get(settings.api_key_env)
-        if not api_key or not api_key.strip():
+        if self._require_key and (not api_key or not api_key.strip()):
             raise GenerationError(
                 f"Set {settings.api_key_env} before requesting model generation"
             )
-        require_secure_model_endpoint(settings.base_url)
+        if api_key:
+            require_secure_model_endpoint(settings.base_url)
 
         messages = [
             {"role": "system", "content": system_prompt},
@@ -119,14 +121,17 @@ class OpenAICompatibleGenerator:
                 repairs_remaining -= 1
 
     async def _complete(
-        self, settings: ModelSettings, api_key: str, messages: list[dict[str, str]]
+        self,
+        settings: ModelSettings,
+        api_key: str | None,
+        messages: list[dict[str, str]],
     ) -> str:
         endpoint = f"{str(settings.base_url).rstrip('/')}/chat/completions"
         try:
             for attempt in range(3):
                 response = await self._client.post(
                     endpoint,
-                    headers={"Authorization": f"Bearer {api_key}"},
+                    headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
                     json={
                         "model": settings.model,
                         "temperature": settings.temperature,

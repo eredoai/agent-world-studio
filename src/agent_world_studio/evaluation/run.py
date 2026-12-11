@@ -4,18 +4,17 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from tempfile import mkdtemp
 
 from pydantic import AnyHttpUrl
 
-from ..artifacts import runtime_revision, write_json
 from ..models import require_secure_model_endpoint
 from ..runtime.bundle import EvaluationBundle, load_bundle
 from .config import EvaluationConfig
-from .results import SavedConfig, SavedScores, ScoredEpisode
+from .recording import RunRecorder
+from .results import SavedConfig
 
 
-def _prime(config: SavedConfig, directory: Path, env: dict[str, str]) -> list[dict]:
+def _prime(config: SavedConfig, directory: Path, env: dict[str, str]) -> None:
     executable = Path(sys.executable).with_name("vf-run")
     if not executable.is_file():
         raise ValueError(
@@ -26,6 +25,8 @@ def _prime(config: SavedConfig, directory: Path, env: dict[str, str]) -> list[di
         "agent-world-studio-taskset",
         "--env.taskset.world_path",
         str(config.bundle),
+        "--env.taskset.record_directory",
+        str(directory.resolve()),
         "--select.include.ids",
         json.dumps(config.scenario_ids),
         "--env.agent.harness.id",
@@ -56,73 +57,62 @@ def _prime(config: SavedConfig, directory: Path, env: dict[str, str]) -> list[di
     if config.judge is not None:
         args.extend(["--env.taskset.judge_settings", config.judge.model_dump_json()])
     subprocess.run(args, check=True, stdout=sys.stderr, env=env)
-    episodes = []
-    for line in (directory / "prime/traces.jsonl").read_text().splitlines():
-        record = json.loads(line)
-        if not record["ok"] or record["is_timeout"]:
-            raise ValueError(f"Prime episode failed for {record['task']['data']['id']}")
-        (trace,) = record["traces"]
-        if not trace["ok"] or trace["is_timeout"]:
-            raise ValueError(f"Prime rollout failed for {record['task']['data']['id']}")
-        episodes.append(
-            trace["info"]["studio"] | {"score": trace["rewards"]["studio"]["score"]}
-        )
-    return episodes
 
 
-def _halo(
-    config: SavedConfig, directory: Path, bundle: EvaluationBundle, env: dict[str, str]
-) -> list[dict]:
+def _halo(recorder: RunRecorder, bundle: EvaluationBundle, env: dict[str, str]) -> None:
+    from .halo_native import record_event, task_specs
+
+    config = recorder.config
+    directory = recorder.directory
     executable = config.halo_executable or shutil.which("agws-halo")
     if not executable or not Path(executable).is_file():
         raise ValueError(
             "Sync the Halo evaluation project and set halo_executable to its agws-halo executable"
         )
-    manifest = bundle.manifest
-    catalog = {tool.id: tool for tool in bundle.world.catalog.tools}
-    tasks = []
-    for scenario_id in config.scenario_ids:
-        task = bundle.scenario(scenario_id).task
-        tasks.append(
-            {
-                "id": scenario_id,
-                "instruction": task.instruction,
-                "tools": [
-                    catalog[name].model_dump(
-                        include={"id", "description", "parameters"}
-                    )
-                    for name in task.allowed_tool_ids
-                ],
-            }
-        )
     request = {
         "config": config.model_dump(mode="json", by_alias=True),
         "studio_python": sys.executable,
-        "bundle_revision": manifest.bundle_revision,
+        "bundle_revision": bundle.manifest.bundle_revision,
         "directory": str(directory),
-        "tasks": tasks,
+        "tasks": task_specs(bundle, config.scenario_ids),
+        "report_events": True,
     }
-    subprocess.run(
+    with subprocess.Popen(
         [str(executable)],
-        input=json.dumps(request),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
         text=True,
-        check=True,
-        stdout=sys.stderr,
         env=env,
-    )
-    episodes = []
+    ) as process:
+        try:
+            process.stdin.write(json.dumps(request))
+            process.stdin.close()
+            for line in process.stdout:
+                if line.startswith("AGWS_EVENT "):
+                    record_event(recorder, json.loads(line.removeprefix("AGWS_EVENT ")))
+                else:
+                    sys.stderr.write(line)
+        except BaseException:
+            process.kill()
+            raise
+        if return_code := process.wait():
+            raise subprocess.CalledProcessError(return_code, process.args)
+    # Custom executables can implement the original trace-only contract.
+    recorded_ids = []
     for line in (directory / "halo.jsonl").read_text().splitlines():
         record = json.loads(line)
         if record["type"] == "episode":
-            episodes.append(record["info"]["studio"] | {"score": record["reward"]})
-    return episodes
+            recorder.complete(record["info"]["studio"] | {"score": record["reward"]})
+            recorded_ids.append(record["info"]["studio"]["scenario_id"])
+    if sorted(recorded_ids) != sorted(config.scenario_ids):
+        raise ValueError("Halo trace differs from the selected scenarios")
 
 
-def _run(
-    config: SavedConfig, directory: Path, bundle: EvaluationBundle, env: dict[str, str]
-) -> SavedScores:
+def _run(recorder: RunRecorder, bundle: EvaluationBundle, env: dict[str, str]) -> None:
+    config = recorder.config
+    directory = recorder.directory
     if config.backend == "verifiers-v1":
-        episodes = _prime(config, directory, env)
+        _prime(config, directory, env)
     elif config.backend == "inspect-ai":
         try:
             from .inspect_backend import run_inspect
@@ -133,37 +123,12 @@ def _run(
                 "Install the Studio inspect extra for inspect-ai"
             ) from error
 
-        episodes = run_inspect(
-            config, directory, bundle, api_key=env.get(config.api_key_env) or "EMPTY"
-        )
+        run_inspect(recorder, bundle, api_key=env.get(config.api_key_env) or "EMPTY")
     else:
-        episodes = _halo(config, directory, bundle, env)
-    scored = [ScoredEpisode.model_validate(episode) for episode in episodes]
-    if sorted(e.scenario_id for e in scored) != sorted(config.scenario_ids):
-        raise ValueError("Runner results differ from the selected scenarios")
-    revision = bundle.manifest.bundle_revision
-    for episode in scored:
-        if episode.bundle_revision != revision:
-            raise ValueError("Runner scored a different bundle revision")
-        if episode.runtime_revision != config.runtime_revision:
-            raise ValueError("Runner scored with a different Studio runtime revision")
-        verifier = bundle.scenario(episode.scenario_id).verifier
-        if episode.assertions.keys() != set(verifier.assertion_ids):
-            raise ValueError(
-                f"Runner assertion IDs differ from scenario {episode.scenario_id!r}"
-            )
-    by_id = {episode.scenario_id: episode for episode in scored}
-    return SavedScores(
-        backend=config.backend,
-        harness=config.harness,
-        model=config.model,
-        bundle_revision=revision,
-        directory=str(directory),
-        episodes=[by_id[scenario_id] for scenario_id in config.scenario_ids],
-    )
+        _halo(recorder, bundle, env)
 
 
-def evaluate(config: EvaluationConfig) -> dict:
+def evaluate(config: EvaluationConfig, *, company: str | None = None) -> dict:
     env = os.environ.copy()
     endpoint = AnyHttpUrl(config.base_url)
     if env.get(config.api_key_env):
@@ -172,39 +137,16 @@ def evaluate(config: EvaluationConfig) -> dict:
         # Pin keyless HTTP runs before any runner can load a fallback credential.
         env[config.api_key_env] = "EMPTY"
     bundle = load_bundle(config.bundle)
-    manifest = bundle.manifest
-    scenario_ids = config.scenario_ids or manifest.scenario_ids
-    known_ids = set(manifest.scenario_ids)
-    for scenario_id in scenario_ids:
-        if scenario_id not in known_ids:
-            raise ValueError(f"Unknown scenario {scenario_id!r}")
-    if config.output_dir.resolve().is_relative_to(config.bundle.resolve()):
-        raise ValueError("Evaluation output must be outside the published bundle")
-    config.output_dir.mkdir(parents=True, exist_ok=True)
-    directory = Path(mkdtemp(prefix=f"{config.backend}-", dir=config.output_dir))
-    saved = SavedConfig(
-        **config.model_dump(exclude={"scenario_ids"}),
-        scenario_ids=scenario_ids,
-        bundle_revision=manifest.bundle_revision,
-        runtime_revision=runtime_revision(),
-    )
-    write_json(directory / "config.json", saved.model_dump(mode="json", by_alias=True))
-    print(f"Evaluation artifacts: {directory}", file=sys.stderr)
+    recorder = RunRecorder.create(config, bundle, company=company)
+    print(f"Evaluation artifacts: {recorder.directory}", file=sys.stderr)
     try:
-        summary = _run(saved, directory, bundle, env)
-        write_json(directory / "results.json", summary)
+        _run(recorder, bundle, env)
+        return recorder.finish().model_dump(mode="json")
     except subprocess.CalledProcessError as error:
-        write_json(
-            directory / "failure.json",
-            {"backend": config.backend, "exit_code": error.returncode},
-        )
+        recorder.fail(f"exit code {error.returncode}")
         raise ValueError(
-            f"{config.backend} exited with code {error.returncode}. See {directory}"
+            f"{config.backend} exited with code {error.returncode}. See {recorder.directory}"
         ) from error
-    except Exception as error:
-        write_json(
-            directory / "failure.json",
-            {"backend": config.backend, "error": type(error).__name__},
-        )
+    except BaseException as error:
+        recorder.fail(type(error).__name__)
         raise
-    return summary.model_dump(mode="json")

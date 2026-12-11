@@ -205,3 +205,53 @@ def test_query_dates_use_the_simulation_clock(initial):
         ]:
             with pytest.raises(InfeasibleScenario):
                 query(f"SELECT {expr}")
+
+
+def test_rubric_grades_only_the_new_email_to_the_required_recipient(initial):
+    verifier = spec(
+        emails=[{"recipient": "buyer@example.test"}],
+        checks=[
+            {
+                "id": "delivery",
+                "sql": "SELECT json_array_length(data, '$.messages')=1 FROM after_apps WHERE app='gmail'",
+            }
+        ],
+        rubric={
+            "target": "sent_email",
+            "destination": "buyer@example.test",
+            "criterion": "Explain the pending approval",
+            "evidence_sql": "SELECT json_extract(data,'$.state') AS status FROM before_rows WHERE id='first'",
+        },
+    )
+    final = deepcopy(initial)
+    message = {
+        "id": "new",
+        "label_ids": ["SENT"],
+        "to": ["buyer@example.test"],
+        "body_plain": "Approval is outstanding.",
+    }
+    final["provider"]["gmail"]["messages"].append(message)
+    observed = []
+
+    def judge(item):
+        observed.append(item.answer)
+        return RubricDecision(
+            passed=item.answer == "Approval is outstanding.",
+            reason="Checked message body",
+        )
+
+    def grade():
+        return verify(
+            initial=initial,
+            final=final,
+            verifier=verifier,
+            final_answer="Approval is outstanding.",
+            judge=judge,
+        )
+
+    assert grade().score == 1
+    message["body_plain"] = "Already approved."
+    assert grade().score == 0
+    message["to"] = ["other@example.test"]
+    assert grade().score == 0
+    assert observed == ["Approval is outstanding.", "Already approved."]

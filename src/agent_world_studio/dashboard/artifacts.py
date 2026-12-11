@@ -44,12 +44,25 @@ def _kind(path: Path, signature: FileSignature) -> str | None:
     return kind if isinstance(kind, str) else None
 
 
+def walk_sources(
+    root: Path, sources: tuple[Path, ...] | None
+) -> Iterator[tuple[Path, list[str], list[str]]]:
+    if sources is None:
+        yield from root.walk()
+        return
+    for source in sources:
+        if source.resolve() == source and source.is_relative_to(root):
+            yield from source.walk()
+
+
 def output_folders(
     root: Path,
+    *,
+    sources: tuple[Path, ...] | None = None,
 ) -> Iterator[tuple[Path, list[str], str | None, bool]]:
     """Discover output folders without traversing published scenario seed trees."""
     resolved_root = root.resolve()
-    for folder, children, files in root.walk():
+    for folder, children, files in walk_sources(root, sources):
         kind = (
             saved_kind(folder / "manifest.json", resolved_root)
             if "manifest.json" in files
@@ -156,7 +169,12 @@ def visible_artifact(root: Path, name: str) -> Path | None:
     return None
 
 
-def list_artifacts(root: Path, *, evaluations_only: bool = False) -> list[Artifact]:
+def list_artifacts(
+    root: Path,
+    *,
+    evaluations_only: bool = False,
+    sources: tuple[Path, ...] | None = None,
+) -> list[Artifact]:
     """Inventory regular files contained in the selected workspace."""
     root = root.resolve()
     if not root.is_dir():
@@ -166,10 +184,10 @@ def list_artifacts(root: Path, *, evaluations_only: bool = False) -> list[Artifa
 
     def folders() -> Iterator[tuple[Path, list[str]]]:
         if evaluations_only:
-            for folder, files, _, _ in output_folders(root):
+            for folder, files, _, _ in output_folders(root, sources=sources):
                 yield folder, files
         else:
-            for folder, children, files in root.walk():
+            for folder, children, files in walk_sources(root, sources):
                 children[:] = [name for name in children if not name.startswith(".")]
                 yield folder, files
 
@@ -185,6 +203,10 @@ def list_artifacts(root: Path, *, evaluations_only: bool = False) -> list[Artifa
         for name in files:
             relative = (folder / name).relative_to(root).as_posix()
             if (path := visible_artifact(root, relative)) is None:
+                continue
+            if sources is not None and not any(
+                path.resolve().is_relative_to(source) for source in sources
+            ):
                 continue
             try:
                 info = path.stat()

@@ -14,12 +14,16 @@ from .loaders import BundleError, artifact_states, read_model
 StageKind = Literal["task_plans", "evaluation_bundle"]
 
 
-def stage_outputs(root: Path, kind: StageKind) -> list[Path]:
+def stage_outputs(
+    root: Path, kind: StageKind, *, sources: tuple[Path, ...] | None = None
+) -> list[Path]:
     report_kind = (
         "task_plan_validation" if kind == "task_plans" else "scenario_bundle_validation"
     )
     paths = []
-    for folder, files, manifest_kind, has_scenarios in output_folders(root):
+    for folder, files, manifest_kind, has_scenarios in output_folders(
+        root, sources=sources
+    ):
         if (
             manifest_kind == kind
             or (kind == "task_plans" and "tasks.json" in files)
@@ -33,9 +37,15 @@ def stage_outputs(root: Path, kind: StageKind) -> list[Path]:
     return sorted(paths)
 
 
-def scoped_outputs(root: Path, kind: StageKind, revision: str) -> list[Path]:
+def scoped_outputs(
+    root: Path,
+    kind: StageKind,
+    revision: str,
+    *,
+    sources: tuple[Path, ...] | None = None,
+) -> list[Path]:
     paths = []
-    for folder in stage_outputs(root, kind):
+    for folder in stage_outputs(root, kind, sources=sources):
         try:
             if kind == "task_plans":
                 source = read_model(
