@@ -205,3 +205,18 @@ def test_query_dates_use_the_simulation_clock(initial):
         ]:
             with pytest.raises(InfeasibleScenario):
                 query(f"SELECT {expr}")
+
+
+def test_prose_typography_is_opt_in_and_identifiers_stay_literal(initial):
+    value = "USB\u2011C\u202f 90W"
+    with attempt_database(initial, initial, []) as db:
+        result = run_query(
+            db,
+            "SELECT normalize_prose(:answer) AS prose, :answer AS original, "
+            "normalize_prose(NULL) AS missing, 'item-4' = 'item\u20114' AS same_id",
+            answer=value,
+            clock=None,
+        )
+    assert result == [
+        {"prose": "usb-c 90w", "original": value, "missing": None, "same_id": 0}
+    ]

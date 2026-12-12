@@ -44,6 +44,11 @@ def test_registered_tools_read_search_and_update_an_order(
     filters = specs["orders.search"].parameters["properties"]["filters"]
     assert filters["type"] == "object"
     assert filters["properties"]["customer_id"]["type"] == "string"
+    assert (
+        "customer_id holds a record ID from customers"
+        in specs["orders.search"].description
+    )
+    assert "Returned fields: id, note" in specs["orders.search"].description
     assert set(specs["orders.search"].returns["$defs"]["Record"]["properties"]) == {
         "id",
         "note",

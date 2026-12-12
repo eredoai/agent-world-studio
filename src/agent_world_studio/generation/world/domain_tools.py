@@ -4,14 +4,22 @@ from typing import Annotated, Self
 
 from pydantic import Field, ValidationInfo, model_validator
 
+from ...config import BusinessSpec
 from ...llm.client import StructuredGenerator
 from ...llm.rendering import render_prompt
-from ...models import ContractModel, DomainModel, DomainToolDefinition, ModelSettings
+from ...models import (
+    ContractModel,
+    DomainModel,
+    DomainToolDefinition,
+    ModelSettings,
+    NonBlankText,
+)
 from ...runtime.domain_tools import validate_tool_definitions
 
 
 class _DomainToolsDraft(ContractModel):
     tools: Annotated[list[DomainToolDefinition], Field(min_length=1)]
+    read_exclusions: dict[str, NonBlankText] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def check_tools(self, info: ValidationInfo) -> Self:
@@ -38,6 +46,29 @@ class _DomainToolsDraft(ContractModel):
         }
         if missing_create:
             raise ValueError(f"Propose creation tools for {sorted(missing_create)}")
+
+        # A write receipt alone cannot supply evidence for a read-only task.
+        fields = {
+            f"{entity}.{field}"
+            for entity, spec in domain.entities.items()
+            for field in spec.fields
+        }
+        readable = {
+            f"{tool.entity}.{field}"
+            for tool in self.tools
+            if tool.operation in {"get", "search"}
+            for field in tool.read_fields
+        }
+        hidden = fields - readable
+        if missing := hidden - self.read_exclusions.keys():
+            raise ValueError(
+                "Cover these fields with get or search tools, or explain each "
+                f"intentional omission in read_exclusions: {sorted(missing)}"
+            )
+        if invalid := self.read_exclusions.keys() - hidden:
+            raise ValueError(
+                f"Unknown or already readable fields in read_exclusions: {sorted(invalid)}"
+            )
         return self
 
 
@@ -46,11 +77,19 @@ async def generate_domain_tools(
     domain: DomainModel,
     settings: ModelSettings,
     generator: StructuredGenerator,
+    business: BusinessSpec | None = None,
 ) -> tuple[list[DomainToolDefinition], str]:
     prompt = render_prompt(
         __package__,
         "domain_tools.jinja2",
         context={
+            "business": business.model_dump(
+                mode="json",
+                include={"description", "business_activities", "entities", "policies"},
+                exclude_none=True,
+            )
+            if business
+            else None,
             "domain_model": domain.model_dump(
                 mode="json", exclude={"writable_fields", "creatable_fields"}
             ),

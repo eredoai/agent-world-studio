@@ -17,7 +17,12 @@ from agent_world_studio.generation.state.general import (
     GeneralPopulationRequest,
 )
 from agent_world_studio.models import DomainModel, ServiceSpec, ServicesSpec
-from agent_world_studio.scenarios import BackgroundPerson, WorldBackground
+from agent_world_studio.scenarios import (
+    BackgroundPerson,
+    InfeasibleScenario,
+    WorldBackground,
+)
+from agent_world_studio.verification.replay import validate_equivalent_actions
 from agent_world_studio.task_plans import RecordPresent, TaskPlan
 
 
@@ -141,6 +146,34 @@ def test_general_case_additions_are_private_and_share_real_threads(request_data)
         GeneralPopulation.model_validate(response, context=request_data)
 
 
+def test_single_target_evidence_rejects_ambiguous_matches(request_data):
+    request = GeneralCaseRequest(
+        request_data.plan,
+        "example",
+        {},
+        {"records": {"order": {"id": "ord-123"}}},
+        {"ord-123"},
+    )
+    data = general_case("summarize", "ord-123")
+    for action in data["solution"]["actions"] + data["solution"]["wrong_actions"]:
+        action["tool_id"] = "orders.get"
+    data["verifier"]["rubric"]["evidence_sql"] = (
+        "SELECT id FROM before_rows WHERE entity='orders'"
+    )
+    case = GeneralCase.model_validate(data, context=request)
+    state = {
+        "domain": {"orders": [{"id": "ord-123"}, {"id": "ord-124"}]},
+        "provider": {},
+    }
+    clock = datetime(2025, 4, 1, tzinfo=UTC)
+    with pytest.raises(
+        InfeasibleScenario, match="Expected 1 rubric evidence rows, selected 2"
+    ):
+        case.check_evidence(state, clock)
+    case.verifier.rubric.evidence_sql += " AND id='ord-123'"
+    case.check_evidence(state, clock)
+
+
 def test_general_public_request_protects_discovery_roles(request_data):
     request = GeneralCaseRequest(
         request_data.plan,
@@ -210,3 +243,46 @@ def test_a_failed_general_replay_guides_the_next_case_proposal(tmp_path: Path):
         ("no_op", 0),
         ("wrong_outcome", 0),
     ]
+
+
+@pytest.mark.provider
+def test_equivalent_control_detects_redundant_reads_and_preserves_exact_ids(tmp_path):
+    pytest.importorskip("automationbench")
+    config = tomllib.loads((FIXTURES / "workflow.toml").read_text())
+    config["tasks"] = {
+        "families": 1,
+        "plans_per_family": 1,
+        "behaviors": {"execute_dependent_steps": {}},
+    }
+    config_file = tmp_path / "workflow.toml"
+    config_file.write_text(tomli_w.dumps(config))
+
+    class AlternateSubject(SalesGenerator):
+        proposals = 0
+
+        async def generate(self, **kwargs):
+            value = await super().generate(**kwargs)
+            if isinstance(value, GeneralCase):
+                value.equivalent_actions = value.solution.model_copy(deep=True).actions
+                value.equivalent_actions[1].arguments["subject"] = "Your renewal"
+                self.proposals += 1
+                if self.proposals == 1:
+                    # Only the original solution performs a redundant second lookup.
+                    value.solution.actions.append(value.solution.actions[0])
+                    value.verifier.checks[0].sql += (
+                        " AND (SELECT count(*) FROM tool_calls"
+                        " WHERE tool_id='get_contact')=2"
+                    )
+                else:
+                    assert "Equivalent positive control failed" in kwargs["user_prompt"]
+            return value
+
+    generator = AlternateSubject()
+    bundle = load_bundle(generate(config=config_file, generator=generator))
+    assert generator.proposals == 2
+    case = bundle.scenario(bundle.manifest.scenario_ids[0])
+    assert any("Equivalent actions" in line for line in case.validation_report.evidence)
+    with pytest.raises(InfeasibleScenario, match="linked_receipt"):
+        validate_equivalent_actions(
+            bundle.world, case, case.reference_solution.wrong_actions
+        )

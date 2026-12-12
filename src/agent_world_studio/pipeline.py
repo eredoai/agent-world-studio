@@ -125,7 +125,7 @@ async def _generate(
         domain, _ = await domain_task
         with run.operation("domain_tools"), progress("generating domain tools"):
             definitions, prompt_revision = await generate_domain_tools(
-                domain=domain, settings=settings, generator=generator
+                domain=domain, settings=settings, generator=generator, business=business
             )
             DomainToolRegistry(domain, definitions)
             write_text(

@@ -17,7 +17,7 @@ QUERY_FUNCTIONS = (
     frozenset(
         """
 abs avg cast ceil char coalesce concat count dense_rank floor glob group_concat hex iif ifnull
-instr json json_array json_array_length json_each json_extract json_group_array
+instr normalize_prose json json_array json_array_length json_each json_extract json_group_array
 json_group_object json_object json_quote json_tree json_type json_valid json_remove
 json_set json_insert json_replace json_patch -> ->>
 lag lead length like lower ltrim max min nullif rank replace round row_number rtrim
@@ -28,6 +28,14 @@ substr substring sum total trim typeof upper
 )
 _TABLES = {"before_rows", "after_rows", "before_apps", "after_apps", "tool_calls"}
 _JSON_TABLES = {"json_each", "json_tree"}
+
+
+def _normalize_prose(text: str | None) -> str | None:
+    """Opt-in typography folding for prose, never applied to IDs or stored data."""
+    if text is None:
+        return None
+    words = text.casefold().replace("\u2010", "-").replace("\u2011", "-").split()
+    return " ".join(words)
 
 
 def _register_date_functions(
@@ -66,6 +74,7 @@ def attempt_database(
         closing(sqlite3.connect(":memory:")) as calendar,
     ):
         _register_date_functions(db, calendar)
+        db.create_function("normalize_prose", 1, _normalize_prose, deterministic=True)
         db.execute("PRAGMA temp_store=MEMORY")
         db.execute("PRAGMA trusted_schema=OFF")
         for phase, state in (("before", initial), ("after", final)):

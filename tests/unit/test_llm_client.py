@@ -55,9 +55,13 @@ def test_domain_tool_generation_repairs_invalid_json_and_missing_write_coverage(
         for field in fields
     ]
     incomplete = json.dumps({"tools": [handling]})
-    responses = iter(
-        ("broken JSON", incomplete, json.dumps({"tools": [handling, contact]}))
-    )
+    complete_tools = {
+        "tools": [handling, contact],
+        "read_exclusions": {
+            f"returns.{field}": "Notes are only returned on writes." for field in fields
+        },
+    }
+    responses = iter(("broken JSON", incomplete, json.dumps(complete_tools)))
     requests = []
 
     def complete(request: httpx.Request) -> httpx.Response:
@@ -86,6 +90,52 @@ def test_domain_tool_generation_repairs_invalid_json_and_missing_write_coverage(
     assert json_repair["messages"][-2]["content"] == "broken JSON"
     assert coverage_repair["messages"][-2]["content"] == incomplete
     assert "returns.contact_note" in coverage_repair["messages"][-1]["content"]
+
+
+def test_tool_generation_accounts_for_each_read_field():
+    pytest.importorskip("httpx")
+    pytest.importorskip("jinja2")
+    from agent_world_studio.generation.world.domain_tools import _DomainToolsDraft
+
+    domain = DomainModel.model_validate(
+        {
+            "entities": {
+                "inventory": {
+                    "fields": {
+                        name: {"type": "string", "required": True}
+                        for name in ["label", "dimensions", "private_note"]
+                    }
+                }
+            }
+        }
+    )
+    draft = {
+        "tools": [
+            {
+                "id": "inventory.search",
+                "entity": "inventory",
+                "operation": "search",
+                "read_fields": ["id", "label"],
+            }
+        ],
+        "read_exclusions": {"inventory.private_note": "Internal use only."},
+    }
+    with pytest.raises(ValueError, match=r"inventory\.dimensions"):
+        _DomainToolsDraft.model_validate(draft, context=domain)
+    draft["tools"].append(
+        {
+            "id": "inventory.get",
+            "entity": "inventory",
+            "operation": "get",
+            "read_fields": ["id", "dimensions"],
+        }
+    )
+    tools = _DomainToolsDraft.model_validate(draft, context=domain).tools
+    assert all("private_note" not in tool.read_fields for tool in tools)
+
+    draft["read_exclusions"]["inventory.label"] = "Already exposed"
+    with pytest.raises(ValueError, match=r"inventory\.label"):
+        _DomainToolsDraft.model_validate(draft, context=domain)
 
 
 def test_scenario_repairs_branch_bounds_and_missing_evidence_fields(
