@@ -51,6 +51,27 @@ def world_contracts(atlas_world_dir):
     )
 
 
+def test_general_menu_exposes_projected_get_and_search_fields(world_contracts):
+    from agent_world_studio.generation.tasks.behaviors import general_menu
+    from agent_world_studio.models import DomainToolDefinition
+    from agent_world_studio.runtime.domain_tools import DomainToolRegistry
+
+    search = DomainToolDefinition(
+        id="orders.search",
+        entity="orders",
+        operation="search",
+        filter_fields=["customer_id"],
+        read_fields=["id", "customer_id"],
+    )
+    world_contracts.catalog.tools.extend(
+        DomainToolRegistry(world_contracts.domain, [search]).tools()
+    )
+    tools = general_menu(world_contracts)["tools"]
+    assert tools["orders.search"]["read_fields"] == ["id", "customer_id"]
+    assert tools["orders.get"]["read_fields"] == ["id", "status"]
+    assert tools["orders.update_note"]["read_fields"] == []
+
+
 @pytest.mark.parametrize("field", ["required_entities", "required_services"])
 def test_family_rejects_repeated_requirements(task_plans, field):
     from agent_world_studio.task_plans import TaskFamilyDraft
@@ -819,10 +840,13 @@ def test_general_behaviors_use_catalog_and_read_only_tools(world_contracts, tmp_
                 "business_process_id": "shipment_coordination",
                 "records": {"order": "orders"},
                 "public_record_roles": ["order"],
+                "required_read_fields": {"orders": ["status"]},
                 "required_tool_ids": ["orders.get"],
             }
             for invalid in (
                 {"required_tool_ids": ["orders.invented"]},
+                {"required_read_fields": {"orders": ["note"]}},
+                {"required_read_fields": {"customers": ["name"]}},
                 {"public_record_roles": ["missing"]},
                 {"public_record_roles": []},
                 {"records": {"order": "absent_entity"}},

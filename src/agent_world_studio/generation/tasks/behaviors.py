@@ -38,7 +38,12 @@ from ...task_plans import (
 )
 from .. import gather_batch
 from ..progress import StageProgress
-from .capabilities import PlanningContracts, ToolCapabilities, essential_readers
+from .capabilities import (
+    PlanningContracts,
+    ToolCapabilities,
+    essential_readers,
+    readable_fields,
+)
 from .choices import public_instruction
 from .validation import check_family, check_plan
 
@@ -241,6 +246,9 @@ class BusinessProposal(ContractModel):
 
 
 class GeneralBehaviorProposal(BusinessProposal):
+    required_read_fields: dict[
+        EntityName, Annotated[list[FieldName], Field(min_length=1)]
+    ]
     records: dict[FieldName, EntityName] = Field(default_factory=dict)
     public_record_roles: list[FieldName] = Field(default_factory=list)
     required_tool_ids: Annotated[list[NonBlankText], Field(min_length=1)]
@@ -256,6 +264,22 @@ class GeneralBehaviorProposal(BusinessProposal):
                 f"Choose tool IDs from the approved catalog. Unknown: {sorted(unknown)}"
             )
         scoped = [tools[name] for name in selected]
+        visible = {
+            (tool.entity, field)
+            for tool in scoped
+            if isinstance(tool, DomainToolSpec)
+            for field in readable_fields(tool)
+        }
+        missing = sorted(
+            f"{entity}.{field}"
+            for entity, fields in self.required_read_fields.items()
+            for field in fields
+            if (entity, field) not in visible
+        )
+        if missing:
+            raise ValueError(
+                f"The selected tools cannot read these required fields: {missing}"
+            )
         entities = sorted(
             {
                 *self.records.values(),
@@ -456,7 +480,7 @@ def general_menu(world: PlanningContracts) -> dict:
                 **(
                     {
                         "entity": tool.entity,
-                        "returns": list(tool.returns.get("properties", {})),
+                        "read_fields": readable_fields(tool),
                     }
                     if isinstance(tool, DomainToolSpec)
                     else {"service": tool.service_id}

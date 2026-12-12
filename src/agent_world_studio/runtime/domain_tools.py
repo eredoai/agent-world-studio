@@ -154,7 +154,10 @@ def _register(
         filters = {name: _field_type(fields[name]) for name in definition.filter_fields}
         args = {"filters": _object_type("Filters", filters, total=False)}
         result_fields: dict[str, object] = {"records": list[row_type]}
-        description = f"Search {definition.entity} by equality filters."
+        description = (
+            f"Search {definition.entity} by equality filters. "
+            "Pass {} as filters to list all records."
+        )
         if paginate_search:
             args["limit"] = NotRequired[
                 Annotated[int, Field(ge=1, le=_MAX_SEARCH_LIMIT)]
@@ -188,6 +191,13 @@ def _register(
             description = (
                 f"Update {', '.join(changes)} on a record in {definition.entity} by ID."
             )
+
+    description += f" Returned fields: {', '.join(definition.read_fields)}."
+    for name in dict.fromkeys(
+        definition.filter_fields + definition.write_fields + definition.read_fields
+    ):
+        if isinstance(field := fields[name], ReferenceField):
+            description += f" {name} holds a record ID from {field.target}."
 
     arguments: TypeAdapter[JsonObject] = TypeAdapter(_object_type("Arguments", args))
     spec = DomainToolSpec(

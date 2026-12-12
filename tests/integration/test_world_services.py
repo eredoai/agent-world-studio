@@ -465,12 +465,15 @@ def test_world_writes_named_or_inferred_entities(
         },
         tools={
             "tools": [
-                {
-                    "id": f"{entities[0]}.get",
-                    "operation": "get",
-                    "entity": entities[0],
-                    "read_fields": ["id"],
-                },
+                *[
+                    {
+                        "id": f"{name}.get",
+                        "operation": "get",
+                        "entity": name,
+                        "read_fields": ["id", "label", *writable_fields.get(name, [])],
+                    }
+                    for name in entities
+                ],
                 *[
                     {
                         "id": f"{entity}.update",
@@ -607,6 +610,9 @@ def retail_returns_inputs(tmp_path: Path) -> tuple[Path, FixedGenerator]:
             "writable_fields": {"returns": ["handling_note"]},
         },
         tools={
+            "read_exclusions": {
+                "returns.handling_note": "Only returned after a write."
+            },
             "tools": [
                 {
                     "id": "returns.get",
@@ -628,7 +634,7 @@ def retail_returns_inputs(tmp_path: Path) -> tuple[Path, FixedGenerator]:
                     "read_fields": ["id", "handling_note"],
                     "write_fields": ["handling_note"],
                 },
-            ]
+            ],
         },
     )
     return config, generator

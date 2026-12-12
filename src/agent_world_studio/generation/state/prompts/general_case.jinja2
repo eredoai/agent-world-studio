@@ -12,6 +12,11 @@ plan.public_record_roles. For a discovery role, use public search clues. Never r
 or message IDs, the computed answer, the rubric or reference tool sequence. The instruction must make
 the expected deliverable and destination clear. If the task depends on the case clock or a reporting
 period, give the relevant calendar date or bounds.
+The private snapshot includes fields the agent cannot read. For each graded fact, establish its
+source in the request or in results available through the scoped tools. Check their return schemas.
+Do not treat a private ID binding, catalog field, policy, or routing decision as public knowledge.
+When two targets fit, include a public discriminator, ask for clarification, or accept every eligible
+target. If an exact value or a specific procedure is required, say so in the public task.
 
 Use an executable private grader:
 - checks are read-only SQLite SELECT queries. Each must return ONE row and ONE integer 1 or 0.
@@ -24,7 +29,12 @@ Use an executable private grader:
   Compute expected outcomes from relevant initial rows or observed tool results. For fresh references,
   compare the actual created record identifier to the later write. Avoid grading against a guessed ID,
   a constant that ignores the starting state, or one particular sequence of tools when alternative
-  solutions are valid.
+  solutions are valid. required_tool_ids constrain the reference demonstration. Grade the result
+  independently of the route. For example, a search returning the complete matching message can
+  provide the same evidence as a separate read by ID.
+  Test facts in free text rather than equality with the entire reference sentence. For prose only,
+  normalize_prose(text) folds case, collapses whitespace and maps Unicode hyphens to ASCII hyphens.
+  Allow equivalent units and phrasing. Compare IDs, keys and explicitly prescribed text exactly.
 - Use the semantic rubric when the agent must explain, summarize, choose, clarify or otherwise provide
   a natural-language answer in the final response to the user. The judge sees ONLY the final answer and
   the starting facts selected by evidence_sql. For a task requiring a Slack handoff, email or other write,
@@ -32,7 +42,10 @@ Use an executable private grader:
   answer judge to inspect a sent message or require the agent to repeat it in their final answer.
   Supply a precise criterion and a read-only evidence_sql SELECT returning
   named columns grounded in the initial state. Grade the requested facts/decision and allow equivalent
-  wording. The expected evidence must be independent of :answer. Use SQL alone when a state change
+  wording. Declare expected_evidence_rows from the requested scope (null without a rubric). For
+  a single target return one unambiguous row. Filter by every distinguishing clue. Do not hide
+  additional matches behind LIMIT 1 or an arbitrary sort. For a comparison, include the full
+  relevant set. The expected evidence must be independent of :answer. Use SQL alone when a state change
   fully identifies success. Validate date windows and units when they matter.
 - Declare just the permitted final mutations under updates, inserts, emails, slack_posts and slack_dms. Use exact
   seeded IDs and fields for updates, entity/count limits for insertions and real email recipients or
@@ -58,6 +71,11 @@ or Slack search operators. For answer tasks, provide the successful
 final_answer and a plausible but materially wrong wrong_answer. For state-changing tasks, wrong_actions
 must produce a plausible incorrect result. Both trajectories start in an independent copy of initial.
 For the general grader leave side_effect_actions empty and omit search_alternatives.
+For deterministic checks, supply equivalent_actions when another valid solution route or phrasing
+exists. This second positive control runs independently with the same final_answer. Try a different
+read path that supplies the same evidence or paraphrase free-text writes, retaining all requested
+facts, exact identifiers and explicit literal requirements. Omit redundant reads if possible. Use
+null for rubric-only cases or when no meaningful alternative exists.
 Use the return schema on each tool when provided. A feedback.reference_receipts entry samples the
 actual result payload from that previous reference step. Array previews contain at most one item
 and large values are shortened. Use the real fields in the tool's receipt to correct the specific

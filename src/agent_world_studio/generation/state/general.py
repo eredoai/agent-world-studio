@@ -4,10 +4,17 @@ import asyncio
 import json
 import re
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Self
 
-from pydantic import Field, JsonValue, PrivateAttr, ValidationInfo, model_validator
+from pydantic import (
+    Field,
+    JsonValue,
+    PositiveInt,
+    PrivateAttr,
+    ValidationInfo,
+    model_validator,
+)
 
 from ...artifacts import digest_json
 from ...config import WorldConfig
@@ -22,6 +29,7 @@ from ...models import (
     NonBlankText,
     ProviderToolSpec,
 )
+from ...runtime.session import WorldState
 from ...runtime.world import WorldDefinition
 from ...scenarios import (
     BundleValidationReport,
@@ -31,13 +39,15 @@ from ...scenarios import (
     ScenarioSpec,
     ScenarioValidationReport,
     TaskSpec,
+    ToolCall,
     VerifierSpec,
     WorldBackground,
 )
 from ...task_plans import RecordPresent, TaskFamilySpec, TaskPlan
 from ...verification import validate_replays
 from ...verification.judge import generator_judge
-from ...verification.queries import QUERY_FUNCTIONS
+from ...verification.queries import QUERY_FUNCTIONS, attempt_database, run_query
+from ...verification.replay import validate_equivalent_actions
 from ..progress import StageProgress
 from .applications import build_evidence
 from .case_population import (
@@ -172,11 +182,39 @@ class GeneralCase(ContractModel):
     instruction: NonBlankText
     verifier: GeneralVerifier
     solution: ReferenceSolution
+    expected_evidence_rows: PositiveInt | None
+    equivalent_actions: list[ToolCall] | None
+
+    def check_evidence(self, initial: WorldState, clock: datetime) -> None:
+        if rubric := self.verifier.rubric:
+            with attempt_database(initial, initial, []) as db:
+                facts = run_query(
+                    db, rubric.evidence_sql, clock=clock, answer="", evidence=True
+                )
+            if len(facts) != self.expected_evidence_rows:
+                raise InfeasibleScenario(
+                    f"Expected {self.expected_evidence_rows} rubric evidence rows, "
+                    f"selected {len(facts)}. Disambiguate the target using public clues."
+                )
 
     @model_validator(mode="after")
     def check_public_contract(self, info: ValidationInfo) -> Self:
         request: GeneralCaseRequest = info.context
         plan = request.plan
+        if (self.verifier.rubric is None) != (self.expected_evidence_rows is None):
+            raise ValueError(
+                "Declare the expected evidence row count only for a rubric"
+            )
+        if self.equivalent_actions is not None:
+            if (
+                not self.equivalent_actions
+                or self.equivalent_actions == self.solution.actions
+            ):
+                raise ValueError(
+                    "Provide a distinct valid sequence of equivalent actions"
+                )
+            if not self.verifier.checks:
+                raise ValueError("Equivalent actions test deterministic outcome checks")
         if self.solution.search_alternatives:
             raise ValueError("Search-thread controls belong to typed search tasks")
         public_ids = {
@@ -198,6 +236,7 @@ class GeneralCase(ContractModel):
             *self.solution.actions,
             *self.solution.wrong_actions,
             *self.solution.side_effect_actions,
+            *(self.equivalent_actions or []),
         ):
             if action.tool_id not in plan.allowed_tool_ids:
                 raise ValueError(
@@ -404,6 +443,7 @@ async def general_scenario(
 
         with progress(f"replaying the task and grade controls for {scenario_id}"):
             try:
+                case.check_evidence(initial, dataset.as_of)
                 item.validation_report = await asyncio.to_thread(
                     validate_replays,
                     world,
@@ -411,6 +451,16 @@ async def general_scenario(
                     judge=judge,
                     observe_reference=observe_reference,
                 )
+                if case.equivalent_actions is not None:
+                    await asyncio.to_thread(
+                        validate_equivalent_actions,
+                        world,
+                        item,
+                        case.equivalent_actions,
+                    )
+                    item.validation_report.evidence.append(
+                        "Equivalent actions satisfied all checks in an independent session."
+                    )
             except InfeasibleScenario as error:
                 if attempt == 3:
                     raise

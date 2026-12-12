@@ -44,14 +44,30 @@ def _properties(schema: JsonObject) -> dict:
     return properties if isinstance(properties, dict) else {}
 
 
-def _object_parameter(parameters: JsonObject, name: str) -> JsonObject:
-    schema = _properties(parameters)[name]
-    # World formats 1 and 2 publish nested argument objects in $defs.
+def _object_schema(root: JsonObject, schema: object) -> JsonObject:
+    # Search result items and legacy nested arguments may reference $defs.
     if isinstance(schema, dict) and isinstance(ref := schema.get("$ref"), str):
-        definitions = parameters.get("$defs")
+        definitions = root.get("$defs")
         if ref.startswith("#/$defs/") and isinstance(definitions, dict):
             schema = definitions.get(ref.removeprefix("#/$defs/"))
     return schema if isinstance(schema, dict) and schema.get("type") == "object" else {}
+
+
+def _object_parameter(parameters: JsonObject, name: str) -> JsonObject:
+    return _object_schema(parameters, _properties(parameters)[name])
+
+
+def readable_fields(tool: DomainToolSpec) -> list[str]:
+    """List the stored fields this operation can read without writing."""
+    inputs = _properties(tool.parameters)
+    if inputs.keys() == {"id"}:
+        return list(_properties(tool.returns))
+    if "filters" in inputs:
+        records = _properties(tool.returns).get("records")
+        if isinstance(records, dict):
+            item = _object_schema(tool.returns, records.get("items"))
+            return list(_properties(item))
+    return []
 
 
 class ToolCapabilities:

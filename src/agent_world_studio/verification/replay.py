@@ -107,6 +107,37 @@ def _play_general_actions(
                 observe_reference(action.tool_id, args, result)
 
 
+def validate_equivalent_actions(
+    world: WorldDefinition,
+    artifacts: ScenarioArtifacts,
+    actions: list[ToolCall],
+) -> None:
+    """Probe an alternative valid route during authoring, using the same final answer."""
+    with world.open_session(
+        domain_seed=artifacts.domain_rows,
+        provider_seed=artifacts.provider_seed,
+        allowed_tool_ids=artifacts.task.allowed_tool_ids,
+    ) as session:
+        initial = session.state()
+        _play_general_actions(
+            session, artifacts, actions, reference=True, observe_reference=None
+        )
+        result = verify(
+            scenario=artifacts,
+            initial=initial,
+            final=session.state(),
+            final_answer=artifacts.reference_solution.final_answer,
+            trace=session.trace,
+            judge=_saved_control_judge(artifacts),
+        )
+        if not result.score:
+            failed = [a.id for a in result.assertions if not a.passed]
+            raise InfeasibleScenario(
+                f"Equivalent positive control failed checks {failed}. "
+                "Check for unstated wording, tool sequence or target requirements."
+            )
+
+
 def validate_replays(
     world: WorldDefinition,
     artifacts: ScenarioArtifacts,
