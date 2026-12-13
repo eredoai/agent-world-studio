@@ -5,11 +5,15 @@ import json
 import os
 import re
 import select
+import signal
 import subprocess
 import sys
+from contextlib import suppress
 from functools import partial
 from itertools import count
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 from typing import Any
 
 from halo.environments.episodes.episode_scoring import EpisodeGrade
@@ -23,27 +27,56 @@ from halo.environments.rollouts.eval_runner import (
 from halo.environments.tools.definitions import NativeTool, NativeToolRegistry
 from halo.inference.openai_client import build_openai_client
 
+from .metadata import runner_metadata
+
 
 class StudioWorker:
     """One private pipe and one seeded Studio session per attempt."""
 
-    def __init__(self, command: list[str], timeout: int) -> None:
-        self.timeout = timeout
+    def __init__(
+        self, command: list[str], timeout: float, *, shared_controller: bool = False
+    ) -> None:
+        self.request_timeout = timeout if shared_controller else None
+        self.deadline = monotonic() + timeout
         self.process = subprocess.Popen(
-            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            bufsize=0,
+            start_new_session=os.name == "posix",
         )
 
-    def receive(self) -> dict:
-        if not select.select([self.process.stdout], [], [], self.timeout)[0]:
+    def _remaining(self) -> float:
+        remaining = self.deadline - monotonic()
+        if remaining <= 0:
             raise TimeoutError("Studio worker timed out")
-        line = self.process.stdout.readline()
-        if not line:
-            raise RuntimeError("Studio worker closed before sending its result")
+        return remaining
+
+    def receive(self) -> dict:
+        # Read a single outstanding reply. Readiness only guarantees one
+        # byte, so a stalled partial line must still obey the deadline.
+        reader = self.process.stdout
+        line = bytearray()
+        while not line.endswith(b"\n"):
+            if not select.select([reader], [], [], self._remaining())[0]:
+                raise TimeoutError("Studio worker timed out")
+            chunk = reader.read(65536)
+            if not chunk:
+                raise RuntimeError("Studio worker closed before sending its result")
+            line.extend(chunk)
         return json.loads(line)
 
     def request(self, **message) -> dict:
-        self.process.stdin.write(json.dumps(message) + "\n")
-        self.process.stdin.flush()
+        if self.request_timeout is not None:
+            # A single native controller serves every episode in the run.
+            self.deadline = monotonic() + self.request_timeout
+        writer = self.process.stdin
+        pending = memoryview((json.dumps(message) + "\n").encode())
+        while pending:
+            if not select.select([], [writer], [], self._remaining())[1]:
+                raise TimeoutError("Studio worker timed out")
+            written = writer.write(pending[: select.PIPE_BUF])
+            pending = pending[written:]
         return self.receive()
 
     def close(self) -> None:
@@ -51,7 +84,11 @@ class StudioWorker:
         try:
             self.process.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            self.process.kill()
+            if os.name == "posix":
+                with suppress(ProcessLookupError):
+                    os.killpg(self.process.pid, signal.SIGKILL)
+            else:
+                self.process.kill()
             self.process.wait()
         finally:
             self.process.stdout.close()
@@ -85,11 +122,18 @@ class StudioEnvironment(NativeToolUseEnvironment):
         timeout: int,
         *,
         portable_names: bool = False,
+        record_tool_names: bool = False,
     ) -> None:
         self.task = task
         self.worker_command = worker_command
         self.timeout = timeout
         self.workers: dict[int, StudioWorker] = {}
+        self._released: list[StudioWorker] = []
+        self._launch_lock = Lock()
+        self._closed = False
+        self._record_names = record_tool_names
+        self._portable_names = portable_names
+        self._canonical_ids: dict[str, str] = {}
         registry = NativeToolRegistry()
         names = (
             function_names([tool["id"] for tool in task["tools"]])
@@ -98,6 +142,10 @@ class StudioEnvironment(NativeToolUseEnvironment):
         )
         for spec in task["tools"]:
             name = names.get(spec["id"], spec["id"])
+            # NativeToolRegistry replaces an existing handler on collision.
+            if name in self._canonical_ids:
+                raise ValueError(f"Duplicate Halo tool name {name!r}")
+            self._canonical_ids[name] = spec["id"]
             registry.register(
                 NativeTool(
                     name=name,
@@ -116,10 +164,21 @@ class StudioEnvironment(NativeToolUseEnvironment):
         if prompt != self.task["instruction"]:
             raise ValueError("Halo prompt differs from the published scenario")
         trajectory = super()._reset_single(prompt, context)
-        worker = StudioWorker(self.worker_command, self.timeout)
-        self.workers[id(trajectory)] = worker
+        # Cancellation can close the environment while Halo's executor is
+        # still starting the subprocess.
+        with self._launch_lock:
+            if self._closed:
+                raise RuntimeError("Studio environment already closed")
+            worker = StudioWorker(self.worker_command, self.timeout)
+            self.workers[id(trajectory)] = worker
         if worker.receive() != {"ready": self.task["id"]}:
             raise ValueError("Unexpected Studio worker identity")
+        if self._record_names:
+            worker.request(
+                method="halo_tools",
+                portable_names=self._portable_names,
+                solver_to_canonical=self._canonical_ids,
+            )
         return trajectory
 
     def call(self, tool_id: str, /, **arguments) -> str:
@@ -144,12 +203,19 @@ class StudioEnvironment(NativeToolUseEnvironment):
         return EpisodeGrade(objective=float(score))
 
     def _release_episode(self, episode_id: int) -> None:
-        self.workers.pop(id(self._episode(episode_id))).close()
+        # Halo dispatches reset, calls and grading to threads but invokes
+        # cleanup on the event loop. Signal EOF now and reap at env.close().
+        worker = self.workers.pop(id(self._episode(episode_id)))
+        worker.process.stdin.close()
+        self._released.append(worker)
 
     def close(self) -> None:
-        for worker in self.workers.values():
+        with self._launch_lock:
+            self._closed = True
+        for worker in [*self.workers.values(), *self._released]:
             worker.close()
         self.workers.clear()
+        self._released.clear()
         super().close()
 
 
@@ -166,6 +232,7 @@ async def evaluate(request: dict) -> None:
         if request.get("report_events"):
             print("AGWS_EVENT " + json.dumps(message), flush=True)
 
+    event(method="runner", metadata=runner_metadata(rollout))
     async with build_openai_client(
         config["base_url"], os.environ.get(config["api_key_env"]) or "EMPTY"
     ) as client:
@@ -178,11 +245,15 @@ async def evaluate(request: dict) -> None:
                 config["bundle"],
                 request["bundle_revision"],
                 task["id"],
+                "--record-directory",
+                str(directory),
             ]
-            if config.get("judge") is not None:
-                command.extend(["--judge-settings", json.dumps(config["judge"])])
             env = StudioEnvironment(
-                task, command, config["max_turns"], config["timeout_seconds"]
+                task,
+                command,
+                config["max_turns"],
+                config["timeout_seconds"],
+                record_tool_names=True,
             )
             try:
                 async with asyncio.timeout(config["timeout_seconds"]):
@@ -215,7 +286,7 @@ async def evaluate(request: dict) -> None:
                     | {"score": sample["reward"]},
                 )
             finally:
-                env.close()
+                await asyncio.to_thread(env.close)
 
         async def run_with_limit(task: dict) -> None:
             async with limit:

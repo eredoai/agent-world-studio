@@ -11,10 +11,12 @@ from pathlib import Path
 from threading import Lock
 
 from halo.environments.registry import register_environment
+from halo.environments.rollout_config import RolloutConfig
 from halo.log import configure_cli_logging
 
 from . import StudioEnvironment, StudioWorker
 from .generic_env_eval import run_generic_env_eval
+from .metadata import runner_metadata
 
 
 def _environment(config: dict) -> StudioEnvironment:
@@ -40,13 +42,14 @@ def _run_task(
             str(args.dataset),
             plan["revision"],
             key,
+            "--record-directory",
+            plan["directory"],
         ]
-        if plan["judge"]:
-            worker_command.extend(["--judge-settings", plan["judge"]])
         options = {
             "task": task,
             "worker_command": worker_command,
             "timeout": args.timeout_seconds,
+            "record_tool_names": True,
         }
         trace = folder / "trajectory.jsonl"
         # One generic evaluator per task keeps its tool schema and episode local.
@@ -142,6 +145,7 @@ def main(project: Path) -> None:
             StudioWorker(
                 [python, "-m", "agent_world_studio.evaluation.halo_native"],
                 timeout=max(60, args.timeout_seconds),
+                shared_controller=True,
             )
         ) as controller,
     ):
@@ -155,6 +159,7 @@ def main(project: Path) -> None:
             with lock:
                 controller.request(**request)
 
+        event(method="runner", metadata=runner_metadata(RolloutConfig()))
         run = partial(_run_task, args=args, plan=plan, python=python, event=event)
         with ThreadPoolExecutor(max_workers=args.max_workers) as pool:
             list(pool.map(run, plan["tasks"]))

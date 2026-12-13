@@ -173,6 +173,13 @@ def check_native_halo() -> None:
         assert trace["stats"]["tool_calls"] == len(case.reference_solution.actions)
         assert (run / "progress" / f"{key}.start.json").is_file()
         assert (run / "progress" / f"{key}.grade.json").is_file()
+        names = json.loads(
+            (run / "private" / "halo_tools" / f"{key}.json").read_bytes()
+        )
+        assert names["portable_names"] is True
+        assert names["solver_to_canonical"] == {
+            name.replace(".", "__"): name for name in case.task.allowed_tool_ids
+        }
     print(
         f"{key} scored 1 with {len(episode['assertions'])} matching assertions through both native Halo and the launcher"
     )
