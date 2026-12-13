@@ -6,8 +6,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, Self
 
-from pydantic import AwareDatetime, PrivateAttr, ValidationInfo, model_validator
+from pydantic import AwareDatetime, Field, PrivateAttr, ValidationInfo, model_validator
 
+from ...chronology import BusinessEvent, EventClaim
 from ...models import ContractModel, DomainModel, JsonObject, NonBlankText, ScaleSpec
 from ...runtime.domain_store import DomainRows, create_domain_store
 from ...runtime.seeds import stable_id
@@ -18,6 +19,8 @@ from ...scenarios import (
     SlackChannelName,
     WorldBackground,
 )
+from .history import HistoryBindings
+from .message_records import MessageRecords
 
 
 @dataclass(frozen=True)
@@ -89,6 +92,7 @@ class CommunicationDraft(ContractModel):
     sender: ParticipantEmail
     recipient: ParticipantEmail
     thread: NonBlankText
+    claims: list[EventClaim] = Field(default_factory=list)
     channel: SlackChannelName | None = None
     subject: NonBlankText
     text: NonBlankText
@@ -98,6 +102,7 @@ class CompanyData(ContractModel):
     customers: list[PersonDraft]
     employees: list[PersonDraft]
     records: dict[str, dict[NonBlankText, JsonObject]]
+    business_events: list[BusinessEvent] = Field(default_factory=list)
     events: list[CommunicationDraft]
     _background: WorldBackground = PrivateAttr()
 
@@ -126,14 +131,16 @@ class CompanyData(ContractModel):
                     email=draft.email,
                 )
 
-        rows = self._rows(request, people)
-        events = self._events(request, people)
+        rows, ids = self._rows(request, people)
+        history = HistoryBindings(request.revision, ids, self.business_events)
+        events = self._events(request, people, ids, history)
         background = WorldBackground(
             format_version=2,
             world_revision=request.revision,
             as_of=request.as_of,
             customers=list(people["customers"].values()),
             employees=list(people["employees"].values()),
+            business_events=history.events,
             events=events,
             domain_rows=rows,
         )
@@ -148,7 +155,7 @@ class CompanyData(ContractModel):
         self,
         request: CompanyDataRequest,
         people: Mapping[str, dict[str, BackgroundPerson]],
-    ) -> DomainRows:
+    ) -> tuple[DomainRows, dict[str, dict[str, str]]]:
         entities = request.domain.entities
         if self.records.keys() != entities.keys():
             raise ValueError(f"Supply record tables for exactly {sorted(entities)}")
@@ -201,19 +208,23 @@ class CompanyData(ContractModel):
                             )
                         row[name] = ids[spec.target][ref]
                 rows[table].append({"id": ids[table][key], **row})
-        return rows
+        return rows, ids
 
     def _events(
         self,
         request: CompanyDataRequest,
         people: Mapping[str, dict[str, BackgroundPerson]],
+        ids: dict[str, dict[str, str]],
+        history: HistoryBindings,
     ) -> list[HistoricalEvent]:
         count = request.scale.events or 0
         if len(self.events) != count:
             raise ValueError(f"Supply exactly {count} shared communications")
         customers = {p.email: p.id for p in people["customers"].values()}
         employees = {p.email: p.id for p in people["employees"].values()}
+        records = MessageRecords(ids)
         events = []
+        roots = {}
         named_channels = {
             event.thread: event.channel
             for event in self.events
@@ -229,9 +240,13 @@ class CompanyData(ContractModel):
                     f"Communication {index} has an unavailable app or out-of-window time"
                 )
             parties = (draft.sender, draft.recipient)
+            message_id = stable_id(request.revision, f"communication/{index}")
+            thread = (draft.app, draft.thread)
             events.append(
                 HistoricalEvent(
-                    id=stable_id(request.revision, f"communication/{index}"),
+                    id=message_id,
+                    claims=history.claims(draft.claims),
+                    parent_id=roots.get(thread),
                     at=at,
                     app=draft.app,
                     customer_id=next(
@@ -251,8 +266,9 @@ class CompanyData(ContractModel):
                         if draft.app == "slack"
                         else None
                     ),
-                    subject=draft.subject,
-                    text=draft.text,
+                    subject=records.render(draft.subject),
+                    text=records.render(draft.text),
                 )
             )
+            roots.setdefault(thread, message_id)
         return sorted(events, key=lambda e: e.at)

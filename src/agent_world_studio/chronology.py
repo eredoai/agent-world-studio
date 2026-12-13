@@ -3,7 +3,7 @@
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 
-from pydantic import ConfigDict, Field
+from pydantic import AwareDatetime, ConfigDict, Field
 
 from .models import (
     ContractModel,
@@ -151,3 +151,110 @@ def check_chronology(
                 )
             )
     return observations
+
+
+class BusinessEvent(ContractModel):
+    """A recorded occurrence or a scheduled instant for one durable business row."""
+
+    id: NonBlankText
+    entity: EntityName
+    record_id: NonBlankText
+    kind: Slug
+    at: AwareDatetime
+    actor: NonBlankText
+    prerequisites: list[NonBlankText] = Field(default_factory=list)
+
+
+class EventClaim(ContractModel):
+    """What a message asserts about a record, separate from its prose."""
+
+    kind: Literal["allegation", "confirmation", "reminder", "overdue"]
+    entity: EntityName
+    record_id: NonBlankText
+    event_type: Slug
+    event_id: NonBlankText | None = None
+
+
+_REQUIRED_PREDECESSOR = {
+    "cancellation_fee_capture": "cancellation",
+    "settlement": "approval",
+}
+_SCHEDULED = {"scheduled_pickup", "deadline"}
+
+
+def check_business_events(
+    events: list[BusinessEvent],
+    rows: DomainRows,
+    clock: datetime,
+    *,
+    shared: dict[str, BusinessEvent] | None = None,
+) -> dict[str, BusinessEvent]:
+    """Check new events against the already validated history and the merged rows."""
+    known = dict(shared or {})
+    records = {(table, row["id"]) for table, group in rows.items() for row in group}
+    for event in sorted(events, key=lambda e: e.at):
+        identity = (event.entity, event.record_id)
+        label = f"{event.kind} {event.id} on {event.entity}[{event.record_id}] at {event.at.isoformat()}"
+        if event.id in known:
+            raise ChronologyViolation(f"Duplicate business event ID in {label}")
+        if identity not in records:
+            raise ChronologyViolation(f"Missing business record for {label}")
+        if event.at > clock and event.kind not in _SCHEDULED:
+            raise ChronologyViolation(
+                f"{label} is after the saved clock {clock.isoformat()}"
+            )
+        preceding = set()
+        for key in event.prerequisites:
+            parent = known.get(key)
+            if parent is None or parent.at >= event.at:
+                raise ChronologyViolation(f"{label} requires earlier event {key}")
+            if (parent.entity, parent.record_id) == identity:
+                preceding.add(parent.kind)
+        required = _REQUIRED_PREDECESSOR.get(event.kind)
+        if required and required not in preceding:
+            raise ChronologyViolation(
+                f"{label} requires earlier {required} on the same record"
+            )
+        known[event.id] = event
+    return known
+
+
+def check_claims(
+    message_id: str,
+    at: datetime,
+    claims: list[EventClaim],
+    events: dict[str, BusinessEvent],
+    rows: DomainRows,
+) -> None:
+    for claim in claims:
+        label = (
+            f"Message {message_id} at {at.isoformat()} — {claim.kind} of "
+            f"{claim.event_type} on {claim.entity}[{claim.record_id}]"
+        )
+        if claim.kind == "allegation" and claim.event_id is None:
+            if not any(
+                row["id"] == claim.record_id for row in rows.get(claim.entity, [])
+            ):
+                raise ChronologyViolation(f"{label} references a missing record")
+            continue
+        event = events.get(claim.event_id)
+        if event is None:
+            raise ChronologyViolation(
+                f"{label} lacks a timestamped business event ({claim.event_id})"
+            )
+        if (event.entity, event.record_id, event.kind) != (
+            claim.entity,
+            claim.record_id,
+            claim.event_type,
+        ):
+            raise ChronologyViolation(f"{label} disagrees with event {event.id}")
+        if claim.kind == "reminder":
+            valid = event.kind in _SCHEDULED and at < event.at
+        elif claim.kind == "overdue":
+            valid = event.kind == "deadline" and at > event.at
+        else:
+            valid = at >= event.at
+        if not valid:
+            raise ChronologyViolation(
+                f"{label} conflicts with event {event.id} at {event.at.isoformat()}"
+            )

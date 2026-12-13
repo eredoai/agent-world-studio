@@ -6,6 +6,7 @@ from email.errors import HeaderParseError
 from email.headerregistry import Address
 from typing import NamedTuple
 
+from ...message_state import MAILBOX, message_fields
 from ...models import DomainModel, JsonObject, ServicesSpec
 from ...runtime.session import WorldSession
 from ...scenarios import InfeasibleScenario, ToolCall, WorldBackground
@@ -29,7 +30,7 @@ class _Email(NamedTuple):
     text: str
     date: str
     thread_id: str
-    recipient: str = "dispatch@example.test"
+    recipient: str = MAILBOX
 
 
 class _Message(NamedTuple):
@@ -98,9 +99,7 @@ def build_evidence(
     channels = []
     messages = []
     roles = {}
-    users = [
-        {"id": "UDISPATCH", "name": "Dispatcher", "email": "dispatch@example.test"}
-    ]
+    users = [{"id": "UDISPATCH", "name": "Dispatcher", "email": MAILBOX}]
     anchor = clock or scenario_time(seed, historical_days)
     start = anchor - timedelta(minutes=max(30, len(requirements) + 1))
     timestamp = start.replace(tzinfo=None).isoformat()
@@ -225,7 +224,7 @@ def build_evidence(
                         event.text,
                         at,
                         event.thread_id or stable_id(event.id, "thread"),
-                        event.recipient or "dispatch@example.test",
+                        event.recipient or MAILBOX,
                     )
                 )
             elif event.app == "slack":
@@ -319,6 +318,8 @@ def build_evidence(
                     for m in messages
                 ],
             }
+        for message, fields in message_fields(result):
+            message.update(fields)
     elif provider == "env0":
         if gmail:
             result["gmail"] = {
@@ -326,7 +327,7 @@ def build_evidence(
                     "default": {
                         "user": {
                             "id": "default",
-                            "email": "dispatch@example.test",
+                            "email": MAILBOX,
                             "displayName": "Dispatcher",
                         },
                         "threads": [

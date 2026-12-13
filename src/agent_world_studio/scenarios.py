@@ -11,7 +11,14 @@ from pydantic import (
     model_validator,
 )
 
-from .chronology import ChronologyRule, ChronologyObservation
+from .chronology import (
+    BusinessEvent,
+    ChronologyRule,
+    ChronologyObservation,
+    EventClaim,
+    check_business_events,
+    check_claims,
+)
 from .general_tasks import GeneralVerifier
 
 from .models import (
@@ -54,6 +61,8 @@ class HistoricalEvent(ContractModel):
     employee_id: str | None
     subject: NonBlankText
     text: NonBlankText
+    claims: list[EventClaim] = Field(default_factory=list, exclude_if=lambda v: not v)
+    parent_id: NonBlankText | None = Field(default=None, exclude_if=lambda v: v is None)
     sender: ParticipantEmail | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
@@ -67,6 +76,8 @@ class HistoricalEvent(ContractModel):
 
     @model_validator(mode="after")
     def check_communication(self) -> Self:
+        if "[[record:" in self.subject or "[[record:" in self.text:
+            raise ValueError(f"Unresolved record placeholder on message {self.id}")
         if self.channel and (self.app != "slack" or not self.thread_id):
             raise ValueError("A named channel requires a threaded Slack communication")
         participants = (self.sender, self.recipient, self.thread_id)
@@ -80,6 +91,17 @@ class HistoricalEvent(ContractModel):
         return self
 
 
+class CaseHistory(ContractModel):
+    business_events: list[BusinessEvent]
+    messages: list[HistoricalEvent]
+
+    @property
+    def has_links(self) -> bool:
+        return bool(self.business_events) or any(
+            m.claims or m.parent_id for m in self.messages
+        )
+
+
 class WorldBackground(ContractModel):
     kind: Literal["world_background"] = "world_background"
     format_version: Literal[1, 2] = 1
@@ -89,6 +111,9 @@ class WorldBackground(ContractModel):
     employees: list[BackgroundPerson]
     events: list[HistoricalEvent]
     domain_rows: DomainRows
+    business_events: list[BusinessEvent] = Field(
+        default_factory=list, exclude_if=lambda v: not v
+    )
 
     @model_validator(mode="after")
     def check_history(self) -> Self:
@@ -96,8 +121,6 @@ class WorldBackground(ContractModel):
         employees = {p.id for p in self.employees}
         if len(customers | employees) != len(self.customers) + len(self.employees):
             raise ValueError("Background people must have distinct IDs")
-        if len({event.id for event in self.events}) != len(self.events):
-            raise ValueError("Duplicate background event IDs")
         for entity, rows in self.domain_rows.items():
             ids = {
                 key
@@ -108,10 +131,51 @@ class WorldBackground(ContractModel):
                 raise ValueError(
                     f"Background rows in {entity} require unique nonblank IDs"
                 )
+        self._check_messages(self.business_events, self.events, self.domain_rows)
+        return self
+
+    def check_additions(self, history: CaseHistory, rows: DomainRows) -> None:
+        """Check case-specific facts against this validated shared population."""
+        self._check_messages(
+            history.business_events, history.messages, rows, shared=True
+        )
+
+    def _check_messages(
+        self,
+        events: list[BusinessEvent],
+        additions: list[HistoricalEvent],
+        rows: DomainRows,
+        *,
+        shared: bool = False,
+    ) -> None:
+        customers = {p.id for p in self.customers}
+        employees = {p.id for p in self.employees}
         staff = {p.email for p in self.employees} | {"dispatch@example.test"}
-        slack_times = set()
-        thread_channels = {}
-        for event in self.events:
+        business = check_business_events(
+            events,
+            rows,
+            self.as_of,
+            shared={e.id: e for e in self.business_events} if shared else None,
+        )
+        previous = self.events if shared else []
+        messages = {e.id: e for e in [*previous, *additions]}
+        if len(messages) != len(previous) + len(additions):
+            raise ValueError("Duplicate background event IDs")
+        slack_times = {e.at for e in previous if e.app == "slack"}
+        thread_channels = {e.thread_id: e.channel for e in previous if e.app == "slack"}
+        for event in additions:
+            if event.parent_id:
+                parent = messages.get(event.parent_id)
+                if (
+                    parent is None
+                    or not parent.thread_id
+                    or (parent.thread_id, parent.app) != (event.thread_id, event.app)
+                    or parent.at >= event.at
+                ):
+                    raise ValueError(
+                        f"Message {event.id} requires earlier parent {event.parent_id} in the same thread"
+                    )
+            check_claims(event.id, event.at, event.claims, business, rows)
             if (
                 event.at > self.as_of
                 or (self.format_version == 2 and not event.sender)
@@ -139,7 +203,6 @@ class WorldBackground(ContractModel):
                     raise ValueError(
                         "All messages in a Slack thread must use the same channel"
                     )
-        return self
 
 
 class RealizedBranch(ContractModel):

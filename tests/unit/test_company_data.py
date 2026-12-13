@@ -1,3 +1,4 @@
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -8,7 +9,13 @@ from agent_world_studio.generation.state.company_data import (
     CompanyData,
     CompanyDataRequest,
 )
-from agent_world_studio.models import DomainModel, ScaleSpec, ServiceSpec, ServicesSpec
+from agent_world_studio.models import (
+    DomainModel,
+    ResolvedProviderConfig,
+    ScaleSpec,
+    ServiceSpec,
+    ServicesSpec,
+)
 
 
 @pytest.fixture
@@ -191,3 +198,178 @@ def test_reusing_company_data_checks_the_world_contract(
             baseline.domain_rows["quotes"][0]["buyer"] = "missing"
     with pytest.raises(ValueError):
         request_data.validate_saved(baseline)
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ("Review sc07/ar02.", "Unresolved local record key 'sc07'"),
+        ("[[record:quotes:missing]]", "Unknown record placeholder"),
+        ("[[record:mara]]", "Ambiguous record placeholder"),
+        ("[[record:quotes:sc07]", "complete"),
+    ],
+)
+def test_shared_message_rejects_unresolved_record_keys(
+    proposal, request_data, text, reason
+):
+    proposal["records"]["quotes"] = {
+        "sc07": {"buyer": "mara", "seats": 25},
+        "mara": {"buyer": "mara", "seats": 30},
+    }
+    proposal["events"][0]["text"] = text
+    with pytest.raises(ValidationError, match=reason):
+        CompanyData.model_validate(proposal, context=request_data)
+
+
+@pytest.mark.provider
+def test_shared_record_placeholders_are_readable_through_mail_and_slack(
+    proposal, request_data
+):
+    pytest.importorskip("automationbench")
+    from agent_world_studio.app_providers import get_provider
+
+    proposal["records"]["quotes"]["sc07"] = {"buyer": "mara", "seats": 50}
+    proposal["events"][0]["subject"] = "Berlin quote [[record:quotes:sc07]]"
+    proposal["events"][0]["text"] = "Mara [[record:contacts:mara]] · EXT-sc07"
+    proposal["events"][2]["text"] = "Review [[record:quotes:sc07]] for Berlin."
+    background = CompanyData.model_validate(proposal, context=request_data).background
+    quote = background.domain_rows["quotes"][1]
+    provider = get_provider("automationbench")
+    services = ServicesSpec(
+        services=[
+            ServiceSpec(
+                id=app, category=app, app=app, provider=provider.id, purpose=app
+            )
+            for app in sorted(request_data.apps)
+        ]
+    )
+    seed, _ = build_evidence(
+        provider.id, services, [], {}, {}, "case", background=background
+    )
+    config = ResolvedProviderConfig(provider=provider.id, version=provider.version)
+    with closing(provider.create(config, services.services, seed)) as session:
+        email = session.execute(
+            "gmail_get_email_by_id", {"message_id": background.events[0].id}
+        )
+        assert email.success
+        message = email.payload["message"]
+        assert message["subject"] == f"Berlin quote {quote['id']}"
+        assert message["body_plain"] == f"Mara {quote['buyer']} · EXT-sc07"
+        history = session.execute(
+            "slack_get_channel_messages",
+            {"channel": seed["slack"]["messages"][0]["channel_id"]},
+        )
+        assert history.success
+        assert f"Review {quote['id']} for Berlin." in {
+            post["text"] for post in history.payload["messages"]
+        }
+
+
+def test_advance_booking_claims_are_checked_against_capture_not_pickup():
+    from agent_world_studio.scenarios import WorldBackground
+
+    request = CompanyDataRequest(
+        "b" * 64,
+        DomainModel.model_validate(
+            {
+                "entities": {
+                    "trips": {
+                        "fields": {
+                            "receipt": {"type": "string", "required": True},
+                            "pickup_time": {"type": "string", "required": True},
+                        }
+                    }
+                }
+            }
+        ),
+        ScaleSpec(customers=0, employees=0, events=2),
+        {"gmail"},
+        datetime(2025, 2, 1, tzinfo=UTC),
+        datetime(2025, 4, 10, tzinfo=UTC),
+    )
+    trip = {"entity": "trips", "record_id": "booking"}
+    charge = {**trip, "event_type": "cancellation_fee_capture"}
+    pickup = "2025-04-09T16:20:00Z"
+    message = {"app": "gmail", "thread": "dispute", "subject": "LR-5584"}
+    rider, staff = "rider@example.test", "dispatch@example.test"
+    data = {
+        "customers": [],
+        "employees": [],
+        "records": {
+            "trips": {"booking": {"receipt": "LR-5584", "pickup_time": pickup}}
+        },
+        "business_events": [
+            {
+                **trip,
+                "id": "cancel",
+                "kind": "cancellation",
+                "at": "2025-02-28T21:00:00Z",
+                "actor": "driver",
+            },
+            {
+                **trip,
+                "id": "charge",
+                "kind": "cancellation_fee_capture",
+                "at": "2025-03-01T00:10:00+03:00",
+                "actor": "billing",
+                "prerequisites": ["cancel"],
+            },
+            {
+                **trip,
+                "id": "pickup",
+                "kind": "scheduled_pickup",
+                "at": pickup,
+                "actor": "dispatch",
+            },
+        ],
+        "events": [
+            {
+                **message,
+                "at": "2025-03-01T10:00:00Z",
+                "sender": rider,
+                "recipient": staff,
+                "text": "I dispute the fee.",
+                "claims": [{**charge, "kind": "allegation"}],
+            },
+            {
+                **message,
+                "at": "2025-03-01T11:00:00Z",
+                "sender": staff,
+                "recipient": rider,
+                "text": "The fee was captured for your April booking.",
+                "claims": [{**charge, "kind": "confirmation", "event_id": "charge"}],
+            },
+        ],
+    }
+    background = CompanyData.model_validate(data, context=request).background
+    saved = WorldBackground.model_validate_json(background.model_dump_json())
+    complaint, reply = saved.events
+    assert reply.parent_id == complaint.id
+    assert reply.claims[0].record_id == saved.domain_rows["trips"][0]["id"]
+    assert reply.claims[0].event_id == saved.business_events[1].id != "charge"
+    assert saved.business_events[1].at == datetime(2025, 2, 28, 21, 10, tzinfo=UTC)
+
+    saved.business_events[1].at = datetime(2025, 4, 1, tzinfo=UTC)
+    with pytest.raises(ValidationError, match="confirmation.*conflicts.*2025-04-01"):
+        WorldBackground.model_validate_json(saved.model_dump_json())
+    data["business_events"][1]["at"] = "2025-04-01T00:00:00Z"
+    with pytest.raises(ValidationError, match="confirmation.*conflicts"):
+        CompanyData.model_validate(data, context=request)
+    data["business_events"].pop(1)
+    with pytest.raises(ValidationError, match="lacks a timestamped business event"):
+        CompanyData.model_validate(data, context=request)
+    data["events"][1].update(
+        text="Your scheduled pickup is in April.",
+        claims=[
+            {
+                **trip,
+                "event_type": "scheduled_pickup",
+                "kind": "reminder",
+                "event_id": "pickup",
+            }
+        ],
+    )
+    CompanyData.model_validate(data, context=request)
+    data["events"][1]["at"] = "2025-03-01T09:59:59Z"
+    with pytest.raises(ValidationError, match="earlier parent"):
+        CompanyData.model_validate(data, context=request)

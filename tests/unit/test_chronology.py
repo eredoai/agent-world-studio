@@ -101,3 +101,49 @@ def test_timestamp_rule_compares_utc_calendar_days(overdue_rule):
         row["due_date"] = value
         with pytest.raises(ChronologyViolation, match="timezone-aware"):
             check_chronology([rule], clock, rows, "env0", {})
+
+
+def test_overdue_and_settlement_use_actual_instants_and_record_scope():
+    from agent_world_studio.chronology import (
+        BusinessEvent,
+        EventClaim,
+        check_business_events,
+        check_claims,
+    )
+
+    rows = {"requests": [{"id": "A"}, {"id": "B"}]}
+    clock = datetime(2025, 4, 1, tzinfo=UTC)
+    record = {"entity": "requests", "record_id": "A"}
+    deadline = BusinessEvent(
+        **record,
+        id="due",
+        actor="support",
+        kind="deadline",
+        at="2025-04-01T00:00:00+03:00",
+    )
+    claim = EventClaim(**record, kind="overdue", event_type="deadline", event_id="due")
+    events = check_business_events([deadline], rows, clock)
+    with pytest.raises(ChronologyViolation, match="overdue"):
+        check_claims("notice", deadline.at, [claim], events, rows)
+    check_claims(
+        "notice", datetime(2025, 3, 31, 21, 1, tzinfo=UTC), [claim], events, rows
+    )
+    approved = BusinessEvent(
+        **record,
+        id="approved",
+        kind="approval",
+        actor="billing",
+        at="2025-03-31T20:00:00Z",
+    )
+    settled = BusinessEvent(
+        **record,
+        id="settled",
+        kind="settlement",
+        actor="billing",
+        at=clock,
+        prerequisites=["approved"],
+    )
+    check_business_events([approved, settled], rows, clock)
+    approved.record_id = "B"
+    with pytest.raises(ChronologyViolation, match="approval on the same record"):
+        check_business_events([approved, settled], rows, clock)

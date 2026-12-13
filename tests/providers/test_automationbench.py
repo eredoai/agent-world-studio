@@ -57,6 +57,110 @@ def _call(session: ProviderSession, tool: str, args: JsonObject) -> JsonObject:
     return result.payload
 
 
+@pytest.fixture
+def communication_session(provider, config, services):
+    from agent_world_studio.generation.state.applications import build_evidence
+    from agent_world_studio.models import ServicesSpec
+    from agent_world_studio.scenarios import (
+        BackgroundPerson,
+        HistoricalEvent,
+        WorldBackground,
+    )
+
+    owner = "dispatch@example.test"
+    staff = "lee@example.test"
+    history = [
+        ("gmail", "question", CONTACT_EMAIL, owner, "shipping"),
+        ("gmail", "answer", owner, CONTACT_EMAIL, "shipping"),
+        ("gmail", "followup", CONTACT_EMAIL, owner, "shipping"),
+        ("gmail", "notice", owner, staff, "dispatch"),
+        ("gmail", "archive", staff, CONTACT_EMAIL, "coordination"),
+        ("slack", "dispatch", staff, owner, "shipping"),
+        ("slack", "first reply", owner, staff, "shipping"),
+        ("slack", "other topic", owner, staff, "ops"),
+        ("slack", "second reply", staff, owner, "shipping"),
+    ]
+    background = WorldBackground(
+        format_version=2,
+        world_revision="a" * 64,
+        as_of="2025-04-10T11:00:00Z",
+        customers=[],
+        employees=[
+            BackgroundPerson(id="ULEE", first_name="Lee", last_name="Park", email=staff)
+        ],
+        domain_rows={},
+        events=[
+            HistoricalEvent(
+                id=f"msg{index}",
+                app=app,
+                sender=sender,
+                recipient=recipient,
+                thread_id=thread,
+                channel="operations" if app == "slack" else None,
+                at=f"2025-04-10T10:0{index}:00Z",
+                subject=thread,
+                text=text,
+                employee_id=None,
+                customer_id=None,
+            )
+            for index, (app, text, sender, recipient, thread) in enumerate(history)
+        ],
+    )
+    seed, _ = build_evidence(
+        provider.id,
+        ServicesSpec(services=services),
+        [],
+        {},
+        {},
+        "mailbox",
+        background=background,
+        clock=background.as_of,
+    )
+    with closing(provider.create(config, services, seed)) as session:
+        yield session
+
+
+def test_dispatch_mailbox_distinguishes_answered_and_new_mail(communication_session):
+    def search(query):
+        messages = _call(communication_session, "gmail_list_emails", {"query": query})[
+            "messages"
+        ]
+        return {m["body_plain"] for m in messages}
+
+    assert search("label:INBOX is:read") == {"question"}
+    assert search("label:SENT is:read") == {"answer", "notice"}
+    assert search("label:UNREAD") == search("is:unread") == {"followup"}
+    assert search("label:INBOX") == {"question", "followup"}
+    assert search("is:read") == {"question", "answer", "notice", "archive"}
+
+
+def test_slack_history_exposes_seeded_replies_and_reset(communication_session):
+    def history():
+        messages = _call(
+            communication_session,
+            "slack_list_channel_messages",
+            {"channel": "operations"},
+        )["messages"]
+        return {m["text"]: m for m in messages}
+
+    parents = history()
+    assert set(parents) == {"dispatch", "other topic"}
+    assert parents["other topic"].get("reply_count", 0) == 0
+    parent = parents["dispatch"]
+    assert parent["reply_count"] == 2
+    thread = {"channel": parent["channel"], "thread_ts": parent["ts"]}
+    replies = _call(communication_session, "slack_get_thread_replies", thread)[
+        "messages"
+    ]
+    assert [m["text"] for m in replies] == ["first reply", "second reply"]
+    _call(
+        communication_session, "slack_send_channel_message", thread | {"text": "Done"}
+    )
+    assert history()["dispatch"]["reply_count"] == 3
+    communication_session.reset()
+    assert history() == parents
+
+
 def test_discovers_apps_and_native_contracts(provider: AppProvider) -> None:
     apps = {app.app_id: app for app in provider.list_apps()}
     assert {"gmail", "slack", "hubspot", "google_drive", "google_sheets"} <= apps.keys()
