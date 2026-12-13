@@ -155,9 +155,6 @@ class ScenarioSettings(ContractModel):
 
 
 class GenerationSettings(GenerationConfig):
-    budget_file: Path | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
     # Task sampling and scenario materialization consume this seed.
     seed: StrictInt = 42
 

@@ -8,10 +8,8 @@ from random import Random
 
 from ...artifacts import check_new_output, write_json
 from ...config import TaskSettings, WorldConfig, parse_workflow_config
-from ...llm.budget import model_client
 from ...llm.client import (
     InvalidModelResponse,
-    OpenAICompatibleGenerator,
     StructuredGenerator,
 )
 from ...llm.rendering import render_prompt
@@ -20,6 +18,7 @@ from ...runtime.world import load_world
 from ...task_plans import TaskFamilySpec, TaskPlan, TaskPlanReport, TaskPlans
 from .. import gather_batch
 from ..progress import StageProgress, generation_stage
+from ..usage import generation_client
 from .capabilities import PlanningContracts, family_capabilities
 from .choices import FamilyMenu
 from .coverage import check_coverage, check_new_workflow, plan_structure, summarize
@@ -254,8 +253,6 @@ async def generate_tasks(
         config_path = Path(config)
         workflow = parse_workflow_config(config_path.read_bytes())
         settings = workflow.world_config()
-        if generator is not None and settings.generation.budget_file:
-            raise ValueError("Cannot enforce a spending budget with a custom generator")
         layout = workflow.layout(config_path)
         source = Path(world_path) if world_path is not None else layout.world
         with progress("loading the world for task planning"):
@@ -276,27 +273,15 @@ async def generate_tasks(
         try:
             write_json(output / "validation_report.json", report)
             contracts = PlanningContracts.from_world(world)
-            if generator is None:
-                async with model_client(
-                    settings.generation.budget_file, "generation"
-                ) as client:
-                    summary.counts = await _generate(
-                        contracts,
-                        settings,
-                        output,
-                        model,
-                        OpenAICompatibleGenerator(client),
-                        report,
-                        progress,
-                        config_path.parent,
-                    )
-            else:
+            async with generation_client(
+                generator, output, "task_plans", summary
+            ) as client:
                 summary.counts = await _generate(
                     contracts,
                     settings,
                     output,
                     model,
-                    generator,
+                    client,
                     report,
                     progress,
                     config_path.parent,

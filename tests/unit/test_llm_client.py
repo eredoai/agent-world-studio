@@ -337,3 +337,105 @@ def test_generation_checks_transport_before_sending_key(model_settings, url, all
         with pytest.raises(ValueError, match="requires HTTPS"):
             asyncio.run(generate())
         assert requests == []
+
+
+def test_report_counts_repairs_and_retries_without_changing_requests(model_settings):
+    import httpx
+    from agent_world_studio.llm.client import OpenAICompatibleGenerator
+    from agent_world_studio.llm.usage import Usage
+    from agent_world_studio.models import ScaleSpec
+
+    usage = Usage()
+    calls = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        assert "max_tokens" not in body and "max_completion_tokens" not in body
+        calls.append(body)
+        if len(calls) == 1:
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "0"},
+                json={
+                    "usage": {"cost": 0, "prompt_tokens": 0, "completion_tokens": 0},
+                },
+            )
+        content = "invalid" if len(calls) == 2 else "{}"
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": content}}],
+                "usage": {"cost": "0.005", "prompt_tokens": 8, "completion_tokens": 2},
+            },
+        )
+
+    async def generate():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            return await OpenAICompatibleGenerator(
+                client, record_usage=usage.record
+            ).generate(
+                system_prompt="Author",
+                user_prompt="Generate",
+                response_model=ScaleSpec,
+                settings=model_settings,
+            )
+
+    assert asyncio.run(generate()) == ScaleSpec()
+    assert usage.calls == len(calls) == 3
+    assert usage.prompt_tokens == 16
+    assert usage.completion_tokens == 4
+    assert usage.average_cost(1) == "0.010"
+
+
+@pytest.mark.parametrize("metadata", [None, {}, {"cost": "NaN"}, {"cost": -1}])
+def test_missing_or_invalid_pricing_keeps_generation_available(
+    model_settings, metadata
+):
+    import httpx
+    from agent_world_studio.llm.client import OpenAICompatibleGenerator
+    from agent_world_studio.llm.usage import Usage
+    from agent_world_studio.models import ScaleSpec
+
+    usage = Usage()
+
+    def respond(request):
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "{}"}}], "usage": metadata}
+        )
+
+    async def generate():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            generator = OpenAICompatibleGenerator(client, record_usage=usage.record)
+            for _ in range(2):
+                assert (
+                    await generator.generate(
+                        system_prompt="Author",
+                        user_prompt="Generate",
+                        response_model=ScaleSpec,
+                        settings=model_settings,
+                    )
+                    == ScaleSpec()
+                )
+
+    asyncio.run(generate())
+    assert usage.calls == 2
+    assert usage.cost_usd is None
+    assert usage.average_cost(2) is None
+
+
+def test_total_only_usage_survives_aggregation_without_inventing_a_breakdown():
+    from agent_world_studio.llm.usage import Usage
+
+    usage = Usage()
+    usage.record({"total_tokens": 15, "cost": 0})
+    usage.record({"prompt_tokens": 8, "completion_tokens": 2})
+    restored = Usage.model_validate_json(usage.model_dump_json())
+    assert restored.total_tokens == 25
+    assert (
+        restored.prompt_tokens
+        is restored.completion_tokens
+        is restored.cost_usd
+        is None
+    )
+    restored.record(None)
+    assert restored.total_tokens is None

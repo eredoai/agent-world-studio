@@ -14,6 +14,7 @@ from ..pipeline import generate_world
 from .progress import StageProgress
 from .state import generate_scenarios
 from .tasks import generate_tasks
+from .usage import generation_report
 
 
 def generate(
@@ -50,7 +51,7 @@ def generate(
             fields["tasks"]["behavior_catalog"] = catalog_copy.name
             config_text = tomli_w.dumps(fields)
         write_text(snapshot, config_text)
-        with asyncio.Runner() as runner:
+        with generation_report(run / "usage.json"), asyncio.Runner() as runner:
             world = runner.run(
                 generate_world(
                     config=snapshot,

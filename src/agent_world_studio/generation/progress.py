@@ -8,11 +8,14 @@ from threading import Event, Lock, Thread
 from time import monotonic
 from typing import TextIO
 
+from ..llm.usage import Usage
+
 type StageProgress = Callable[[str], AbstractContextManager[object]]
 
 
 @dataclass
 class StageSummary:
+    usage: Usage | None = None
     counts: dict[str, int] = field(default_factory=dict)
 
 
@@ -43,6 +46,24 @@ def console_progress(stream: TextIO) -> Iterator[StageProgress]:
         redirect_stderr=False,
         disable=not interactive,
     )
+    total = Usage()
+    stages = 0
+
+    def usage_line(usage: Usage) -> Text:
+        tokens = (
+            f"{usage.total_tokens:,}"
+            if usage.total_tokens is not None
+            else "Not reported"
+        )
+        cost = f"${usage.cost_usd:f}" if usage.cost_usd is not None else "Not reported"
+        return Text.assemble(
+            "Tokens: ",
+            (tokens, "bold cyan"),
+            (" · " if interactive else " | ", "dim"),
+            "Cost (USD): ",
+            (cost, "bold cyan"),
+        )
+
     lock = Lock()
     stopped = Event()
 
@@ -57,6 +78,7 @@ def console_progress(stream: TextIO) -> Iterator[StageProgress]:
 
     @contextmanager
     def stage(action: str) -> Iterator[StageSummary]:
+        nonlocal stages
         summary = StageSummary()
         start = monotonic()
         with lock:
@@ -102,19 +124,31 @@ def console_progress(stream: TextIO) -> Iterator[StageProgress]:
                             for label, count in summary.counts.items()
                         )
                     )
+                if summary.usage is not None:
+                    stages += 1
+                    total.add(summary.usage)
+                    line.append("\n  ")
+                    line.append(usage_line(summary.usage))
                 if interactive:
                     console.print(line)
                 else:
                     print(line.plain, file=stream, flush=True)
 
     with live:
-        if interactive:
-            yield stage
-        else:
+        if not interactive:
             indicator = Thread(target=log_activity, daemon=True)
             indicator.start()
-            try:
-                yield stage
-            finally:
+        try:
+            yield stage
+        finally:
+            if not interactive:
                 stopped.set()
                 indicator.join()
+            if stages > 1:
+                line = Text.assemble(
+                    ("Generation total  ", "bold cyan"), usage_line(total)
+                )
+                if interactive:
+                    console.print(line)
+                else:
+                    print(line.plain, file=stream, flush=True)

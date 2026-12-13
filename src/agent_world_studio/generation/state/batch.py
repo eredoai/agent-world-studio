@@ -9,7 +9,6 @@ from pydantic import ValidationError
 from ...artifacts import write_json
 from ...chronology import ChronologyViolation
 from ...config import WorldConfig
-from ...llm.budget import BudgetError, scenario
 from ...llm.client import InvalidModelResponse, StructuredGenerator
 from ...runtime.bundle_writer import (
     publish_bundle,
@@ -22,6 +21,7 @@ from ...task_plans import TaskFamilySpec, TaskPlan
 from .. import gather_batch
 from ..progress import StageProgress
 from ..tasks.storage import load_task_plans
+from ..usage import scenario_usage
 from .background import build_background, load_or_generate_background
 from .cases import generate_case
 from .checkpoints import Checkpoints
@@ -143,28 +143,20 @@ async def generate_batch(
         passed_replays = 0
         accepted_families = set()
         completed = 0
-        budget_error = None
 
         async def worker() -> None:
-            nonlocal passed_replays, completed, budget_error
+            nonlocal passed_replays, completed
             # Workers draw directly from the lazy iterator. No task or future is
             # allocated for a queued variant until a worker is ready for it.
             for family, plan, variant in variants:
                 key = f"{plan.id}-v{variant:03}"
-                if budget_error is not None:
-                    return
                 report.attempted += 1
                 result = checkpoints.load(key, plan, report) if checkpoints else None
                 if result is None:
-                    token = scenario.set(key)
-                    try:
+                    with scenario_usage(key) as usage:
                         result = await produce(family, plan, variant)
-                    except BudgetError as error:
-                        # Other workers may still have paid replies to checkpoint.
-                        budget_error = error
-                        return
-                    finally:
-                        scenario.reset(token)
+                        if usage is not None and not isinstance(result, str):
+                            usage.accepted += 1
                     if checkpoints:
                         checkpoints.save(key, result, report)
                 if isinstance(result, str):
@@ -186,8 +178,6 @@ async def generate_batch(
 
         count = sum(len(f.plans) for f in plans.families) * limits.variants_per_plan
         await gather_batch([worker() for _ in range(min(limit, count))])
-        if budget_error is not None:
-            raise budget_error
         report.families = [f.id for f in plans.families if f.id in accepted_families]
         report.rejections = dict(sorted(report.rejections.items()))
         report.prompt_versions = dict(sorted(report.prompt_versions.items()))

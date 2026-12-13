@@ -4,10 +4,10 @@ from contextlib import AsyncExitStack, nullcontext
 from pathlib import Path
 
 from ...config import parse_workflow_config
-from ...llm.budget import model_client
-from ...llm.client import OpenAICompatibleGenerator, StructuredGenerator
+from ...llm.client import StructuredGenerator
 from ...runtime.bundle_writer import begin_bundle
 from ..progress import StageProgress, generation_stage
+from ..usage import generation_client
 from .batch import generate_batch
 
 
@@ -33,15 +33,6 @@ async def generate_scenarios(
             config_path = Path(config)
             workflow = parse_workflow_config(config_path.read_bytes())
             settings = workflow.world_config()
-            if generator is None:
-                client = await stack.enter_async_context(
-                    model_client(settings.generation.budget_file, "generation")
-                )
-                generator = OpenAICompatibleGenerator(client)
-            elif settings.generation.budget_file:
-                raise ValueError(
-                    "Cannot enforce a spending budget with a custom generator"
-                )
             layout = workflow.layout(config_path)
             source_world = Path(world_path) if world_path is not None else layout.world
             source_plans = (
@@ -68,6 +59,9 @@ async def generate_scenarios(
                 plans_path=source_plans,
                 output_dir=destination,
             )
+        generator = await stack.enter_async_context(
+            generation_client(generator, root, "scenarios", summary)
+        )
         summary.counts = await generate_batch(
             settings, root, generator, progress, source_world, checkpoints
         )

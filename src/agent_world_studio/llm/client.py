@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from collections.abc import Callable
 from typing import Protocol, TypeVar
 
 import httpx
@@ -62,9 +63,16 @@ class StructuredGenerator(Protocol):
 
 
 class OpenAICompatibleGenerator:
-    def __init__(self, client: httpx.AsyncClient, *, require_key: bool = True) -> None:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        require_key: bool = True,
+        record_usage: Callable[[object], None] | None = None,
+    ) -> None:
         self._client = client
         self._require_key = require_key
+        self._record_usage = record_usage
 
     async def generate(
         self,
@@ -89,9 +97,7 @@ class OpenAICompatibleGenerator:
         ]
         repairs_remaining = _MAX_REPAIRS
         while True:
-            content = await self._complete(
-                settings, api_key, messages, response_model.__name__
-            )
+            content = await self._complete(settings, api_key, messages)
             try:
                 return response_model.model_validate_json(
                     content, context=validation_context
@@ -127,7 +133,6 @@ class OpenAICompatibleGenerator:
         settings: ModelSettings,
         api_key: str | None,
         messages: list[dict[str, str]],
-        stage: str,
     ) -> str:
         endpoint = f"{str(settings.base_url).rstrip('/')}/chat/completions"
         try:
@@ -141,10 +146,17 @@ class OpenAICompatibleGenerator:
                         "response_format": {"type": "json_object"},
                         "messages": messages,
                     },
-                    extensions={"studio_stage": stage},
                     timeout=settings.timeout_seconds,
                     follow_redirects=False,
                 )
+                try:
+                    payload = response.json()
+                except ValueError:
+                    payload = None
+                if self._record_usage:
+                    self._record_usage(
+                        payload.get("usage") if isinstance(payload, dict) else None
+                    )
                 if response.status_code not in _TRANSIENT_STATUS or attempt == 2:
                     break
                 retry_after = response.headers.get("Retry-After", "")
@@ -165,13 +177,15 @@ class OpenAICompatibleGenerator:
                 f"Model endpoint returned HTTP {error.response.status_code} ({_status_detail(error.response)})"
             ) from None
         except httpx.RequestError as error:
+            if self._record_usage:
+                self._record_usage(None)
             raise GenerationError(
                 f"Could not reach model endpoint ({type(error).__name__})"
             ) from None
 
         try:
-            message = response.json()["choices"][0]["message"]
-        except (ValueError, TypeError, KeyError, IndexError):
+            message = payload["choices"][0]["message"]
+        except (TypeError, KeyError, IndexError):
             raise GenerationError(
                 "Model endpoint returned an invalid chat completion"
             ) from None

@@ -10,12 +10,12 @@ from pathlib import Path
 from .artifacts import digest_json, hash_file, write_text
 from .config import WorldConfig, parse_workflow_config
 from .generation.progress import StageProgress, generation_stage
+from .generation.usage import generation_client
 from .generation.world.company import generate_company
 from .generation.world.domain_model import generate_domain_model
 from .generation.world.domain_tools import generate_domain_tools
 from .generation.world.services import discover_services, generate_services
-from .llm.budget import model_client
-from .llm.client import GenerationError, OpenAICompatibleGenerator, StructuredGenerator
+from .llm.client import GenerationError, StructuredGenerator
 from .models import (
     WORLD_FORMAT_VERSION,
     CompanySpec,
@@ -46,8 +46,6 @@ async def generate_world(
     config_path = Path(config)
     workflow = parse_workflow_config(config_path.read_bytes())
     world = workflow.world_config()
-    if generator is not None and world.generation.budget_file:
-        raise ValueError("Cannot enforce a spending budget with a custom generator")
     input_hashes = {"world_config": digest_json(world.model_dump(mode="json"))}
     output = (
         Path(output_dir)
@@ -58,22 +56,10 @@ async def generate_world(
     run = _RunRecorder(output, "company_discovery_and_domain")
     with generation_stage(progress, "generating the world") as summary:
         try:
-            if generator is not None:
+            async with generation_client(generator, output, "world", summary) as client:
                 summary.counts = await _generate(
-                    world, generator, output, input_hashes, run, progress
+                    world, client, output, input_hashes, run, progress
                 )
-            else:
-                async with model_client(
-                    world.generation.budget_file, "generation"
-                ) as http:
-                    summary.counts = await _generate(
-                        world,
-                        OpenAICompatibleGenerator(http),
-                        output,
-                        input_hashes,
-                        run,
-                        progress,
-                    )
         except (Exception, asyncio.CancelledError) as error:
             messages = _failure_messages(error)
             run.fail(messages)

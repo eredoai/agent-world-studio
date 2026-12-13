@@ -119,45 +119,74 @@ def test_free_worker_starts_next_case_while_first_is_still_waiting(workflow, tmp
     assert bundle.manifest.scenario_ids == sorted(bundle.manifest.scenario_ids)
 
 
-def test_budget_stop_drains_and_checkpoints_other_worker(workflow, tmp_path):
-    from agent_world_studio.llm.budget import BudgetError
+def test_generation_reports_concurrent_cases_outside_bundle(
+    workflow, tmp_path, monkeypatch
+):
+    from decimal import Decimal
+    from aiohttp import web
 
-    config = tomllib.loads(workflow["config"].read_text())
-    config["scenarios"].update(max_concurrency=2)
-    workflow["config"].write_text(tomli_w.dumps(config))
-    stopped = asyncio.Event()
+    responses = {}
 
-    class Exhausted(FixtureGenerator):
-        started = 0
+    class Recorded(FixtureGenerator):
+        async def generate(self, *, user_prompt, **kwargs):
+            result = await super().generate(**kwargs)
+            responses[user_prompt] = result.model_dump_json()
+            return result
 
-        async def generate(self, *, response_model, **kwargs):
-            if response_model is ScenarioContent:
-                self.started += 1
-                if self.started == 1:
-                    await asyncio.wait_for(stopped.wait(), 5)
-                else:
-                    stopped.set()
-                    raise BudgetError("No remaining request allowance")
-            return await super().generate(response_model=response_model, **kwargs)
-
-    model = Exhausted()
-    partial = tmp_path / "partial"
-    checkpoints = tmp_path / "saved"
-    with pytest.raises(BudgetError, match="remaining request"):
-        asyncio.run(
-            generate_scenarios(
-                **workflow,
-                checkpoint_dir=checkpoints,
-                output_dir=partial,
-                generator=model,
-            )
+    asyncio.run(
+        generate_scenarios(
+            **workflow, output_dir=tmp_path / "reference", generator=Recorded()
         )
-    assert model.started == 2
-    assert not (partial / "manifest.json").exists()
-    assert len(list((checkpoints / "private").glob("*.json"))) == 1
-    report = json.loads((partial / "validation_report.json").read_bytes())
-    assert (report["status"], report["accepted"], report["rejected"]) == (
-        "failed",
-        1,
-        0,
     )
+    calls = []
+
+    async def respond(request):
+        body = await request.json()
+        prompt = body["messages"][1]["content"]
+        calls.append(prompt)
+        return web.json_response(
+            {
+                "choices": [{"message": {"content": responses[prompt]}}],
+                "usage": {
+                    "cost": "0.001",
+                    "prompt_tokens": 8,
+                    "completion_tokens": 2,
+                    "prompt_tokens_details": {"cached_tokens": 3},
+                },
+            }
+        )
+
+    async def exercise():
+        app = web.Application()
+        app.router.add_post("/chat/completions", respond)
+        server = web.AppRunner(app)
+        await server.setup()
+        try:
+            await web.TCPSite(server, "127.0.0.1", 0).start()
+            config = tomllib.loads(workflow["config"].read_text())
+            config["scenarios"]["max_concurrency"] = 2
+            config["generation"]["models"]["default"]["base_url"] = (
+                f"http://127.0.0.1:{server.addresses[0][1]}"
+            )
+            workflow["config"].write_text(tomli_w.dumps(config))
+            return await generate_scenarios(
+                **workflow, output_dir=tmp_path / "generated"
+            )
+        finally:
+            await server.cleanup()
+
+    monkeypatch.setenv("GENERATION_API_KEY", "test-key")
+    bundle = load_bundle(asyncio.run(exercise()))
+    report = json.loads((tmp_path / "generated.usage.json").read_bytes())
+    assert report["accepted"] == 6
+    assert list(report["by_scenario"]) == bundle.manifest.scenario_ids
+    assert report["by_stage"] == {"scenarios": report["total"]}
+    assert report["total"]["calls"] == len(calls)
+    assert report["total"]["cached_tokens"] == 3 * len(calls)
+    assert all(row["calls"] > 0 for row in report["by_scenario"].values())
+    assert (
+        Decimal(report["cost_per_accepted_scenario_usd"])
+        == Decimal("0.001") * len(calls) / 6
+    )
+    assert "test-key" not in str(report)
+    assert all(prompt not in str(report) for prompt in calls)
