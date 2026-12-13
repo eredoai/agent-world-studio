@@ -95,6 +95,7 @@
           <tbody>{{ usage_row(completed_count|string ~ ' completed runs',evaluation_total) }}</tbody>
         </table>
       </section>
+      {% if not published and generation %}{% include 'generation_usage.html' %}{% endif %}
     {% elif tab=='compare' %}
       {% if pairs %}
         <div class="stats">

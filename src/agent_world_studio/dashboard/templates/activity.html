@@ -13,6 +13,7 @@
 </nav>
 {% if stage!="worlds" %}
   {% include "stage_heading.html" %}
+  {% if generation %}{% include "generation_usage.html" %}{% endif %}
   {% include "report.html" %}
 {% else %}
   <section class="panel padded">
@@ -28,6 +29,7 @@
       {% endfor %}
     </nav>
     <div id="runs">
+      {% if generation %}{% include "generation_usage.html" %}{% endif %}
       {% if query.get('live') != '0' %}
         <span hidden hx-get="{{ link() }}" hx-trigger="every 10s" hx-target="#runs"
               hx-select="#runs" hx-swap="outerHTML show:none" hx-push-url="false"></span>

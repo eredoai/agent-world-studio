@@ -13,10 +13,12 @@ from starlette.responses import FileResponse, HTMLResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from ..llm.usage import combined
 from . import summary, views
 from .artifacts import visible_artifact
 from .evaluations import evaluation_view
 from .loaders import BundleError, load_world
+from .usage import generation_reports
 
 ASSETS = Path(__file__).parent
 NAV = {
@@ -184,6 +186,17 @@ def create_app(
                 data.update(views.activity(root, query))
             elif page == "compare":
                 data.update(views.compare(root, query))
+            if not published and (
+                page == "activity"
+                or (page == "evaluations" and data.get("tab") == "overview")
+            ):
+                reports = generation_reports(root)
+                data.update(
+                    generation=reports,
+                    generation_total=combined(
+                        r.total if r else None for r in reports.values()
+                    ),
+                )
         except (BundleError, OSError) as error:
             data.update(template="problem.html", problem=str(error))
         partial = (

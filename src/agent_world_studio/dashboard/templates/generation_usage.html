@@ -1,0 +1,17 @@
+<section class="box">
+  <h2>Generation usage</h2>
+  <p>Workspace totals across saved generation reports, including shared work and rejected drafts.</p>
+  <table>
+    <thead><tr><th>Stage</th><th>Total tokens</th><th>Cost (USD)</th></tr></thead>
+    <tbody>
+      {% for path, report in generation.items() %}
+        <tr><th colspan="3"><a href="{{ link('files',file=path) }}">{{ path }}</a></th></tr>
+        {% if report %}
+          {% for stage, usage in report.by_stage.items() %}{{ usage_row(stage|replace('_',' ')|capitalize,usage) }}{% endfor %}
+          {{ usage_row('Generation total',report.total) }}
+        {% else %}<tr><td colspan="3">Usage report unavailable</td></tr>{% endif %}
+      {% endfor %}
+    </tbody>
+    <tfoot>{{ usage_row('Overall generation',generation_total) }}</tfoot>
+  </table>
+</section>
