@@ -33,11 +33,11 @@
       "mail_count": 40,
       "allowed_tools": ["get_opportunity"],
       "reference_tools": ["get_opportunity"],
-      "assertions": ["read_opportunity", "answer_rubric", "unrelated_state"],
+      "assertions": ["read_opportunity", "summary_facts", "answer_rubric", "unrelated_state"],
       "replays": [
         {"case": "reference", "score": 1, "failed": []},
-        {"case": "no_op", "score": 0, "failed": ["read_opportunity", "answer_rubric"]},
-        {"case": "wrong_outcome", "score": 0, "failed": ["answer_rubric"]}
+        {"case": "no_op", "score": 0, "failed": ["read_opportunity", "summary_facts", "answer_rubric"]},
+        {"case": "wrong_outcome", "score": 0, "failed": ["summary_facts", "answer_rubric"]}
       ]
     }
   ]

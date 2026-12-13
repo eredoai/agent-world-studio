@@ -18,6 +18,7 @@ from ..task_plans import RecordPresent, ResponseSent, TaskPlan, WriteIntent
 from .authoring import AuthoringControls, SavedControls
 from .judge import RubricJudge
 from .replay import (
+    OutcomeCheck,
     ReceiptObserver,
     validate_adjustment_reference,
     validate_replays,
@@ -228,6 +229,7 @@ def accept_scenario(
     *,
     judge: RubricJudge | None = None,
     observe_reference: ReceiptObserver | None = None,
+    check_outcomes: OutcomeCheck | None = None,
     controls: AuthoringControls | None = None,
 ) -> ScenarioValidationReport:
     """Return a passed report only when the constructed or saved case is fit to publish."""
@@ -245,6 +247,7 @@ def accept_scenario(
         item,
         judge=judge,
         observe_reference=observe_reference,
+        check_outcomes=check_outcomes,
         expected_evidence_rows=controls.expected_evidence_rows
         if isinstance(controls, SavedControls)
         else None,

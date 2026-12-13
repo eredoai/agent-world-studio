@@ -35,8 +35,18 @@ Use an executable private grader:
   Test facts in free text rather than equality with the entire reference sentence. For prose only,
   normalize_prose(text) folds case, collapses whitespace and maps Unicode hyphens to ASCII hyphens.
   Allow equivalent units and phrasing. Compare IDs, keys and explicitly prescribed text exactly.
-- Decide for this task whether success requires judging meaning. Omit rubric when deterministic
-  state checks fully describe success. When equivalent phrasings should pass, specify a rubric.
+- SQL is mandatory for every programmatically verifiable outcome. Map each requested fact,
+  selection, status, amount, unit, date, identity, relationship, destination and change to SQL.
+  Use kind effect for actual persisted records and delivery for fresh sent messages. Checks
+  must fail when writes are rolled back even with successful tool receipts and confirmation.
+  Every requested answer needs a final_answer SQL check of substantive facts, including when
+  also using a rubric. A process check or a nonempty answer never suffices. Prefer an explicit
+  public structured answer format for machine-readable results. Validate shape, exact values
+  and cardinality, reject contradictory extras, and handle invalid JSON safely with CASE.
+- Omit rubric and rubric_justification when SQL covers the task. Only use a rubric for a
+  distinct semantic requirement such as the quality of a rationale or meaning of a clarification.
+  Give a top-level rubric_justification naming that requirement and explaining why SQL cannot
+  decide it. Limit the criterion to that meaning so SQL and rubric can fail independently.
   Choose target final_answer for a reply to the user, sent_email for a new email, slack_post for a
   channel message, or slack_dm for a direct message. For sent messages set destination to the
   exact permitted recipient email, channel ID, or DM recipient ID. The judge grades the body of
@@ -44,7 +54,7 @@ Use an executable private grader:
   recipient, thread or other state requirements. Allow the agent to send the message without
   repeating it in the final answer.
   Supply a precise criterion and a read-only evidence_sql SELECT returning
-  named columns grounded in the initial state. Grade the requested facts/decision and allow equivalent
+  named columns grounded in the initial state. Grade only the remaining meaning and allow equivalent
   wording. The evidence rows must stay identical when domain fields unavailable from the
   allowed get and search tools are removed. Use readable fields for joins and filters too.
   A write receipt does not provide read access. Declare expected_evidence_rows from the
@@ -127,7 +137,7 @@ For deterministic checks, supply equivalent_actions when another valid solution 
 exists. This positive control runs independently. Try a different
 read path that supplies the same evidence or paraphrase free-text writes, retaining all requested
 facts, exact identifiers and explicit literal requirements. Omit redundant reads if possible. Use
-null for rubric-only cases or when no meaningful alternative exists.
+null when no meaningful alternative exists.
 Use the return schema on each tool when provided. A feedback.reference_receipts entry samples the
 actual result payload from that previous reference step. Array previews contain at most one item
 and large values are shortened. Use the real fields in the tool's receipt to correct the specific

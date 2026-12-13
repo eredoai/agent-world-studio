@@ -48,7 +48,12 @@ from ...task_plans import RecordPresent, TaskFamilySpec, TaskPlan
 from ...verification.acceptance import accept_scenario
 from ...verification.authoring import AuthoringControls, SavedControls
 from ...verification.judge import generator_judge
-from ...verification.queries import QUERY_FUNCTIONS, attempt_database, run_query
+from ...verification.queries import (
+    QUERY_FUNCTIONS,
+    attempt_database,
+    run_check,
+    run_query,
+)
 from ..progress import StageProgress
 from ..tasks.validation import resolve_policies
 from .applications import build_evidence
@@ -165,6 +170,34 @@ class GeneralCase(AuthoringControls):
     solution: ReferenceSolution
     expected_evidence_rows: PositiveInt | None
 
+    def check_outcomes(
+        self,
+        initial: WorldState,
+        final: WorldState,
+        trace: list[JsonObject],
+        clock: datetime,
+    ) -> None:
+        # Keep successful receipts and answer but undo all writes. A call or
+        # confirmation alone cannot prove that a requested change persisted.
+        with (
+            attempt_database(initial, initial, trace) as unchanged,
+            attempt_database(initial, final, trace) as completed,
+        ):
+            for check in self.verifier.checks:
+                kind = self.obligations[check.id].kind
+                if kind in {"effect", "delivery"} and run_check(
+                    unchanged, check, clock=clock, answer=self.solution.final_answer
+                ):
+                    raise InfeasibleScenario(
+                        f"{check.id} passes with unchanged state. Check the actual {kind}."
+                    )
+                if kind == "final_answer" and run_check(
+                    completed, check, clock=clock, answer="I have completed the task."
+                ):
+                    raise InfeasibleScenario(
+                        f"{check.id} accepts a generic answer. Check the requested facts."
+                    )
+
     def check_evidence(self, initial: WorldState, clock: datetime) -> None:
         if rubric := self.verifier.rubric:
             with attempt_database(initial, initial, []) as db:
@@ -190,6 +223,27 @@ class GeneralCase(AuthoringControls):
         }:
             raise ValueError(
                 "Map every check and answer_rubric to a requested obligation"
+            )
+        spec = self.verifier
+        kinds = {self.obligations[c.id].kind for c in spec.checks}
+        if not kinds - {"process"}:
+            raise ValueError("Require a deterministic SQL outcome check beyond process")
+        if spec.updates or spec.inserts:
+            if "effect" not in kinds:
+                raise ValueError("Record writes require a deterministic effect check")
+        if spec.emails or spec.slack_posts or spec.slack_dms:
+            if "delivery" not in kinds:
+                raise ValueError("Messages require a deterministic delivery check")
+        if self.final_answer_clause or (
+            spec.rubric and spec.rubric.target == "final_answer"
+        ):
+            if "final_answer" not in kinds:
+                raise ValueError(
+                    "Require a deterministic final_answer check for requested facts"
+                )
+        if (spec.rubric is None) != (self.rubric_justification is None):
+            raise ValueError(
+                "Supply rubric_justification only for a semantic rubric and always with it"
             )
         if (
             self.equivalent_answer is not None
@@ -495,6 +549,7 @@ async def general_scenario(
                         item,
                         judge=judge,
                         observe_reference=observe_reference,
+                        check_outcomes=case.check_outcomes,
                         controls=controls,
                     )
                 )

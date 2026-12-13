@@ -53,6 +53,7 @@ class Obligation(ContractModel):
 
 class AuthoringControls(ContractModel):
     obligations: dict[Slug, Obligation]
+    rubric_justification: NonBlankText | None = None
     final_answer_clause: NonBlankText | None
     equivalent_actions: list[ToolCall] | None
     equivalent_answer: NonBlankText | None = None

@@ -13,7 +13,7 @@ from ..artifacts import digest_json
 from ..chronology import check_chronology, validate_rules
 from ..initial_state import check_seeded_initial_state
 from ..models import JsonObject, ProviderToolSpec
-from ..runtime.session import WorldSession
+from ..runtime.session import WorldSession, WorldState
 from ..runtime.world import WorldDefinition
 from ..scenarios import (
     InfeasibleScenario,
@@ -171,6 +171,7 @@ def _saved_control_judge(
 
 
 type ReceiptObserver = Callable[[str, JsonObject, JsonValue], None]
+type OutcomeCheck = Callable[[WorldState, WorldState, list[JsonObject], datetime], None]
 
 
 def _play_general_actions(
@@ -322,6 +323,7 @@ def validate_replays(
     *,
     judge: RubricJudge | None = None,
     observe_reference: ReceiptObserver | None = None,
+    check_outcomes: OutcomeCheck | None = None,
     expected_evidence_rows: int | None = None,
 ) -> ScenarioValidationReport:
     solution = artifacts.reference_solution
@@ -422,6 +424,10 @@ def validate_replays(
                 reference_changed_state = final != initial
                 if general is not None:
                     _check_time_sources(artifacts, session)
+                    if check_outcomes is not None:
+                        check_outcomes(
+                            initial, final, session.trace, artifacts.scenario.clock
+                        )
             elif (
                 name == "wrong_outcome"
                 and general is not None

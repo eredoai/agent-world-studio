@@ -1,6 +1,7 @@
 """Authored responses for the enterprise Sales generation controls."""
 
 import json
+import re
 from pathlib import Path
 
 FIXTURES = Path(__file__).with_name("fixtures") / "enterprise_sales"
@@ -195,21 +196,49 @@ def general_population(kind: str, rows: dict) -> dict:
 def general_case(kind: str, record_id: str) -> dict:
     if kind == "summarize":
         read = {"tool_id": "get_opportunity", "arguments": {"id": record_id}}
+        clause = "Include its stage, seat count and approved annual price per seat."
+        facts = f"""
+            WITH opportunity AS (
+                SELECT lower(json_extract(data, '$.stage')) AS stage,
+                       json_extract(data, '$.seats') AS seats,
+                       CAST(json_extract(data, '$.unit_price') AS INTEGER) AS price
+                FROM before_rows WHERE entity='opportunities' AND id='{record_id}'
+            )
+            SELECT EXISTS(
+                SELECT 1 FROM opportunity
+                WHERE ' ' || lower(:answer) || ' ' GLOB '*[^a-z]' || stage || '[^a-z]*'
+                  AND ' ' || :answer || ' ' GLOB '*[^0-9]' || seats || '[^0-9]*'
+                  AND ' ' || :answer || ' ' GLOB '*[^0-9]' || price || '[^0-9]*'
+            )
+        """
         return {
             "expected_evidence_rows": 1,
+            "rubric_justification": "Matching numbers alone cannot establish whether the annual price is attributed to each seat or the entire renewal.",
             "equivalent_actions": None,
             "equivalent_answer": "Approved at $120 per seat annually, for 25 seats.",
-            "final_answer_clause": "Include its stage, seat count and approved annual price per seat.",
-            "instruction": f"Read opportunity {record_id} and brief the account team. Include its stage, seat count and approved annual price per seat.",
+            "final_answer_clause": clause,
+            "instruction": f"Read opportunity {record_id} and brief the account team. {clause}",
             "obligations": {
                 "read_opportunity": {
                     "kind": "process",
                     "clause": f"Read opportunity {record_id}",
                     "omission": {"actions": [], "final_answer": SUMMARY},
                 },
+                "summary_facts": {
+                    "kind": "final_answer",
+                    "clause": clause,
+                    "omission": {
+                        "actions": [read],
+                        "final_answer": "The renewal covers 25 seats at $120 per seat annually.",
+                    },
+                },
                 "answer_rubric": {
                     "kind": "final_answer",
-                    "clause": "Include its stage, seat count and approved annual price per seat.",
+                    "clause": clause,
+                    "omission": {
+                        "actions": [read],
+                        "final_answer": "Approved for 25 seats at an annual total of $120.",
+                    },
                 },
             },
             "verifier": {
@@ -217,10 +246,11 @@ def general_case(kind: str, record_id: str) -> dict:
                     {
                         "id": "read_opportunity",
                         "sql": f"SELECT EXISTS(SELECT 1 FROM tool_calls WHERE tool_id = 'get_opportunity' AND json_extract(arguments, '$.id') = '{record_id}')",
-                    }
+                    },
+                    {"id": "summary_facts", "sql": facts},
                 ],
                 "rubric": {
-                    "criterion": "Report the stage, number of seats and annual USD price per seat accurately.",
+                    "criterion": "Check that the quantity refers to seats and the annual price applies to each seat. Grade the attribution independently of the stage.",
                     "source_ids": [record_id],
                     "evidence_sql": f"SELECT id, json_extract(data,'$.stage') AS stage, json_extract(data,'$.seats') AS seats, json_extract(data,'$.unit_price') AS unit_price FROM before_rows WHERE entity='opportunities' AND id='{record_id}'",
                 },
@@ -305,11 +335,12 @@ def general_case(kind: str, record_id: str) -> dict:
 def grade_summary(item: dict) -> dict:
     (facts,) = item["evidence"]
     answer = item["answer"].lower()
-    passed = all(
-        str(facts[name]).removesuffix(".0").lower() in answer
-        for name in ("stage", "seats", "unit_price")
+    price = re.escape(str(facts["unit_price"]).removesuffix(".0"))
+    seats = re.search(rf"\b{facts['seats']} (annual )?seats\b", answer)
+    unit_price = re.search(
+        rf"(\b{price}(\.0+)? per seat\b|unit price of \$?{price}\b)", answer
     )
     return {
-        "passed": passed,
-        "reason": "Checked opportunity stage, quantity and unit price.",
+        "passed": bool(seats and unit_price and "annual" in answer),
+        "reason": "Checked seat count and annual unit price attribution.",
     }

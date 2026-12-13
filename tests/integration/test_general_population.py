@@ -183,7 +183,8 @@ def test_single_target_evidence_rejects_ambiguous_matches(request_data):
     case.check_evidence(state, clock)
 
 
-def test_general_public_request_protects_discovery_roles(request_data):
+@pytest.fixture
+def briefing(request_data):
     request = GeneralCaseRequest(
         request_data.plan,
         "example",
@@ -194,11 +195,79 @@ def test_general_public_request_protects_discovery_roles(request_data):
     answer = general_case("summarize", "ord-123")
     for action in answer["solution"]["actions"] + answer["solution"]["wrong_actions"]:
         action["tool_id"] = "orders.get"
+    return request, answer
+
+
+def test_general_public_request_protects_discovery_roles(briefing):
+    request, answer = briefing
     case = GeneralCase.model_validate(answer, context=request)
     assert "ord-123" in case.instruction
     answer["instruction"] += " Read thread-private."
     with pytest.raises(ValidationError, match="private"):
         GeneralCase.model_validate(answer, context=request)
+
+
+def test_semantic_rubric_requires_justification(briefing):
+    request, answer = briefing
+    del answer["rubric_justification"]
+    with pytest.raises(ValidationError, match="justif"):
+        GeneralCase.model_validate(answer, context=request)
+
+
+@pytest.mark.parametrize("keep_process", [True, False])
+def test_rubric_cannot_replace_answer_checks(briefing, keep_process):
+    request, answer = briefing
+    answer["verifier"]["checks"].pop()
+    del answer["obligations"]["summary_facts"]
+    if not keep_process:
+        answer["verifier"]["checks"].clear()
+        del answer["obligations"]["read_opportunity"]
+    with pytest.raises(ValidationError, match="deterministic|SQL"):
+        GeneralCase.model_validate(answer, context=request)
+
+
+@pytest.mark.parametrize(
+    ("scope", "permission", "kind"),
+    [
+        ("emails", {"recipient": BUYER}, "delivery"),
+        (
+            "updates",
+            {"entity": "orders", "record_id": "ord-123", "fields": ["stage"]},
+            "effect",
+        ),
+    ],
+)
+def test_answer_check_cannot_cover_requested_writes(briefing, scope, permission, kind):
+    request, answer = briefing
+    answer["verifier"][scope] = [permission]
+    with pytest.raises(ValidationError, match=f"deterministic {kind}"):
+        GeneralCase.model_validate(answer, context=request)
+
+
+def test_successful_receipt_does_not_establish_delivery(briefing):
+    request, answer = briefing
+    case = GeneralCase.model_validate(answer, context=request)
+    case.obligations["read_opportunity"].kind = "delivery"
+    case.verifier.checks[0].sql = (
+        "SELECT EXISTS(SELECT 1 FROM tool_calls WHERE tool_id='send_email' "
+        "AND json_extract(result,'$.sent')=1)"
+    )
+    trace = [{"tool_id": "send_email", "arguments": {}, "result": {"sent": True}}]
+    state = {"domain": {}, "provider": {}}
+    with pytest.raises(InfeasibleScenario, match="unchanged state"):
+        case.check_outcomes(state, state, trace, datetime(2025, 4, 1, tzinfo=UTC))
+
+
+def test_generic_answer_cannot_pass_after_successful_writes(briefing):
+    request, answer = briefing
+    case = GeneralCase.model_validate(answer, context=request)
+    case.verifier.checks[
+        1
+    ].sql = "SELECT EXISTS(SELECT 1 FROM after_rows) AND length(:answer)>0"
+    initial = {"domain": {}, "provider": {}}
+    final = {"domain": {"orders": [{"id": "ord-123"}]}, "provider": {}}
+    with pytest.raises(InfeasibleScenario, match="generic answer"):
+        case.check_outcomes(initial, final, [], datetime(2025, 4, 1, tzinfo=UTC))
 
 
 @pytest.mark.provider
@@ -439,6 +508,10 @@ def test_alternate_delivery_is_judged_and_offline_replay_reports_reuse(tmp_path)
                 "source_ids": [read["arguments"]["id"]],
                 "evidence_sql": "SELECT id FROM before_rows WHERE entity='contacts'",
             }
+            data["rubric_justification"] = (
+                "The receipt can acknowledge the request in varied wording. "
+                "Delivery alone cannot distinguish acknowledgment from rejection."
+            )
             data["expected_evidence_rows"] = 1
             data["obligations"] = {
                 key: {"kind": "delivery", "clause": "email them a renewal receipt"}

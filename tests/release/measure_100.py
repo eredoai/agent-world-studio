@@ -68,6 +68,9 @@ def proposal(request) -> dict:
         answer = data["solution"]["final_answer"].replace("25", seats)
         data["solution"]["final_answer"] = answer
         data["obligations"]["read_opportunity"]["omission"]["final_answer"] = answer
+        for key in ("summary_facts", "answer_rubric"):
+            omission = data["obligations"][key]["omission"]
+            omission["final_answer"] = omission["final_answer"].replace("25", seats)
         data["equivalent_answer"] = data["equivalent_answer"].replace("25", seats)
     else:
         recipient = f"buyer{number}@bertram.example"

@@ -15,6 +15,8 @@ Seed {{ context.seed }}, slot {{ context.slot }}. Other goals in the family: {{ 
 
 Invent a concrete business purpose that uses the available fields and service. Write the user's goal in natural language. Describe the public clues, required starting facts and observable success condition in their corresponding private planning fields. Keep invented people, values, dates, internal IDs, and the correct answer out of the goal. Those can be bound only after inspecting the saved company state. Use exact keys from the approved choices.
 {% if context.behavior_kind == 'general' %}
+Include a concrete result that can be checked deterministically against accessible data.
+Specify each required fact or state change. Reserve open-ended prose for necessary explanations.
 List all applicable company policy_ids and supply initial_state_checks for the scalar conditions that make the task possible. Use the role names in records. Use empty lists only when no such policies or conditions apply.
 {% if context.company.policies | selectattr('id', 'equalto', 'duplicate_adjustments') | list %}
 For a required adjustment creation under duplicate_adjustments, select that policy, bind the trip, check its starting facts and include a way to find existing adjustments. For example, verify a trip's cancellation actor and positive captured fee for a cancellation credit.
