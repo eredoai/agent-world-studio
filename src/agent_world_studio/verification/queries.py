@@ -8,6 +8,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 from functools import partial
 
+from ..general_tasks import QueryCheck
 from ..models import JsonObject
 from ..runtime.session import WorldState
 from ..scenarios import InfeasibleScenario
@@ -17,7 +18,7 @@ QUERY_FUNCTIONS = (
     frozenset(
         """
 abs avg cast ceil char coalesce concat count dense_rank floor glob group_concat hex iif ifnull
-instr json json_array json_array_length json_each json_extract json_group_array
+instr normalize_prose json json_array json_array_length json_each json_extract json_group_array
 json_group_object json_object json_quote json_tree json_type json_valid json_remove
 json_set json_insert json_replace json_patch -> ->>
 lag lead length like lower ltrim max min nullif rank replace round row_number rtrim
@@ -28,6 +29,23 @@ substr substring sum total trim typeof upper
 )
 _TABLES = {"before_rows", "after_rows", "before_apps", "after_apps", "tool_calls"}
 _JSON_TABLES = {"json_each", "json_tree"}
+
+
+class VerifierQueryError(InfeasibleScenario):
+    """The ID and shape are safe diagnostics. The full message is for authoring."""
+
+    def __init__(self, assertion_id: str, observed_shape: str, reason: str) -> None:
+        self.assertion_id = assertion_id
+        self.observed_shape = observed_shape
+        super().__init__(f"{assertion_id}: {reason}. Observed {observed_shape}")
+
+
+def _normalize_prose(text: str | None) -> str | None:
+    """Opt-in typography folding for prose, never applied to IDs or stored data."""
+    if text is None:
+        return None
+    words = text.casefold().replace("\u2010", "-").replace("\u2011", "-").split()
+    return " ".join(words)
 
 
 def _register_date_functions(
@@ -66,6 +84,7 @@ def attempt_database(
         closing(sqlite3.connect(":memory:")) as calendar,
     ):
         _register_date_functions(db, calendar)
+        db.create_function("normalize_prose", 1, _normalize_prose, deterministic=True)
         db.execute("PRAGMA temp_store=MEMORY")
         db.execute("PRAGMA trusted_schema=OFF")
         for phase, state in (("before", initial), ("after", final)):
@@ -115,14 +134,16 @@ def attempt_database(
         yield db
 
 
-def run_query(
+@contextmanager
+def _select(
     db: sqlite3.Connection,
     sql: str,
     *,
+    assertion_id: str,
     answer: str,
     clock: datetime | None,
     evidence: bool = False,
-) -> list[JsonObject]:
+) -> Iterator[sqlite3.Cursor]:
     tables = {"before_rows", "before_apps"} if evidence else _TABLES
     accessed = set()
 
@@ -149,38 +170,108 @@ def run_query(
     db.set_authorizer(authorize)
     db.set_progress_handler(limit_steps, 1000)
     try:
-        cursor = db.execute(sql, bindings)
-        if cursor.description is None:
-            raise InfeasibleScenario("A verifier query must return rows")
+        with closing(db.execute(sql, bindings)) as cursor:
+            if cursor.description is None:
+                raise VerifierQueryError(
+                    assertion_id, "no result", "A verifier query must return rows"
+                )
+            if evidence and not accessed & tables:
+                raise VerifierQueryError(
+                    assertion_id,
+                    "no starting-state reads",
+                    "Rubric evidence must select facts from the starting state",
+                )
+            yield cursor
+    except sqlite3.Error as error:
+        raise VerifierQueryError(
+            assertion_id, "no result", f"Invalid verifier query: {error}"
+        ) from error
+    finally:
+        db.set_progress_handler(None, 0)
+        db.set_authorizer(None)
+
+
+def run_check(
+    db: sqlite3.Connection,
+    check: QueryCheck,
+    *,
+    answer: str,
+    clock: datetime | None,
+) -> int:
+    """A missing target must be expressed by the query, e.g. SELECT EXISTS(...)."""
+    with _select(
+        db, check.sql, assertion_id=check.id, answer=answer, clock=clock
+    ) as cursor:
+        columns = len(cursor.description)
+        # Two rows prove ambiguity without buffering the entire result.
+        rows = cursor.fetchmany(2)
+    expected = "Expected one row with a single SQLite boolean (integer 0 or 1)"
+    if columns != 1 or len(rows) != 1:
+        count = ("0 rows", "1 row", "at least 2 rows")[len(rows)]
+        width = "1 column" if columns == 1 else f"{columns} columns"
+        raise VerifierQueryError(check.id, f"{count}, {width}", expected)
+    value = rows[0][0]
+    if type(value) is not int or value not in (0, 1):
+        kind = "NULL" if value is None else "non-boolean"
+        raise VerifierQueryError(check.id, f"1 row, 1 column ({kind})", expected)
+    return value
+
+
+def run_query(
+    db: sqlite3.Connection,
+    sql: str,
+    *,
+    answer: str,
+    clock: datetime | None,
+    evidence: bool = False,
+) -> list[JsonObject]:
+    assertion_id = "answer_rubric" if evidence else "query"
+    with _select(
+        db,
+        sql,
+        assertion_id=assertion_id,
+        answer=answer,
+        clock=clock,
+        evidence=evidence,
+    ) as cursor:
         columns = [col[0] for col in cursor.description]
         if len(columns) != len(set(columns)):
-            raise InfeasibleScenario("Use distinct column names in verifier queries")
+            raise VerifierQueryError(
+                assertion_id,
+                "duplicate columns",
+                "Use distinct column names in verifier queries",
+            )
         # Iterate so an oversized evidence projection is rejected before buffering it all.
         rows = []
         size = 0
         for row in cursor:
             record = dict(row)
             if any(isinstance(v, bytes) for v in record.values()):
-                raise InfeasibleScenario(
-                    "Verifier queries must return JSON scalar values"
+                raise VerifierQueryError(
+                    assertion_id,
+                    "binary column",
+                    "Verifier queries must return JSON scalar values",
                 )
             if any(
                 isinstance(v, float) and not math.isfinite(v) for v in record.values()
             ):
-                raise InfeasibleScenario("Verifier queries must return finite numbers")
+                raise VerifierQueryError(
+                    assertion_id,
+                    "non-finite column",
+                    "Verifier queries must return finite numbers",
+                )
             size += len(json.dumps(record, allow_nan=False))
             if size > 64_000 or len(rows) >= (200 if evidence else 1):
-                raise InfeasibleScenario(
-                    "Verifier query result exceeds the allowed size"
+                raise VerifierQueryError(
+                    assertion_id,
+                    "oversized result",
+                    "Verifier query result exceeds the allowed size",
                 )
             rows.append(record)
-        if evidence and (not rows or not accessed & tables):
-            raise InfeasibleScenario(
-                "Rubric evidence must select facts from the starting state"
+        if evidence and not rows:
+            raise VerifierQueryError(
+                assertion_id,
+                "0 rows",
+                "Rubric evidence must select facts from the starting state",
             )
         return rows
-    except sqlite3.Error as error:
-        raise InfeasibleScenario(f"Invalid verifier query: {error}") from error
-    finally:
-        db.set_progress_handler(None, 0)
-        db.set_authorizer(None)

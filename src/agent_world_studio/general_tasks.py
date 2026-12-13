@@ -1,10 +1,21 @@
 """Portable success criteria and permitted changes for catalog-directed cases."""
 
+import json
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, PositiveInt, model_validator
 
-from .models import ContractModel, EntityName, FieldName, NonBlankText, Slug
+from .models import ContractModel, EntityName, FieldName, JsonObject, NonBlankText, Slug
+
+
+class RubricInput(ContractModel):
+    instruction: str
+    criterion: NonBlankText
+    evidence: list[JsonObject]
+    answer: str
+    target: str = Field(
+        default="final_answer", exclude_if=lambda value: value == "final_answer"
+    )
 
 
 class QueryCheck(ContractModel):
@@ -15,12 +26,37 @@ class QueryCheck(ContractModel):
 class AnswerRubric(ContractModel):
     criterion: NonBlankText
     evidence_sql: NonBlankText
+    source_ids: list[NonBlankText] | None = Field(
+        default=None, exclude_if=lambda ids: ids is None
+    )
     target: Literal["final_answer", "sent_email", "slack_post", "slack_dm"] = Field(
         default="final_answer", exclude_if=lambda value: value == "final_answer"
     )
     destination: NonBlankText | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+
+    def check_sources(self, facts: list[JsonObject]) -> None:
+        if self.source_ids is None:
+            return
+        selected = []
+        for row in facts:
+            if "source_ids" in row:
+                raw = row["source_ids"]
+                if not isinstance(raw, str):
+                    raise ValueError("Expected a JSON array in source_ids")
+                ids = json.loads(raw)
+            else:
+                ids = [row.get("id")]
+            if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+                raise ValueError(
+                    "Evidence must project id or a JSON array of source_ids"
+                )
+            selected.extend(ids)
+        if sorted(selected) != sorted(self.source_ids):
+            raise ValueError(
+                f"Expected rubric sources {self.source_ids}, selected {selected}"
+            )
 
 
 class PermittedUpdate(ContractModel):
@@ -32,6 +68,25 @@ class PermittedUpdate(ContractModel):
 class PermittedInsert(ContractModel):
     entity: EntityName
     max_count: PositiveInt = 1
+    values: dict[FieldName, str | int | float | bool | None] = Field(
+        default_factory=dict, exclude_if=lambda values: not values
+    )
+    checked_fields: dict[FieldName, Slug] = Field(
+        default_factory=dict, exclude_if=lambda fields: not fields
+    )
+
+    def permits(self, row: JsonObject) -> bool:
+        if not self.values and not self.checked_fields:
+            return True
+        for field, value in self.values.items():
+            if (
+                field not in row
+                or row[field] != value
+                or isinstance(row[field], bool) != isinstance(value, bool)
+            ):
+                return False
+        allowed = {"id", *self.values, *self.checked_fields}
+        return all(key in allowed or value is None for key, value in row.items())
 
 
 class PermittedEmail(ContractModel):
@@ -79,6 +134,15 @@ class GeneralVerifier(ContractModel):
             )
         if any("id" in update.fields for update in self.updates):
             raise ValueError("Record IDs cannot be changed")
+        for scope in self.inserts:
+            if "id" in scope.values or "id" in scope.checked_fields:
+                raise ValueError("Record IDs are assigned by the runtime")
+            if scope.values.keys() & scope.checked_fields.keys():
+                raise ValueError("Each insert field must have one value rule")
+            if not set(scope.checked_fields.values()) <= set(check_ids):
+                raise ValueError(
+                    "Each variable insert field needs a deterministic check ID"
+                )
         for keys in (
             [(u.entity, u.record_id) for u in self.updates],
             [i.entity for i in self.inserts],

@@ -8,8 +8,9 @@ from ..general_tasks import AnswerRubric, GeneralVerifier
 from ..models import JsonObject
 from ..runtime.session import WorldState
 from ..scenarios import AssertionResult, InfeasibleScenario, VerificationResult
+from .email import email_text
 from .judge import RubricInput, RubricJudge
-from .queries import attempt_database, run_query
+from .queries import VerifierQueryError, attempt_database, run_check, run_query
 from .slack import slack_messages
 
 
@@ -39,7 +40,9 @@ def _allow_domain(
             raise InfeasibleScenario(f"Unknown insert entity {insert.entity}")
         rows = remaining["domain"][insert.entity]
         additions = [row for row in rows if row["id"] not in old[insert.entity]]
-        if len(additions) <= insert.max_count:
+        if len(additions) <= insert.max_count and all(
+            insert.permits(row) for row in additions
+        ):
             remaining["domain"][insert.entity] = [
                 row for row in rows if row["id"] in old[insert.entity]
             ]
@@ -221,8 +224,12 @@ def _rubric_text(
             destination,
             provider,
         )
-        body = "body_plain" if provider == "automationbench" else "body"
-        return messages[0][body] if len(messages) == 1 else ""
+        if len(messages) != 1:
+            return ""
+        message = messages[0]
+        if provider == "automationbench":
+            return email_text(message.get("body_plain"), message.get("body_html"))
+        return message["body"]
     before = initial["provider"]["slack"]
     after = final["provider"]["slack"]
     channels = {destination}
@@ -256,16 +263,10 @@ def check_general(
     judge: RubricJudge | None,
 ) -> VerificationResult:
     assertions = []
+    rubric_input = None
     with attempt_database(initial, final, trace) as db:
         for check in spec.checks:
-            rows = run_query(db, check.sql, clock=clock, answer=answer)
-            if len(rows) != 1 or len(rows[0]) != 1:
-                raise InfeasibleScenario(
-                    f"{check.id} must return one row with a boolean column"
-                )
-            value = next(iter(rows[0].values()))
-            if value is not None and (type(value) is not int or value not in (0, 1)):
-                raise InfeasibleScenario(f"{check.id} must return a SQLite boolean")
+            value = run_check(db, check, clock=clock, answer=answer)
             assertions.append(
                 AssertionResult(
                     id=check.id,
@@ -279,28 +280,34 @@ def check_general(
             facts = run_query(
                 db, rubric.evidence_sql, clock=clock, answer="", evidence=True
             )
-            item = RubricInput(
+            try:
+                rubric.check_sources(facts)
+            except ValueError as error:
+                raise VerifierQueryError(
+                    "answer_rubric", "unexpected source identity", str(error)
+                ) from error
+            rubric_input = RubricInput(
                 instruction=instruction,
                 criterion=rubric.criterion,
                 evidence=facts,
                 answer=_rubric_text(rubric, initial, final, answer, provider),
                 target=rubric.target,
             )
-            if not item.answer.strip():
+            if not rubric_input.answer.strip():
                 passed, reason = False, f"No unique nonempty text for {rubric.target}."
             elif judge is None:
                 raise ValueError(
                     "Grading a written answer against a rubric requires evaluator judge settings"
                 )
             else:
-                decision = judge(item)
+                decision = judge(rubric_input)
                 passed, reason = decision.passed, decision.reason
             assertions.append(
                 AssertionResult(
                     id="answer_rubric",
                     passed=passed,
                     expected=rubric.criterion,
-                    observed=digest_json(item.model_dump(mode="json")),
+                    observed=digest_json(rubric_input.model_dump(mode="json")),
                     evidence=reason,
                 )
             )
@@ -320,5 +327,7 @@ def check_general(
         )
     )
     return VerificationResult(
-        score=int(all(a.passed for a in assertions)), assertions=assertions
+        score=int(all(a.passed for a in assertions)),
+        assertions=assertions,
+        rubric_input=rubric_input,
     )

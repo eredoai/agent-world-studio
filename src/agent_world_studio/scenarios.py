@@ -11,6 +11,7 @@ from pydantic import (
     model_validator,
 )
 
+from .adjustments import DuplicateAdjustmentPolicy
 from .chronology import (
     BusinessEvent,
     ChronologyRule,
@@ -19,7 +20,7 @@ from .chronology import (
     check_business_events,
     check_claims,
 )
-from .general_tasks import GeneralVerifier
+from .general_tasks import GeneralVerifier, RubricInput
 
 from .models import (
     ContractModel,
@@ -358,6 +359,9 @@ Assertion = Annotated[
 
 
 class VerifierSpec(ContractModel):
+    adjustment_policy: DuplicateAdjustmentPolicy | None = Field(
+        default=None, exclude=True
+    )
     format_version: Literal[1] = 1
     provider: NonBlankText
     scoring: Literal["all_required"] = "all_required"
@@ -415,6 +419,8 @@ class AssertionResult(ContractModel):
 class VerificationResult(ContractModel):
     score: Literal[0, 1]
     assertions: list[AssertionResult]
+    # Only the trusted run recorder persists the evaluated text and selected facts.
+    rubric_input: RubricInput | None = Field(default=None, exclude=True, repr=False)
 
 
 class ToolCall(ContractModel):

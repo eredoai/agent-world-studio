@@ -4,24 +4,17 @@ import asyncio
 import json
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pydantic import Field, StrictBool
+from pydantic import StrictBool
 
-from ..models import ContractModel, JsonObject, ModelSettings, NonBlankText
+from ..artifacts import digest_json
+from ..general_tasks import RubricInput
+from ..models import ContractModel, ModelSettings, NonBlankText
 
 if TYPE_CHECKING:
     from ..llm.client import StructuredGenerator
-
-
-class RubricInput(ContractModel):
-    instruction: str
-    criterion: NonBlankText
-    evidence: list[JsonObject]
-    answer: str
-    target: str = Field(
-        default="final_answer", exclude_if=lambda value: value == "final_answer"
-    )
 
 
 class RubricDecision(ContractModel):
@@ -39,6 +32,7 @@ _SYSTEM = (
     "claim, vague answer or mere promise of required work does not satisfy it. "
     "Return a JSON object with a boolean passed and a short factual reason."
 )
+PROMPT_REVISION = digest_json(_SYSTEM)
 
 
 async def _decide(
@@ -67,14 +61,16 @@ def generator_judge(
     return judge
 
 
-def model_judge(settings: ModelSettings) -> RubricJudge:
+def model_judge(
+    settings: ModelSettings, *, budget_file: Path | None = None
+) -> RubricJudge:
     """Use only model settings supplied by the evaluator for a new candidate answer."""
 
     async def grade(item: RubricInput) -> RubricDecision:
-        import httpx
+        from ..llm.budget import model_client
         from ..llm.client import OpenAICompatibleGenerator
 
-        async with httpx.AsyncClient() as client:
+        async with model_client(budget_file, "judge") as client:
             return await _decide(
                 OpenAICompatibleGenerator(client, require_key=False), settings, item
             )

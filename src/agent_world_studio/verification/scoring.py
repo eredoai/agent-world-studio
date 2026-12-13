@@ -77,7 +77,7 @@ def verify(
         verifier = scenario.verifier
     assert verifier is not None
     if verifier.general is not None:
-        return check_general(
+        result = check_general(
             verifier.general,
             provider=verifier.provider,
             initial=initial,
@@ -88,6 +88,26 @@ def verify(
             instruction=scenario.task.instruction if scenario else "",
             clock=scenario.scenario.clock if scenario else None,
         )
+        preservation_id = "unrelated_state"
+    else:
+        result = _check_typed(verifier, initial, final)
+        preservation_id = next(
+            a.id for a in verifier.assertions if isinstance(a, PreserveUnrelated)
+        )
+    if policy := verifier.adjustment_policy:
+        if reason := policy.conflict(initial["domain"], final["domain"]):
+            guard = next(a for a in result.assertions if a.id == preservation_id)
+            guard.passed = False
+            guard.expected = {"state": guard.expected, policy.id: False}
+            guard.observed = {"state": guard.observed, policy.id: True}
+            guard.evidence = reason
+            result.score = 0
+    return result
+
+
+def _check_typed(
+    verifier: VerifierSpec, initial: WorldState, final: WorldState
+) -> VerificationResult:
     remaining = deepcopy(final)
     results = {}
     for assertion in verifier.assertions:
