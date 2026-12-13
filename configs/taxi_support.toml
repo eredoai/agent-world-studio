@@ -1,0 +1,96 @@
+output_dir = "../outputs/taxi_support"
+
+[business]
+name = "Lantern Ride Support"
+industry = "App-based taxi service"
+description = """
+Lantern Ride's support department helps riders and drivers after a trip or a
+cancellation. Agents work from emailed requests, trip receipts, and case history.
+They handle fare questions, duplicate reports, lost property, and pickup complaints.
+Billing and driver operations receive escalations in Slack. Support can request a
+fare adjustment and communicate its status. Billing issues the credit.
+"""
+business_activities = [
+    "Identify the trip described in an email. If two trips fit, ask for the date, pickup area, or receipt reference that would distinguish them.",
+    "Explain a fare using the receipt's base fare, metered fare, tolls, and tip. Compare the itemized sum with the captured charge when the rider disputes the total.",
+    "Check who canceled a trip and whether a cancellation fee was captured. Open an eligible adjustment request or explain the charge using the trip record.",
+    "Find an existing case or adjustment for the same trip and charge before acting on a repeat email. Give the rider the latest recorded status.",
+    "Open a lost-property case, collect a description and last-seen location, and relay the inquiry to driver operations without sharing private contact details.",
+    "Triage open cases by response deadline, route each unresolved issue to the responsible queue, and brief the next shift on the evidence and promised next action.",
+]
+entities = [
+    { riders = "Read-only rider directory with name and registered email used to locate the rider's trips and cases." },
+    { drivers = "Read-only driver directory with display name, internal driver reference, and operations region." },
+    { trips = "Read-only trip and receipt records linked to rider and driver. Store pickup time, pickup and drop-off areas, trip status, who canceled if applicable, receipt reference, and USD amounts for base fare, metered fare, tolls, tip, cancellation fee, and total captured." },
+    { support_cases = "Cases link to a rider and, once identified, a trip. Agents may create cases and update the trip link, category, queue, status, response deadline, issue summary, and promised next action." },
+    { adjustment_requests = "Each request links to a case and trip and records a charge type, requested amount in USD, reason, and billing status. Support may create a pending request. Billing owns approval and settlement." },
+]
+
+[[business.policies]]
+id = "cancellation_credit"
+text = "A captured cancellation fee on a driver-canceled trip qualifies for a billing adjustment equal to that fee. Route disputed rider-canceled fees to billing for review. Describe a pending request as pending until billing records the credit."
+
+[[business.policies]]
+id = "duplicate_adjustments"
+text = "For the same trip and charge type, check existing pending, approved, or settled requests before creating another. Link the new correspondence to the existing case when it concerns the same issue."
+
+[[business.policies]]
+id = "case_routing"
+text = "Billing owns fare disputes and adjustments. Driver operations owns lost property and pickup complaints. Rider support owns receipt copies and trip-identification questions. Within a queue, handle the earliest response deadline first."
+
+[[business.policies]]
+id = "lost_property_contact"
+text = "Use driver operations to relay lost-property messages. Share the trip reference and item description. Keep the rider's and driver's personal phone numbers and email addresses private."
+
+[business.applications]
+provider = "automationbench"
+email = { app = "gmail" }
+team_messaging = { app = "slack" }
+
+[business.scale]
+employees = 14
+customers = 30
+historical_days = 60
+events = 50
+
+[generation]
+seed = 43
+
+[generation.models.default]
+model = "gpt-5.6-luna"
+base_url = "http://127.0.0.1:18001/v1"
+api_key_env = "GENERATION_API_KEY"
+temperature = 0.2
+timeout_seconds = 620.0
+
+# Target 50 distinct plans, one scenario per plan.
+[tasks]
+families = 10
+plans_per_family = 5
+max_concurrency = 2
+
+[tasks.behaviors]
+search = { kind = "general" }
+ask_for_clarification = {}
+investigate = {}
+calculate = { kind = "general" }
+apply_policy = {}
+reconcile = {}
+create_record = {}
+classify_and_route = {}
+escalate = {}
+prioritize = {}
+summarize = {}
+execute_dependent_steps = {}
+
+[scenarios]
+variants_per_plan = 1
+max_concurrency = 2
+backend = "python"
+
+[evaluation]
+backend = "halo"
+halo_executable = "../environments/agent_world_studio_halo/.venv/bin/agws-halo"
+model = "scripted"
+base_url = "http://127.0.0.1:18731/v1"
+max_turns = 24
