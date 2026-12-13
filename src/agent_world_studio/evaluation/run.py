@@ -4,13 +4,16 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import TextIO
 
 from pydantic import AnyHttpUrl
 
 from ..models import require_secure_model_endpoint
 from ..runtime.bundle import EvaluationBundle, load_bundle
 from .config import EvaluationConfig
+from .progress import evaluation_progress
 from .recording import RunRecorder
+from .resume import resume_attempts
 from .results import SavedConfig
 
 
@@ -126,7 +129,13 @@ def _run(recorder: RunRecorder, bundle: EvaluationBundle, env: dict[str, str]) -
         _halo(recorder, bundle, env)
 
 
-def evaluate(config: EvaluationConfig, *, company: str | None = None) -> dict:
+def evaluate(
+    config: EvaluationConfig,
+    *,
+    company: str | None = None,
+    resume_from: Path | None = None,
+    progress: TextIO | None = None,
+) -> dict:
     env = os.environ.copy()
     endpoint = AnyHttpUrl(config.base_url)
     if env.get(config.api_key_env):
@@ -138,8 +147,18 @@ def evaluate(config: EvaluationConfig, *, company: str | None = None) -> dict:
     recorder = RunRecorder.create(config, bundle, company=company)
     print(f"Evaluation artifacts: {recorder.directory}", file=sys.stderr)
     try:
-        _run(recorder, bundle, env)
-        return recorder.finish().model_dump(mode="json")
+        pending = recorder.config.scenario_ids
+        if resume_from is not None:
+            pending = resume_attempts(recorder, resume_from)
+        with evaluation_progress(recorder, progress):
+            if pending:
+                # The durable configuration always lists the complete inventory.
+                invocation = RunRecorder(
+                    recorder.directory,
+                    recorder.config.model_copy(update={"scenario_ids": pending}),
+                )
+                _run(invocation, bundle, env)
+            return recorder.finish().model_dump(mode="json")
     except subprocess.CalledProcessError as error:
         recorder.fail(f"exit code {error.returncode}")
         raise ValueError(

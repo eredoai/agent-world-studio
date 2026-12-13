@@ -210,7 +210,11 @@ def _evaluate(args: argparse.Namespace) -> JsonValue:
     }
     if args.bundle is not None:
         overrides["bundle"] = args.bundle.resolve()
-    return evaluate(EvaluationConfig.load(args.config, overrides))
+    return evaluate(
+        EvaluationConfig.load(args.config, overrides),
+        resume_from=args.resume_from,
+        progress=sys.stderr,
+    )
 
 
 def _revalidate_scenarios(args: argparse.Namespace) -> JsonValue:
@@ -233,6 +237,11 @@ def main(argv: list[str] | None = None) -> None:
         "evaluate", help="Score a published bundle with the selected backend"
     )
     evaluate.add_argument("--config", required=True, type=Path)
+    evaluate.add_argument(
+        "--resume-from",
+        type=Path,
+        help="Reuse verified completed attempts from an interrupted run",
+    )
     evaluate.add_argument("--backend", choices=["verifiers-v1", "inspect-ai", "halo"])
     evaluate.add_argument("--model", help="Override the endpoint's served model ID")
     evaluate.add_argument(
