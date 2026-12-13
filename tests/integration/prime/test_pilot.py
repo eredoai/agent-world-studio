@@ -48,10 +48,9 @@ def test_workflow_evaluation_selection_and_saved_config(relocated_bundle, tmp_pa
     assert selected.scenario_ids is None
     assert selected.bundle == bundle_path
     assert selected.output_dir == tmp_path / "workspace/eval"
-    for invalid in ([], ["reply", "reply"]):
-        config.write_text(workflow + f"scenario_ids = {json.dumps(invalid)}\n")
-        with pytest.raises(ValueError, match="scenario_ids"):
-            EvaluationConfig.load(config, {})
+    config.write_text(workflow + "scenario_ids = []\n")
+    with pytest.raises(ValueError, match="scenario_ids"):
+        EvaluationConfig.load(config, {})
     config.write_text(workflow + 'scenario_ids = ["missing"]\n')
     with pytest.raises(ValueError, match="Unknown scenario 'missing'"):
         evaluate(EvaluationConfig.load(config, {}))

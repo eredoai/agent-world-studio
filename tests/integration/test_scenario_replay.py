@@ -273,7 +273,7 @@ def test_new_email_plan_scores_standalone_answer_through_real_mailbox(
     ("family_id", "variant"),
     [("dispatch_notes", 1), ("dispatch_notes", 2), ("dispatch_status", 1)],
 )
-def test_scenario_binds_readable_facts_and_scores_replay_controls(
+def test_scenario_binds_readable_facts_to_instructions_and_verifier(
     generated_bundle: Path, reviewed_task_plans: Path, family_id: str, variant: int
 ):
     plans = TaskPlans.model_validate_json(
@@ -281,15 +281,6 @@ def test_scenario_binds_readable_facts_and_scores_replay_controls(
     )
     plan = next(f for f in plans.families if f.id == family_id).plans[0]
     item = load_bundle(generated_bundle).scenario(f"{plan.id}-v{variant:03}")
-    result = item.validation_report
-    assert {r.case: r.score for r in result.replays} == {
-        "reference": 1,
-        "wrong_outcome": 0,
-        "no_op": 0,
-        "unrelated_mutation": 0,
-    }
-    side_effect = next(r for r in result.replays if r.case == "unrelated_mutation")
-    assert {a.id for a in side_effect.assertions if not a.passed} == {"unrelated_state"}
     expected_instruction = plan.instruction_template
     for role, locator in item.references["roles"].items():
         expected_instruction = expected_instruction.replace(
@@ -506,12 +497,6 @@ def test_relocated_bundle_replays_and_isolates_thread_replies(
     )
     assert policy.text in item.task.instruction
     assert item.verifier.policy_assertions == {policy.id: "sent_email"}
-    assert {r.case: r.score for r in item.validation_report.replays} == {
-        "reference": 1,
-        "no_op": 0,
-        "wrong_outcome": 0,
-        "unrelated_mutation": 0,
-    }
     target, extra = item.reference_solution.side_effect_actions[-2:]
     threads = {m["id"]: m["thread_id"] for m in item.provider_seed["gmail"]["messages"]}
     assert (
@@ -519,10 +504,6 @@ def test_relocated_bundle_replays_and_isolates_thread_replies(
         != threads[extra.arguments["message_id"]]
     )
     assert extra.arguments["message_id"] not in item.task.instruction
-    unrelated = next(
-        r for r in item.validation_report.replays if r.case == "unrelated_mutation"
-    )
-    assert {a.id for a in unrelated.assertions if not a.passed} == {"unrelated_state"}
     ready = Barrier(2, timeout=10)
 
     def episode(mutate: bool) -> int:

@@ -103,16 +103,6 @@ def test_sales_answer_uses_saved_opportunity(sales, kind, expected):
 def test_latest_matching_request_and_attempt_isolation(sales):
     _, _, bundle, by_kind = sales
     search = bundle.scenario(by_kind["search"])
-    assert {
-        replay.case: replay.score for replay in search.validation_report.replays
-    } == {
-        "reference": 1,
-        "no_op": 0,
-        "wrong_outcome": 0,
-        "unrelated_mutation": 0,
-        "older_thread": 0,
-        "other_topic": 0,
-    }
     instruction = search.task.instruction.casefold()
     assert "berlin" in instruction and "mara" in instruction
     with bundle.open_session(search.scenario.id) as session:

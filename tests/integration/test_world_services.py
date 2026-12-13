@@ -32,10 +32,6 @@ if any(find_spec(module) is None for module in ("automationbench", "httpx", "jin
     )
 
 from agent_world_studio.pipeline import generate_world
-from agent_world_studio.runtime.domain_tools import (
-    DomainToolRegistry,
-    load_domain_tool_definitions,
-)
 
 CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 
@@ -650,37 +646,21 @@ def test_world_writes_runtime_validated_tools(tmp_path: Path) -> None:
         )
     )
 
-    definitions_file = output / "domain_tools.jsonl"
-    domain = DomainModel.model_validate_json(
-        (output / "domain_model.json").read_bytes()
-    )
-    assert domain.writable_fields == {"returns": ["handling_note"]}
-    registry = DomainToolRegistry(
-        domain, load_domain_tool_definitions(definitions_file)
-    )
-    assert [spec.id for spec in registry.tools()] == [
-        "returns.get",
-        "returns.search",
-        "returns.update_handling_note",
-    ]
-    manifest = WorldManifest.model_validate_json(
-        (output / "manifest.json").read_bytes()
-    )
-    assert (
-        manifest.artifact_hashes[definitions_file.name]
-        == sha256(definitions_file.read_bytes()).hexdigest()
-    )
+    world = load_world(output)
+    assert world.domain.writable_fields == {"returns": ["handling_note"]}
+    manifest = world.manifest
     assert manifest.model_versions["domain_tools"] == "fixed-response"
     assert "domain_tools" in manifest.prompt_versions
     assert manifest.status == "passed"
     seed = {"returns": [{"id": "R1", "status": "received"}]}
-    with load_world(output).open_session(domain_seed=seed) as session:
-        ids = {tool.id for tool in session.tools()}
-        assert {
+    with world.open_session(domain_seed=seed) as session:
+        tools = session.tools()
+        assert [tool.id for tool in tools if tool.source == "domain"] == [
             "returns.get",
+            "returns.search",
             "returns.update_handling_note",
-            "mail.gmail_get_email_by_id",
-        } <= ids
+        ]
+        assert "mail.gmail_get_email_by_id" in {tool.id for tool in tools}
         page = session.execute("returns.search", {"filters": {"status": "received"}})
         assert page.success and page.payload == {
             "records": [{"id": "R1"}],

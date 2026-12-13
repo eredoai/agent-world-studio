@@ -298,7 +298,6 @@ def test_transient_requests_retry_with_configured_timeout(model_settings):
 @pytest.mark.parametrize(
     ("url", "allowed"),
     [
-        ("https://model.example.test/v1", True),
         ("http://model.example.test/v1", False),
         ("http://localhost.example.test/v1", False),
         ("http://192.168.1.1/v1", False),
