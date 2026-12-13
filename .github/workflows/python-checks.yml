@@ -50,6 +50,19 @@ jobs:
       - name: Run provider tests
         run: uv run --locked --all-packages --extra generation --extra automationbench --extra env0 --extra runtime --extra inspect pytest -m "provider and not halo"
 
+  release-smoke:
+    name: Locked publication smoke
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.7"
+      - name: Publish, relocate and replay recorded sales cases
+        run: uv run --locked --extra generation --extra automationbench pytest -q tests/release/check_publication.py
+
   halo:
     name: Halo evaluation on CPU
     runs-on: macos-15

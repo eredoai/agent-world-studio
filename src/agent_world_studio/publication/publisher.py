@@ -1,6 +1,7 @@
 """Assemble a locked, installable evaluation collection from validated bundles."""
 
 import json
+import os
 import shutil
 import subprocess
 import tomllib
@@ -143,6 +144,36 @@ def _entry(company: Company | None = None) -> str:
     )
 
 
+def _replay(root: Path) -> None:
+    # Keep the installed environment outside the repository, even with git add -f.
+    env = os.environ.copy()
+    env.pop("VIRTUAL_ENV", None)
+    env["UV_PROJECT_ENVIRONMENT"] = str(root.parent / "replay-environment")
+    try:
+        subprocess.run(
+            [
+                "uv",
+                "run",
+                "--locked",
+                "--python",
+                "3.13",
+                "--no-python-downloads",
+                "python",
+                "-I",
+                "-B",
+                "-m",
+                "agent_world_studio.publication.replay",
+            ],
+            cwd=root,
+            env=env,
+            check=True,
+        )
+    except subprocess.CalledProcessError as error:
+        raise ValueError(
+            f"Packaged runtime replay failed (exit {error.returncode})"
+        ) from error
+
+
 def _commit_collection(root: Path) -> None:
     """Make the new publication directly cloneable, including all manifest assets."""
     try:
@@ -173,7 +204,7 @@ def _commit_collection(root: Path) -> None:
 
 
 def publish(bundles: list[Path], destination: Path, *, backends: list[Backend]) -> Path:
-    """Verify inputs and make a fresh repository visible only once its lock resolves."""
+    """Verify, package and replay all inputs before exposing the repository."""
     destination = destination.absolute()
     sources = [path.resolve() for path in bundles]
     if destination.exists() or destination.is_symlink():
@@ -214,6 +245,7 @@ def publish(bundles: list[Path], destination: Path, *, backends: list[Backend]) 
         (root / "results/.gitkeep").touch()
         (root / ".gitattributes").write_text("companies/*/bundle/** -text\n")
         _runtime(root, catalog, providers)
+        _replay(root)
         (root / "README.md").write_text(_readme(root, catalog), encoding="utf-8")
         _commit_collection(root)
         root.rename(destination)
