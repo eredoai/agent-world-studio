@@ -56,7 +56,8 @@ from ...verification.email import email_body_matches
 from ...verification.slack import slack_messages
 from .. import gather_batch
 from ..progress import StageProgress, generation_stage
-from ..tasks.validation import load_task_plans, resolve_policies
+from ..tasks.storage import load_task_plans
+from ..tasks.validation import resolve_policies
 from ..verifiers import compile_verifier
 from .applications import build_evidence, gmail_sender_bindings, validate_evidence
 from .background import build_background, load_or_generate_background

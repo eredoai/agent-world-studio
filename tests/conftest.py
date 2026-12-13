@@ -101,7 +101,8 @@ def reviewed_task_plans(
     tmp_path_factory: pytest.TempPathFactory, reviewed_task_world: Path
 ) -> Path:
     from agent_world_studio.artifacts import artifact_revision, hash_file, write_json
-    from agent_world_studio.generation.tasks.validation import summarize, validate_tasks
+    from agent_world_studio.generation.tasks.coverage import summarize
+    from agent_world_studio.generation.tasks.storage import validate_tasks
     from agent_world_studio.runtime.world import load_world
     from agent_world_studio.task_plans import (
         TaskPlanManifest,

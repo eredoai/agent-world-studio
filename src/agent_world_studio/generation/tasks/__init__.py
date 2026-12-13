@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..progress import StageProgress
-from .validation import validate_tasks
+from .storage import validate_tasks
 
 if TYPE_CHECKING:
     from ...llm.client import StructuredGenerator

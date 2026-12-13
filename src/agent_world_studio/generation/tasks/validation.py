@@ -1,12 +1,7 @@
 """Static task feasibility against one runtime-validated world revision."""
 
-import json
 import re
-from collections import Counter
-from hashlib import sha256
-from pathlib import Path
 
-from ...artifacts import artifact_revision
 from ...initial_state import validate_initial_state_checks
 from ...models import (
     DomainField,
@@ -18,9 +13,8 @@ from ...models import (
     ScalarField,
 )
 from ...runtime.domain_store import valid_seed_value
-from ...runtime.world import WorldDefinition, load_world
+from ...runtime.world import WorldDefinition
 from ...task_plans import (
-    WriteIntent,
     EvidencePresent,
     FieldChanged,
     RecordPresent,
@@ -29,19 +23,12 @@ from ...task_plans import (
     SlackPosted,
     TaskFamilyDraft,
     TaskPlan,
-    TaskPlanManifest,
-    TaskPlanReport,
     TaskPlans,
     ValueSource,
 )
 from .capabilities import PlanningContracts, ToolCapabilities
 
 _PLACEHOLDER = re.compile(r"\{\{\s*([a-z][a-z0-9_]*)\s*\}\}")
-
-
-def require_runtime_validation(world: WorldDefinition) -> None:
-    if world.manifest.status != "passed":
-        raise ValueError("Task plans require a world that passed runtime validation")
 
 
 def _require_known(names: list[str], available: set[str], label: str) -> None:
@@ -57,6 +44,10 @@ def resolve_policies(
     _require_known(plan.policy_ids, set(policies), "policies")
     selected = [policies[name] for name in plan.policy_ids]
     for policy in selected:
+        if plan.behavior_kind == "general" and policy.enforcement is None:
+            # General cases publish selected policy text with the instruction.
+            # Thread-specific enforcement still requires a typed reply.
+            continue
         if policy.enforcement != "reply_in_original_thread":
             raise ValueError(
                 f"Policy {policy.id!r} has no supported deterministic enforcement"
@@ -460,164 +451,9 @@ def check_plan(
         )
 
 
-def plan_structure(plan: TaskPlan) -> str:
-    """Compare the reads, decisions and writes an agent must perform.
-
-    Changing a field, test literal, wording, or unused contextual record alone
-    does not add a workflow. Distinct roles in one store represent separate reads.
-    """
-    if plan.behavior_kind == "general":
-        return json.dumps(
-            {
-                "behavior": plan.behavior_id,
-                "tools": sorted(plan.required_tool_ids),
-                "entities": sorted(
-                    item.entity
-                    for item in plan.initial_conditions
-                    if isinstance(item, RecordPresent)
-                ),
-            },
-            sort_keys=True,
-        )
-    requirements = {item.role: item for item in plan.initial_conditions}
-    names: dict[str, str] = {}
-    counts: Counter[str] = Counter()
-
-    def role_name(role: str) -> str:
-        if role not in names:
-            item = requirements[role]
-            store = item.entity if isinstance(item, RecordPresent) else item.service_id
-            counts[store] += 1
-            names[role] = f"{store}#{counts[store]}"
-        return names[role]
-
-    writes = []
-    for action in plan.writes:
-        if isinstance(action, FieldChanged):
-            operation = {"write": "field_changed", "target": role_name(action.role)}
-        elif isinstance(action, RecordCreated):
-            operation = {
-                "write": "create_record",
-                "target": action.entity,
-                "fields_read": sorted(
-                    role_name(v.role) for v in action.fields_from.values()
-                ),
-            }
-        elif isinstance(action, SlackPosted):
-            operation = {
-                "write": "slack_reply" if action.in_thread else "slack_post",
-                "target": role_name(action.channel_role),
-            }
-        else:
-            operation = {
-                "write": "reply" if action.reply_to_role else "send",
-                "target": action.service_id,
-                "recipient_read": role_name(action.recipient.role),
-            }
-        operation["value_read"] = role_name(action.value_from.role)
-        if calc := action.calculation:
-            operation["calculation"] = calc.operation
-            operation["operand_read"] = role_name(calc.operand.role)
-        if action.condition:
-            operation["branch_read"] = role_name(action.condition.source.role)
-            operation["alternate_read"] = role_name(action.condition.otherwise.role)
-        writes.append(operation)
-    operation = writes[0] if len(writes) == 1 else {"writes": writes}
-    return json.dumps(
-        {"tools": sorted(plan.required_tool_ids), **operation}, sort_keys=True
-    )
-
-
-def summarize(plans: TaskPlans) -> tuple[dict[str, str], list[list[str]], dict]:
-    signatures = {}
-    exact = {}
-    groups: dict[str, list[str]] = {}
-    all_plans = [plan for family in plans.families for plan in family.plans]
+def check_plans(world: PlanningContracts, plans: TaskPlans) -> None:
+    """Check a saved collection against the same contracts as individual proposals."""
     for family in plans.families:
+        check_family(world, family)
         for plan in family.plans:
-            identity = json.dumps(plan.model_dump(exclude={"id"}), sort_keys=True)
-            if identity in exact:
-                raise ValueError(f"Exact duplicate of plan {exact[identity]!r}")
-            exact[identity] = plan.id
-            signature = plan_structure(plan)
-            signatures[plan.id] = f"{family.id} | {signature}"
-            groups.setdefault(signature, []).append(plan.id)
-    near_duplicates = [ids for ids in groups.values() if len(ids) > 1]
-    coverage = {
-        "families": {f.id: len(f.plans) for f in plans.families},
-        "tools": dict(Counter(t for p in all_plans for t in p.required_tool_ids)),
-        "capabilities": dict(
-            Counter(c for p in all_plans for c in p.target_capabilities)
-        ),
-        "distinct_structures": len(groups),
-        "conditional_plans": sum(
-            any(
-                isinstance(effect, WriteIntent) and effect.condition is not None
-                for effect in plan.outcome_intents
-            )
-            for plan in all_plans
-        ),
-    }
-    if any(p.behavior_id for p in all_plans):
-        coverage["behaviors"] = dict(
-            Counter(p.behavior_id for p in all_plans if p.behavior_id)
-        )
-    return signatures, near_duplicates, coverage
-
-
-def validate_tasks(*, world_path: str | Path, plans_path: str | Path) -> TaskPlans:
-    plans, _ = load_task_plans(load_world(world_path), plans_path)
-    return plans
-
-
-def load_task_plans(
-    world: WorldDefinition, plans_path: str | Path
-) -> tuple[TaskPlans, TaskPlanManifest]:
-    """Check the plan artifacts against one already verified world revision."""
-    require_runtime_validation(world)
-    root = Path(plans_path).resolve()
-    manifest = TaskPlanManifest.model_validate_json(
-        (root / "manifest.json").read_bytes()
-    )
-    if (manifest.world_id, manifest.world_revision) != (
-        world.manifest.world_id,
-        world.manifest.world_revision,
-    ):
-        raise ValueError("Task plans reference a different world revision")
-    if set(manifest.artifact_hashes) != {"tasks.json", "validation_report.json"}:
-        raise ValueError(
-            "Task plan manifest must hash tasks.json and validation_report.json"
-        )
-    assets = {}
-    for name, digest in manifest.artifact_hashes.items():
-        path = (root / name).resolve()
-        if not path.is_relative_to(root):
-            raise ValueError(f"Task-plan artifact outside its bundle: {name}")
-        data = path.read_bytes()
-        if sha256(data).hexdigest() != digest:
-            raise ValueError(f"Task plan artifact hash mismatch for {name}")
-        assets[name] = data
-    if artifact_revision(manifest.artifact_hashes) != manifest.task_plans_revision:
-        raise ValueError("Task plan revision mismatch")
-    plans = TaskPlans.model_validate_json(assets["tasks.json"])
-    report = TaskPlanReport.model_validate_json(assets["validation_report.json"])
-    total = sum(len(f.plans) for f in plans.families)
-    if (
-        report.status != "passed"
-        or (report.world_id, report.world_revision)
-        != (manifest.world_id, manifest.world_revision)
-        or report.accepted != total
-        or report.rejected != len(report.rejections)
-        or report.attempted != total + report.rejected
-    ):
-        raise ValueError("Task plan validation report disagrees with bundle contents")
-    contracts = PlanningContracts.from_world(world)
-    for family in plans.families:
-        check_family(contracts, family)
-        for plan in family.plans:
-            check_plan(contracts, family, plan)
-    if summarize(plans) != (report.signatures, report.near_duplicates, report.coverage):
-        raise ValueError(
-            "Task plan report signatures or coverage disagree with accepted plans"
-        )
-    return plans, manifest
+            check_plan(world, family, plan)

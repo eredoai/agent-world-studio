@@ -6,10 +6,8 @@ import tomli_w
 from pydantic import ValidationError
 
 from agent_world_studio.artifacts import hash_file
-from agent_world_studio.generation.tasks.validation import (
-    check_plan,
-    summarize,
-)
+from agent_world_studio.generation.tasks.coverage import summarize
+from agent_world_studio.generation.tasks.validation import check_plan
 from agent_world_studio.models import (
     CompanySpec,
     DomainModel,
@@ -49,6 +47,27 @@ def world_contracts(atlas_world_dir):
         ),
         services=services,
     )
+
+
+def test_general_menu_exposes_projected_get_and_search_fields(world_contracts):
+    from agent_world_studio.generation.tasks.behaviors import general_menu
+    from agent_world_studio.models import DomainToolDefinition
+    from agent_world_studio.runtime.domain_tools import DomainToolRegistry
+
+    search = DomainToolDefinition(
+        id="orders.search",
+        entity="orders",
+        operation="search",
+        filter_fields=["customer_id"],
+        read_fields=["id", "customer_id"],
+    )
+    world_contracts.catalog.tools.extend(
+        DomainToolRegistry(world_contracts.domain, [search]).tools()
+    )
+    tools = general_menu(world_contracts)["tools"]
+    assert tools["orders.search"]["read_fields"] == ["id", "customer_id"]
+    assert tools["orders.get"]["read_fields"] == ["id", "status"]
+    assert tools["orders.update_note"]["read_fields"] == []
 
 
 @pytest.mark.parametrize("field", ["required_entities", "required_services"])
@@ -169,7 +188,7 @@ def test_conditional_coverage_errors_can_be_repaired_in_the_proposal(
     task_plans, world_contracts
 ):
     from agent_world_studio.generation.tasks.choices import FamilyMenu
-    from agent_world_studio.generation.tasks.generate import (
+    from agent_world_studio.generation.tasks.proposals import (
         FamilyProposals,
         FamilyRequest,
         PlanRequest,
@@ -380,7 +399,7 @@ def test_concurrent_task_proposals_repair_a_workflow_collision(
     from io import StringIO
     from agent_world_studio.generation.progress import console_progress
     from agent_world_studio.generation.tasks import generate_tasks, validate_tasks
-    from agent_world_studio.generation.tasks.generate import FamilyProposals
+    from agent_world_studio.generation.tasks.proposals import FamilyProposals
     from agent_world_studio.task_plans import TaskPlanReport
 
     config = tomllib.loads(
@@ -664,7 +683,9 @@ def test_behavior_coverage_and_custom_guidance(world_contracts, reject_last):
     from contextlib import nullcontext
 
     from agent_world_studio.config import TaskSettings, parse_world_config
-    from agent_world_studio.generation.tasks.behaviors import generate_behavior_plans
+    from agent_world_studio.generation.tasks.generate_behaviors import (
+        generate_behavior_plans,
+    )
     from agent_world_studio.llm.client import InvalidModelResponse
     from agent_world_studio.models import ScalarField
     from agent_world_studio.task_plans import TaskPlanReport
@@ -728,11 +749,12 @@ def test_behavior_coverage_and_custom_guidance(world_contracts, reject_last):
             }
             return response_model.model_validate(raw, context=validation_context)
 
-    plans, versions = asyncio.run(
+    plans, versions, required_reads = asyncio.run(
         generate_behavior_plans(
             world_contracts, settings, model, Generator(), report, nullcontext, 42
         )
     )
+    assert required_reads == {}
     assert attempted[:4] == ["direct_lookup", "order_confirmation"] * 2
     assert len(plans.families) == 2
     assert [len(family.plans) for family in plans.families] == [
@@ -744,6 +766,13 @@ def test_behavior_coverage_and_custom_guidance(world_contracts, reject_last):
         "order_confirmation": 1 if reject_last else 2,
     }
     assert set(report.unsupported_behaviors) == {"search", "calculate"}
+    assert report.coverage["behavior_quotas"]["order_confirmation"] == {
+        "requested": 2,
+        "proposed": 3 if reject_last else 2,
+        "accepted": 1 if reject_last else 2,
+        "shortfall": 1 if reject_last else 0,
+    }
+    assert report.coverage["behavior_quotas"]["search"]["requested"] == 0
     if reject_last:
         assert "history window" in report.unsupported_behaviors["search"]
     assert report.accepted == (3 if reject_last else 4)
@@ -769,12 +798,104 @@ def test_behavior_settings_require_known_or_defined_behavior():
         enabled_behaviors(settings.behaviors)
 
 
+def test_seeded_remainder_is_independent_of_configuration_order():
+    from collections import Counter
+
+    from agent_world_studio.config import TaskSettings
+    from agent_world_studio.generation.tasks.coverage import behavior_slots
+
+    names = [f"behavior_{i}" for i in range(12)]
+
+    def allocate(order, seed):
+        settings = TaskSettings(
+            families=10,
+            plans_per_family=5,
+            behaviors={name: {"guidance": name} for name in order},
+        )
+        return behavior_slots(settings, {}, seed)
+
+    schedule = allocate(names, 42)
+    assert schedule == allocate(names, 42)
+    assert Counter(schedule) == Counter(allocate(reversed(names), 42))
+    assert Counter(schedule) != Counter(allocate(names, 43))
+    assert sorted(Counter(schedule).values()) == [4] * 10 + [5] * 2
+
+
+@pytest.mark.parametrize("concurrency", [1, 3])
+def test_exact_conflict_retries_only_the_later_behavior_slot(
+    world_contracts, concurrency
+):
+    import asyncio
+    from collections import Counter
+    from contextlib import nullcontext
+
+    from agent_world_studio.config import TaskSettings, parse_world_config
+    from agent_world_studio.generation.tasks.generate_behaviors import (
+        generate_behavior_plans,
+    )
+    from agent_world_studio.task_plans import TaskPlanReport
+
+    settings = TaskSettings(
+        families=3,
+        plans_per_family=1,
+        max_concurrency=concurrency,
+        behaviors={"summarize": {}},
+    )
+    workflow = Path(__file__).parents[2] / "configs/examples/example.toml"
+    model = parse_world_config(workflow.read_bytes()).generation.model_for("tasks")
+    report = TaskPlanReport(world_id="atlas", world_revision="a" * 64, status="running")
+    counts = Counter()
+
+    class Generator:
+        async def generate(
+            self, *, response_model, user_prompt, validation_context, **kwargs
+        ):
+            key = validation_context.plan_id
+            counts[key] += 1
+            goal = "Explain the current order status."
+            if key == "summarize_001":
+                await asyncio.sleep(0)
+            elif key == "summarize_003":
+                goal = "Summarize the status to sales."
+            elif counts[key] == 2:
+                assert "Exact duplicate of plan 'summarize_001'" in user_prompt
+                goal = "Summarize the status to the warehouse."
+            return response_model.model_validate(
+                {
+                    "goal": goal,
+                    "public_clues": "The customer's order number.",
+                    "starting_facts": "The order has a known status.",
+                    "success_condition": "The final reply states the current status.",
+                    "business_process_id": "shipment_coordination",
+                    "records": {"order": "orders"},
+                    "public_record_roles": ["order"],
+                    "required_read_fields": {"orders": ["status"]},
+                    "required_tool_ids": ["orders.get"],
+                },
+                context=validation_context,
+            )
+
+    plans, _, _ = asyncio.run(
+        generate_behavior_plans(
+            world_contracts, settings, model, Generator(), report, nullcontext, 42
+        )
+    )
+    assert counts == {"summarize_001": 1, "summarize_002": 2, "summarize_003": 1}
+    assert [r.plan_id for r in report.rejections] == ["summarize_002"]
+    assert report.coverage["behavior_quotas"] == {
+        "summarize": {"requested": 3, "proposed": 4, "accepted": 3, "shortfall": 0}
+    }
+    assert summarize(plans)[1] == [["summarize_001", "summarize_002", "summarize_003"]]
+
+
 def test_general_behaviors_use_catalog_and_read_only_tools(world_contracts, tmp_path):
     import asyncio
     from contextlib import nullcontext
 
     from agent_world_studio.config import TaskSettings, parse_world_config
-    from agent_world_studio.generation.tasks.behaviors import generate_behavior_plans
+    from agent_world_studio.generation.tasks.generate_behaviors import (
+        generate_behavior_plans,
+    )
     from agent_world_studio.task_plans import TaskPlanReport
 
     custom = "Investigate a delayed order using its real status."
@@ -819,10 +940,13 @@ def test_general_behaviors_use_catalog_and_read_only_tools(world_contracts, tmp_
                 "business_process_id": "shipment_coordination",
                 "records": {"order": "orders"},
                 "public_record_roles": ["order"],
+                "required_read_fields": {"orders": ["status"]},
                 "required_tool_ids": ["orders.get"],
             }
             for invalid in (
                 {"required_tool_ids": ["orders.invented"]},
+                {"required_read_fields": {"orders": ["note"]}},
+                {"required_read_fields": {"customers": ["name"]}},
                 {"public_record_roles": ["missing"]},
                 {"public_record_roles": []},
                 {"records": {"order": "absent_entity"}},
@@ -833,7 +957,7 @@ def test_general_behaviors_use_catalog_and_read_only_tools(world_contracts, tmp_
                     )
             return response_model.model_validate(raw, context=validation_context)
 
-    plans, _ = asyncio.run(
+    plans, _, required_reads = asyncio.run(
         generate_behavior_plans(
             world_contracts,
             settings,
@@ -846,6 +970,9 @@ def test_general_behaviors_use_catalog_and_read_only_tools(world_contracts, tmp_
         )
     )
     assert report.accepted == 4
+    assert required_reads == {
+        family.plans[0].id: {"orders": ["status"]} for family in plans.families
+    }
     assert not report.unsupported_behaviors
     assert summarize(plans)[2]["behaviors"] == dict.fromkeys(settings.behaviors, 1)
     for family in plans.families:

@@ -702,7 +702,7 @@ def test_world_writes_runtime_validated_tools(tmp_path: Path) -> None:
 def retail_task_replies() -> dict[type[BaseModel], JsonObject]:
     from agent_world_studio.generation.state import NegativeCase
     from agent_world_studio.generation.state.records import ScenarioContent
-    from agent_world_studio.generation.tasks.generate import (
+    from agent_world_studio.generation.tasks.proposals import (
         FamilyProposals,
         ProposedPlan,
     )
@@ -740,7 +740,7 @@ def retail_task_replies() -> dict[type[BaseModel], JsonObject]:
 def test_unified_bundle_publishes_and_revalidates_a_creation_and_slack_reply(tmp_path):
     from agent_world_studio import generate, load_bundle
     from agent_world_studio.generation.state.records import ScenarioContent
-    from agent_world_studio.generation.tasks.generate import (
+    from agent_world_studio.generation.tasks.proposals import (
         FamilyProposals,
         ProposedPlan,
     )
@@ -906,7 +906,7 @@ def test_generated_world_to_replayed_retail_return(tmp_path: Path) -> None:
 
 def test_unified_generation_preserves_world_when_task_planning_fails(tmp_path):
     from agent_world_studio import generate
-    from agent_world_studio.generation.tasks.generate import FamilyProposals
+    from agent_world_studio.generation.tasks.proposals import FamilyProposals
 
     config, author = retail_returns_inputs(tmp_path)
     author.task_responses[FamilyProposals] = {"families": []}
