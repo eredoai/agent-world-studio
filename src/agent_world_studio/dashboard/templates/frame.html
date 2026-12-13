@@ -1,54 +1,101 @@
-{% if partial %}
-  <title>{{ title }} · Agent World Studio</title>
-{% endif %}
-{% from "macros.html" import badge, empty, raw, report_notes, metrics, hidden_fields, path_link %}
-{% set glyph = {
-  "worlds": "◎",
-  "plans": "▤",
-  "scenarios": "◇",
-  "evaluations": "▥",
-  "activity": "∿",
-  "compare": "⇄",
-  "files": "▱"
-} %}
-{% macro navigation() %}
-  {% for group, keys in [('Workspace',['worlds','plans','scenarios','evaluations']),('Inspect',['activity','compare','files'])] %}
-    <div class="nav-group">
-      <p>{{ group }}</p>
-      {% for key in keys if key in nav %}
-        <a href="{{ link('worlds',world=none) if key=='worlds' else link(key) }}"
-           {% if key==page %}aria-current="page"{% endif %}><span aria-hidden="true">{{ glyph[key] }}</span>{{ nav[key] }}</a>
-      {% endfor %}
-    </div>
-  {% endfor %}
-{% endmacro %}
+{% if partial %}<title>{{ title }} · {{ brand }}</title>{% endif %}
+{% from "macros.html" import badge, empty, raw, report_notes, metrics, hidden_fields, path_link, judge_metrics, tokens, cost, usage_row %}
+{% from "icons.html" import icon, logo %}
+{% set evaluating = template == 'evaluations.html' %}
+{% set glyph = {'worlds':'layers','plans':'list','scenarios':'grid','evaluations':'traces','activity':'chart','compare':'compare','files':'reports'} %}
+{% set live = evaluating and (not query.get('run') or tab == 'runs' or current.status in ('Running','Stale')) %}
 <div id="workspace">
-  <aside class="rail">
-    <a href="/" class="brand"><span class="brandmark"
-                                    aria-hidden="true"></span><span>Agent World<span class="brand-light">Studio</span></span></a>
-    <nav aria-label="Workspace navigation">
-      {{ navigation() }}
-    </nav>
-    <div class="rail-footer">
-      <span class="led"></span><span>Local workspace<small>Read-only</small></span>
-    </div>
-  </aside>
-  <div class="surface">
-    <header class="topbar">
-      <details class="mobile-nav">
-        <summary aria-label="Open navigation">☰</summary>
-        <nav aria-label="Mobile navigation">
-          {{ navigation() }}
+  {% if evaluating %}
+    <div id="evaluation-progress" class="app">
+    {% if live and query.get('live') != '0' %}
+      <span hidden hx-get="{{ link() }}" hx-trigger="every 2s" hx-target="#evaluation-progress"
+            hx-select="#evaluation-progress" hx-swap="outerHTML show:none" hx-push-url="false"></span>
+    {% endif %}
+  {% endif %}
+  <header>
+    <div class="bar">
+      <a class="brand" href="/evaluations">{{ logo() }}{{ brand }}</a>
+      <span class="slash">/</span>
+      {% if evaluating and current %}
+        <details class="picker company">
+          <summary class="btn" aria-label="Choose company">{{ icon("building") }}<span class="truncate">{{ current.company }}</span>{{ icon("down",14) }}</summary>
+          <div class="menu"><strong>Choose company</strong>
+            {% for row in runs|unique(attribute="company") %}
+              <a href="{{ link('evaluations',run=row.path) }}" aria-current="{{ (current.company == row.company)|lower }}">{{ icon('building') }}{{ row.company }}</a>
+            {% endfor %}
+            {% if published %}
+              <strong>Collection</strong>
+              {% for dest in ['worlds','plans','scenarios','files'] %}
+                <a href="{{ link(dest) }}">{{ icon(glyph[dest]) }}{{ nav[dest] }}</a>
+              {% endfor %}
+            {% else %}<a href="/worlds">{{ icon('layers') }}All worlds</a>{% endif %}
+          </div>
+        </details>
+        <details class="picker runs">
+          <summary class="btn dark" aria-label="Choose run">{{ icon("layers",16,"model-icon") }}<span class="truncate">{{ current.config.model if current.config else "Unreadable" }}</span><span class="divider"></span><span class="run-number">Run #{{ current.number }}</span>{{ icon("down",14) }}</summary>
+          <div class="menu" id="run-table">
+            <a href="{{ link('evaluations',tab='runs') }}">{{ icon('list') }}All evaluation runs</a>
+            {% for row in runs %}
+              <a href="{{ link('evaluations',run=row.path,tab=tab if tab!='runs' else none,revision=query.get('revision')) }}" aria-current="{{ (current==row)|lower }}">
+                {{ icon("layers") }}<span>{{ row.config.model if row.config else 'Inspect run' }} · Run #{{ row.number }}
+                <small>{{ row.company }} · {{ row.config.backend }} · {{ row.status }}</small>
+                {% if row.config and row.config.started_at %}<small>{{ row.config.started_at.strftime('%b %d, %H:%M:%S %Z') }}</small>{% endif %}
+                {% if row.config %}<small>{{ row.passed }} / {{ row.config.scenario_ids|length }} passed · {{ row.graded }} / {{ row.config.scenario_ids|length }} graded</small>{% endif %}</span>
+              </a>
+            {% endfor %}
+          </div>
+        </details>
+      {% elif world %}<a class="truncate" href="{{ link('worlds') }}">{{ display_name(world) }}</a>
+      {% else %}<span class="muted truncate">{{ nav[page] }}</span>{% endif %}
+      <div class="grow"></div>
+      <button class="icon theme" aria-label="Switch color theme" title="Switch color theme">{{ icon('sun',18,'sun') }}{{ icon('moon',18,'moon') }}</button>
+      {% if evaluating %}<button class="icon" data-action="keys" aria-label="Keyboard shortcuts" title="Keyboard shortcuts">{{ icon("keyboard") }}</button>{% endif %}
+      {% if not (published and evaluating and current) %}
+      <details class="picker right">
+        <summary class="btn outline workspace" aria-label="Workspace navigation">{{ icon('grid') }}<span class="truncate">{{ 'Browse' if published else 'Workspace' if evaluating else nav[page] }}</span>{{ icon("down",14) }}</summary>
+        <nav class="menu" aria-label="Workspace navigation">
+          {% for key in ['evaluations','worlds','plans','scenarios','activity','compare','files'] if key in nav %}
+            <a href="{{ link('worlds',world=none) if key=='worlds' else link(key) }}" aria-current="{{ (page==key)|lower }}">{{ icon(glyph[key]) }}{{ nav[key] }}</a>
+          {% endfor %}
+          <a href="{{ link('evaluations',tab='runs') }}">{{ icon("list") }}All evaluation runs</a>
+          <a href="{{ link('evaluations',artifacts=1) }}">{{ icon("reports") }}Browse evaluation artifacts</a>
         </nav>
       </details>
-      <span class="crumb-root">Workspace</span><span class="slash">/</span><a href="{{ link(page, world=none) }}">{{ nav[page] }}</a>
-      {% if world %}
-        <span class="slash">/</span><a class="crumb-world" href="{{ link('worlds') }}">{{ display_name(world) }}</a>
       {% endif %}
-      <div class="root-label" title="{{ root }}"><span aria-hidden="true">⌑</span> {{ root.name or root }}</div>
-    </header>
-    <main id="main">
-      {% include template %}
-    </main>
+    </div>
+    {% if evaluating and current %}
+      <nav class="tabs" aria-label="Run review">
+        {% for name,glyph_name in [('Traces','traces'),('Overview','chart'),('Compare','compare'),('Reports','reports')] %}
+          <a href="{{ link('evaluations',run=current.path,tab=name|lower,live=query.get('live'),revision=query.get('revision')) }}" aria-current="{{ (tab==name|lower)|lower }}">{{ icon(glyph_name) }}{{ name }}</a>
+        {% endfor %}
+        <span class="row meta">
+          {{ badge(current.status) }} <span class="dot"></span>{{ current.graded }} / {{ current.config.scenario_ids|length }} graded
+          {% if current.config %}
+            <span class="dot"></span>{{ current.config.backend }}
+            {% if current.config.started_at %}<span class="dot"></span>{{ current.config.started_at.strftime('%b %d, %H:%M %Z') }}{% endif %}
+          {% endif %}
+          {% if live %}<a href="{{ link(live='1' if query.get('live')=='0' else '0') }}">{{ 'Resume' if query.get('live')=='0' else 'Pause' }} live updates</a>{% endif %}
+        </span>
+      </nav>
+    {% endif %}
+  </header>
+  <main id="main">
+    {% if evaluating %}{% include template %}
+    {% else %}
+      <section class="page workspace-page">
+        {% if page != 'evaluations' %}<a class="back btn outline" href="/evaluations">{{ icon('left') }} Back to traces</a>{% endif %}
+        {% include template %}
+      </section>
+    {% endif %}
+  </main>
+  {% if evaluating %}
+  <dialog id="shortcuts"><header class="pair"><h2>Keyboard shortcuts</h2><button class="icon" data-action="close" aria-label="Close">{{ icon('close') }}</button></header>
+    <div class="inside"><dl class="facts">
+      {% for key, action in [('/','Search traces'), ('↑ ↓','Previous or next trace'),('T','Expand or collapse tools'),('F','Jump to final answer'),('Esc','Close panel or menu')] %}
+        <dt>{{ action }}</dt><dd><kbd>{{ key }}</kbd></dd>
+      {% endfor %}
+    </dl></div>
+  </dialog>
   </div>
+  {% endif %}
 </div>

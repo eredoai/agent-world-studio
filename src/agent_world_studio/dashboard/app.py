@@ -30,9 +30,14 @@ NAV = {
 }
 
 
-def create_app(root: Path, *, published: bool = False) -> Starlette:
+def create_app(
+    root: Path, *, published: bool = False, reviewer: bool | None = None
+) -> Starlette:
     root = root.resolve()
+    if reviewer is None:
+        reviewer = not published
     nav = NAV
+    companies = {}
     bundle_sources = result_sources = artifact_sources = None
     if published:
         from ..publication.catalog import Catalog
@@ -41,9 +46,9 @@ def create_app(root: Path, *, published: bool = False) -> Starlette:
             key: NAV[key]
             for key in ("worlds", "plans", "scenarios", "evaluations", "files")
         }
-        bundle_sources = tuple(
-            company.bundle(root) for company in Catalog.load(root).companies
-        )
+        catalog = Catalog.load(root)
+        companies = {c.id: c.name for c in catalog.companies}
+        bundle_sources = tuple(c.bundle(root) for c in catalog.companies)
         result_sources = (root / "results",)
         artifact_sources = (*bundle_sources, *result_sources)
     templates = Environment(
@@ -66,11 +71,14 @@ def create_app(root: Path, *, published: bool = False) -> Starlette:
         duration=summary.format_duration,
         elapsed=summary.elapsed,
         nav=nav,
+        brand="Business Evals" if published else "Agent World Studio",
         published=published,
+        reviewer=reviewer,
     )
 
     def dashboard(request: Request) -> HTMLResponse:
-        page = request.path_params.get("page", "worlds")
+        home = request.url.path == "/" and not request.query_params
+        page = request.path_params.get("page", "evaluations" if home else "worlds")
         if page not in nav:
             raise HTTPException(404)
         query = dict(request.query_params)
@@ -89,9 +97,7 @@ def create_app(root: Path, *, published: bool = False) -> Starlette:
             encoded = urlencode(
                 {k: v for k, v in params.items() if v is not None and v != ""}
             )
-            return ("/" if target == "worlds" else f"/{target}") + (
-                "?" + encoded if encoded else ""
-            )
+            return f"/{target}" + ("?" + encoded if encoded else "")
 
         data = dict(
             root=root,
@@ -142,19 +148,26 @@ def create_app(root: Path, *, published: bool = False) -> Starlette:
             elif page == "evaluations" and not (
                 query.get("file") or query.get("artifacts")
             ):
-                if published and "evidence" in query:
+                if not reviewer and "evidence" in query:
                     raise HTTPException(404)
                 data.update(
                     evaluation_view(
                         root,
-                        query.get("run"),
-                        query.get("revision"),
-                        evidence=query.get("evidence"),
-                        reviewer=not published,
+                        query,
+                        companies=companies,
+                        reviewer=reviewer,
                         result_sources=result_sources,
                         bundle_sources=bundle_sources,
                     )
                 )
+                if home and not data["runs"]:
+                    page = "worlds"
+                    data.update(
+                        page=page,
+                        title=NAV[page],
+                        template="worlds.html",
+                        **views.registry(root, query, sources=bundle_sources),
+                    )
             elif page in ("files", "evaluations"):
                 data.update(
                     template="files.html",

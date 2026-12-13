@@ -1,0 +1,161 @@
+{% macro select_trace(key) -%}
+  {{ link(run=current.path,trace=key) }}
+{%- endmacro %}
+{% macro event(glyph,name,style,detail='') %}
+  <article class="event"><span class="avatar {{ style }}">{{ icon(glyph) }}</span>
+    <div class="grow"><div class="row byline"><h3>{{ name }}</h3><small>{{ detail }}</small></div>{{ caller() }}</div>
+  </article>
+{% endmacro %}
+<div class="review {{ 'show-list' if not trace else '' }}">
+  <aside class="list">
+    <div class="filters">
+      <div class="pair"><h2 class="row">Traces <span class="count">{{ visible|length }}</span></h2>
+        {% if trace %}<button class="mobile icon" data-action="back" aria-label="Close list">{{ icon('close') }}</button>{% endif %}
+      </div>
+      <form method="get" action="/evaluations" hx-get="/evaluations" hx-trigger="submit, input changed delay:250ms" hx-replace-url="true" hx-push-url="false" hx-sync="this:replace">
+        {{ hidden_fields(query,['trace','run','search']) }}<input type="hidden" name="run" value="{{ current.path }}">
+        <label class="search">{{ icon('search') }}<input id="trace-search" type="search" name="search" aria-label="Search traces" placeholder="Search traces…" value="{{ query.get('search','') }}"><kbd>/</kbd></label>
+      </form>
+      <div class="segment">
+        {% for label,count in [('All',traces|length),('Passed',current.passed),('Failed',failed|length)] %}
+          <a role="button" data-act="filter:{{ label }}" aria-pressed="{{ ((query.get('outcome') or 'All')==label)|lower }}" href="{{ link(run=current.path,outcome=label if label!='All' else none,trace=none) }}">{{ label }} <span>{{ count }}</span></a>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="entries scroll">
+      {% for item in visible %}
+        <a class="entry" aria-current="{{ (item==trace)|lower }}" href="{{ select_trace(item.scenario_id) }}">
+          {% if item.episode %}{{ mark(item.episode.score) }}{% else %}{{ icon("reports",16,"muted") }}{% endif %}
+          <span class="grow"><span class="label">{{ item.name }}</span>
+            <span class="sub"><code class="truncate">{{ item.scenario_id }}</code>
+            <span>{{ ('%.1fs'|format(item.duration.total_seconds())) if item.duration is not none else item.status }}</span></span>
+          </span>
+        </a>
+      {% else %}
+        <div class="empty">No matching traces<a class="btn outline" href="{{ link('evaluations',run=current.path) }}">Clear filters</a></div>
+      {% endfor %}
+    </div>
+  </aside>
+  {% if trace %}
+    {% set key = trace.scenario_id %}
+    {% set episode = trace.episode %}
+    {% set pos = visible.index(trace) %}
+    <section class="trace" data-trace="{{ current.path }}/{{ key }}">
+      <div class="tracehead">
+        <div class="pair">
+          <h1>{{ trace.name }}</h1>
+          <div class="steps"><span class="stepno">{{ pos+1 }} / {{ visible|length }} &nbsp;</span>
+          {% for step,glyph,label in [(-1,'left','Previous'),(1,'right','Next')] %}
+            {% if 0<=pos+step<visible|length %}
+              <a class="icon" data-step="{{ step }}" href="{{ select_trace(visible[pos+step].scenario_id) }}" aria-label="{{ label }} trace">{{ icon(glyph) }}</a>
+            {% else %}<button class="icon" disabled aria-label="{{ label }} trace">{{ icon(glyph) }}</button>{% endif %}
+          {% endfor %}
+          </div>
+        </div>
+        <div class="row meta"><code>{{ key }}</code><span class="dot"></span><span class="model">{{ current.config.model }}</span>
+          {% if trace.duration is not none %}<span class="duration">· {{ "%.1fs"|format(trace.duration.total_seconds()) }}</span>{% endif %}
+          <span class="mobile">{{ current.status }} · {{ current.graded }} / {{ traces|length }} graded</span>
+        </div>
+        <div class="row toolbar">
+          <h3>Conversation</h3>
+          <button class="mobile btn" data-action="list">{{ icon('list',14) }} Traces</button>
+          <button class="mobile result btn" data-action="grade">{{ mark(episode.score) if episode else icon('chart') }} Grade</button>
+          <span class="grow"></span>
+          {% if receipts %}<button class="btn" data-act="tools" data-action="tools">{{ icon("expand",14) }} <span id="toggle">Expand tools</span></button>{% endif %}
+          {% if answer is defined %}<button class="btn" data-action="answer">{{ icon("jump",14) }} Final answer</button>{% endif %}
+        </div>
+      </div>
+      <div class="thread scroll">
+        {% for problem in (current.problem,current.usage_problem,trace.problem) if problem %}<p class="alert error">{{ problem }}</p>{% endfor %}
+        {% call event('person','User','person') %}
+          <p>{{ trace.task.instruction if trace.task else 'Task instruction unavailable for this bundle revision.' }}</p>
+        {% endcall %}
+        {% if receipts %}
+          {% call event('tool','Tool calls','tool',receipts|length ~ ' successful') %}
+            <div class="tools">
+              {% for call in receipts %}
+                <details><summary>{{ icon('right',14,'arrow') }}<code>{{ call.tool_id }}</code><small>{{ call.role }}</small>{{ icon('pass',14,'good') }}</summary>
+                  <div class="payload"><div><small>Arguments</small><pre>{{ call.arguments|pretty }}</pre></div><div><small>Result</small><pre>{{ call.result|pretty }}</pre></div></div>
+                </details>
+              {% endfor %}
+            </div>
+          {% endcall %}
+        {% endif %}
+        {% if answer is defined %}
+          {% call event('spark','Final answer','final') %}<p>{{ answer or 'No final text returned.' }}</p>{% endcall %}
+        {% elif episode %}
+          {% call event('spark','Assistant','agent') %}<p>Conversation details unavailable.</p>{% endcall %}
+        {% else %}
+          {% call event('spark',trace.status,'agent') %}
+            {% if trace.attempt.last_seen %}<p>Last seen {{ duration(now-trace.attempt.last_seen) }} ago</p>{% endif %}
+            {% if trace.attempt.failure %}
+              <p>{{ trace.attempt.failure.error }}</p>
+              {% if trace.attempt.failure.assertion_id %}<p>{{ trace.attempt.failure.assertion_id }} · {{ trace.attempt.failure.observed_shape }}</p>{% endif %}
+            {% endif %}
+            <p>No grade recorded.</p>
+          {% endcall %}
+        {% endif %}
+      </div>
+    </section>
+    <aside class="grade scroll">
+      <div class="block">
+        <div class="pair"><h2>Trace score</h2><button class="btn mobile result outline" data-action="back">Back to trace</button></div>
+        {% if episode %}
+          <div class="pair" title="{{ key }} · Score {{ episode.score }}"><div class="score {{ 'good' if episode.score else 'bad' }}">{{ episode.score }}<span>/ 1</span></div>
+            <span class="badge {{ 'good' if episode.score else 'bad' }}">{{ mark(episode.score) }}{{ trace.status }}</span>
+          </div>
+        {% else %}<p>Unscored · {{ trace.status }}</p>{% endif %}
+      </div>
+      {% if episode %}
+        <div class="block">
+          <div class="pair"><h2>Grading checks</h2><small>{{ episode.assertions.values()|sum }} / {{ episode.assertions|length }} passed</small></div>
+          <div class="checks">
+            {% for name, passed in episode.assertions.items() %}
+              <details {% if not passed %}open class="bad"{% endif %}><summary>{{ mark(passed) }}<span class="grow">{{ name|replace('_',' ') }}</span>{{ icon("right",14,"arrow muted") }}</summary><p>{{ name }} · {{ 'Passed' if passed else 'Failed' }}</p></details>
+            {% endfor %}
+          </div>
+          {% if reviewer %}
+            {% if trace.evidence %}
+              <a class="btn outline wide" href="{{ link(run=current.path,evidence=key) }}" hx-target="#review-dialog" hx-select="#evidence" hx-swap="innerHTML show:none" hx-push-url="false">{{ icon('lock',14) }} {{ 'View judge trace' if trace.judged else 'Review assertion evidence' }}</a>
+            {% else %}{{ badge('Missing grading evidence') }}{% endif %}
+          {% endif %}
+        </div>
+        <div class="block">
+          <h2>Task usage</h2>
+          <dl class="facts"><dt>Total tokens</dt><dd>{{ tokens(trace.total) }}</dd><dt>Cost (USD)</dt><dd>{{ cost(trace.total) }}</dd></dl>
+        </div>
+        {% if trace.judge_unknown or trace.judged or trace.judge %}
+          <div class="block"><div class="pair"><h2>Judge usage</h2><small>{{ current.config.judge.model if current.config.judge else "" }}</small></div>
+          {% if trace.judge %}{{ judge_metrics(trace.judge) }}{% else %}<p>Not reported</p>{% endif %}</div>
+        {% endif %}
+        <div class="block"><h2>Agent usage</h2>
+          <dl class="facts">
+            {% if trace.duration is not none %}<dt>Duration</dt><dd>{{ "%.1fs"|format(trace.duration.total_seconds()) }}</dd>{% endif %}
+            {% if receipts is defined %}<dt>Successful tools</dt><dd>{{ receipts|length }}</dd>{% endif %}
+            <dt>Requests</dt><dd>{{ trace.solver.calls if trace.solver else 'Not reported' }}</dd>
+            <dt>Total tokens</dt><dd>{{ tokens(trace.solver) }}</dd>
+            <dt>Cost (USD)</dt><dd>{{ cost(trace.solver) }}</dd>
+          </dl>
+        </div>
+      {% endif %}
+      <div class="block"><h2>Run usage · Graded tasks</h2>
+        <dl class="facts"><dt>Total tokens</dt><dd>{{ tokens(run_usage) }}</dd><dt>Cost (USD)</dt><dd>{{ cost(run_usage) }}</dd></dl>
+        {% if has_judges %}
+          <h3>Judge usage</h3>
+          {% if judge_usage %}{{ judge_metrics(judge_usage) }}{% else %}<p>Judge totals unavailable</p>{% endif %}
+        {% endif %}
+        {% if reviewer %}
+          {% if not trace.judged and has_judges %}
+            {% set judged = traces|selectattr('judged')|first %}
+            {% if judged %}<a class="line" href="{{ trace_link(judged.scenario_id) }}">View judge trace · {{ judged.scenario_id }}</a>{% endif %}
+          {% endif %}
+        {% endif %}
+      </div>
+      <div class="block"><h2>Run details</h2>{{ run_details() }}
+        {% if bundle_path %}<a class="btn outline wide" href="{{ link('scenarios',output=bundle_path,scenario=key) }}">Inspect scenario {{ icon('right') }}</a>{% endif %}
+        <a class="btn outline wide" href="{{ link('evaluations',tab='runs') }}">View live runs</a>
+      </div>
+    </aside>
+  {% else %}{{ empty('No trace selected') }}{% endif %}
+</div>
+<dialog id="review-dialog" aria-label="Grading evidence"></dialog>

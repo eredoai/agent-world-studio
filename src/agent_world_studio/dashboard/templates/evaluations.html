@@ -1,95 +1,136 @@
-{% macro assertions(episode) %}
+{% macro mark(score) -%}
+  {{ icon('pass' if score else 'fail',16,'good' if score else 'bad') }}
+{%- endmacro %}
+{% macro trace_link(key) -%}
+  {{ link('evaluations',run=current.path,trace=key,live=query.get('live')) }}
+{%- endmacro %}
+{% macro run_details() %}
   <dl class="facts">
-    {% for assertion, passed in episode.assertions.items() %}<dt>{{ assertion }}</dt><dd>{{ badge('passed' if passed else 'failed') }}</dd>{% endfor %}
+    <dt>Company</dt><dd>{{ current.company }}</dd>
+    <dt>Model</dt><dd>{{ current.config.model }}</dd>
+    <dt>Backend</dt><dd>{{ current.config.backend }}</dd>
+    <dt>Harness</dt><dd>{{ current.config.harness }}</dd>
+    <dt>Bundle revision</dt><dd><code title="{{ current.revision }}">{{ current.revision[:12] if current.revision else 'Unknown' }}</code></dd>
+    <dt>Turn limit</dt><dd>{{ current.config.max_turns or 'Unlimited' }}</dd>
+    <dt>Timeout</dt><dd>{{ (current.config.timeout_seconds|string ~ ' s') if current.config.timeout_seconds else 'Unlimited' }}</dd>
+    {% if current.config.max_concurrency %}<dt>Concurrency</dt><dd>{{ current.config.max_concurrency }}</dd>{% endif %}
+    <dt>Run</dt><dd><code>{{ current.path }}</code></dd>
   </dl>
-  {% if not published %}
-    {% if episode.scenario_id in evidence_ids %}
-      <a href="{{ link(evidence=episode.scenario_id) }}">Review assertion evidence</a>
-    {% else %}
-      {{ badge('Missing grading evidence') }}
-    {% endif %}
-  {% endif %}
 {% endmacro %}
-{% set can_refresh = not current or current.status in ('Running', 'Stale') %}
-<header class="heading">
-  <h1>Evaluations</h1>
-  <a href="{{ link('evaluations', artifacts=1) }}">Browse evaluation artifacts</a>
-</header>
-<div id="evaluation-progress">
-{% if query.get('live') != '0' and can_refresh %}
-  <span hidden hx-get="{{ link() }}" hx-trigger="every 2s" hx-target="#evaluation-progress"
-        hx-select="#evaluation-progress" hx-swap="outerHTML show:none" hx-push-url="false"></span>
-{% endif %}
-{% if current %}
-  <section class="panel padded">
-    <h2>{% if current.config %}{{ current.config.model }} · {{ current.config.backend }}{% else %}Unreadable evaluation{% endif %}</h2>
-    <p><code>{{ current.path }}</code></p>
-    {% if current.config %}
-      <dl class="facts">
-        {% if current.config.company %}<dt>Company</dt><dd>{{ current.config.company }}</dd>{% endif %}
-        <dt>Status</dt><dd>{{ badge(current.status) }}</dd>
-        <dt>Harness</dt><dd>{{ current.config.harness }}</dd>
-        <dt>Turn limit</dt><dd>{{ current.config.max_turns or 'Unlimited' }}</dd>
-        <dt>Timeout</dt><dd>{{ (current.config.timeout_seconds|string ~ ' s') if current.config.timeout_seconds else 'Unlimited' }}</dd>
-        {% if current.config.max_concurrency %}<dt>Concurrency</dt><dd>{{ current.config.max_concurrency }}</dd>{% endif %}
-      </dl>
-    {% endif %}
-    {% if current.problem %}<p class="alert error">{{ current.problem }}</p>{% endif %}
-    {% if current.attempts %}
-      <h3>Scenarios</h3>
-      {% for attempt in current.attempts %}
-        <div class="run-row"><span>{{ attempt.scenario_id }}</span>{{ badge(attempt.status) }}
-          {% if attempt.grade %}<span>Score {{ attempt.grade.episode.score }}</span>{% endif %}
-          {% if attempt.last_seen %}<span>Last seen {{ duration(now - attempt.last_seen) }} ago</span>{% endif %}
-          {% if attempt.failure %}<span>{{ attempt.failure.error }}</span>{% endif %}
-          {% if attempt.failure and attempt.failure.assertion_id %}<span>{{ attempt.failure.assertion_id }} · {{ attempt.failure.observed_shape }}</span>{% endif %}
-        </div>
-        {% if attempt.grade %}
-          {{ assertions(attempt.grade.episode) }}
+{% macro stat(label,value,note,style='') %}
+  <div class="stat"><span>{{ label }}</span><b class="{{ style }}">{{ value }}</b><small>{{ note }}</small></div>
+{% endmacro %}
+{% macro rate(passed,count) -%}
+  {{ ((100 * passed / count)|round(1)|string ~ '%') if count else 'Unscored' }}
+{%- endmacro %}
+{% if tab=='traces' %}
+  {% include "traces.html" %}
+{% else %}
+  <section class="page">
+    <header class="pair">
+      <div><h1>{{ {'overview':'Run overview','compare':'Compare runs','reports':'Failure report'}.get(tab,'Evaluation runs') }}</h1>
+        {% if current and current.config %}
+          <p>{{ current.company }} · {{ current.config.model }} · Run #{{ current.number }} · {{ current.status }}</p>
         {% endif %}
-      {% endfor %}
+      </div>
+      {% if tab=='overview' %}
+        <a class="btn dark" href="{{ link(tab='traces',outcome='Failed',trace=none,search=none) }}">Review failures {{ icon('arrow') }}</a>
+      {% elif tab=='reports' %}
+        <button class="btn dark" data-action="export">{{ icon('download') }} Export Markdown</button>
+      {% elif tab=='compare' and candidates %}
+        <label class="row">Baseline
+          <select class="select" id="baseline" aria-label="Baseline run">
+            {% for row in candidates %}<option value="{{ link(baseline=row.path) }}" {% if row==baseline %}selected{% endif %}>Run #{{ row.number }} · {{ row.config.model }}</option>{% endfor %}
+          </select>
+        </label>
+      {% else %}
+        <a class="btn outline" href="{{ link('evaluations', artifacts=1) }}">Browse evaluation artifacts</a>
+      {% endif %}
+    </header>
+    {% if current and current.problem %}<p class="alert error">{{ current.problem }}</p>{% endif %}
+    {% if current and current.usage_problem %}<p class="alert error">{{ current.usage_problem }}</p>{% endif %}
+    {% if tab=='overview' %}
+      <div class="stats">
+        {{ stat("Pass rate",rate(current.passed,current.graded),current.passed|string ~ ' passed · ' ~ current.graded ~ ' graded','highlight') }}
+        {{ stat("Total tokens",tokens(run_usage),"Agent and judge") }}
+        {{ stat("Judge tokens",tokens(judge_usage) if has_judges else '—',cost(judge_usage) if has_judges else 'No recorded judgments','tool-value') }}
+        {{ stat("Overall spend",cost(run_usage),"USD · Graded tasks") }}
+      </div>
+      <div class="box">
+        <div class="pair"><h2>Trace outcomes</h2><div class="row small">{{ mark(1) }}{{ current.passed }} passed {{ mark(0) }}{{ failed|length }} failed</div></div>
+        <div class="strip">
+          {% for item in traces %}
+            <a href="{{ trace_link(item.scenario_id) }}" title="{{ item.scenario_id }} · {{ item.status }}" class="{{ 'neutral' if not item.episode else 'bad' if not item.episode.score else '' }}">
+              {% if item.episode %}{{ mark(item.episode.score) }}{% endif %}{{ loop.index }}
+            </a>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="grid">
+        <section class="box"><h2>Pass rate by task</h2>
+          {% for name, items in groups.items() %}
+            {% set passed = items|sum(attribute='episode.score') %}
+            <a class="line" href="{{ link(tab='traces',search=name,trace=none,outcome=none) }}"><span class="grow">{{ name|replace('_',' ')|capitalize }}<small>{{ passed }} of {{ items|length }} passed</small></span>{{ rate(passed,items|length) }}{{ icon('right') }}</a>
+          {% else %}<p>No graded tasks yet.</p>{% endfor %}
+        </section>
+        <section class="box"><h2>Failed checks</h2>
+          {% for item in failed %}
+            <a class="line" href="{{ trace_link(item.scenario_id) }}">{{ mark(0) }}<span class="grow">{{ item.episode.assertions|dictsort|rejectattr('1')|map(attribute='0')|join(' · ') }}<small>{{ item.scenario_id }}</small></span>{{ icon('right') }}</a>
+          {% else %}<p>No failed checks recorded.</p>{% endfor %}
+        </section>
+        <section class="box"><h2>Run usage</h2>
+          <table><thead><tr><th>Graded tasks</th><th>Total tokens</th><th>Cost (USD)</th></tr></thead>
+          <tbody>{{ usage_row('Agent',solver_usage) }}{{ usage_row('Judge',judge_usage) }}{{ usage_row('Total',run_usage) }}</tbody></table>
+          {% if has_judges and not judge_usage %}<p>Judge totals unavailable</p>{% endif %}
+          {% if current.graded != traces|length %}<p>Unscored tasks are excluded.</p>{% endif %}
+        </section>
+        <section class="box"><h2>Run details</h2>{{ run_details() }}
+          <dl class="facts"><dt>Avg. duration</dt><dd>{{ '%.1fs'|format(average_duration) if average_duration is not none else 'Not reported' }}</dd></dl>
+        </section>
+      </div>
+      <section class="box">
+        <h2>Evaluation spend</h2>
+        <p>All completed runs{{ ' for this revision' if query.get('revision') else ' in this workspace' }}. Resumed runs count once.</p>
+        <table><thead><tr><th>Scope</th><th>Total tokens</th><th>Cost (USD)</th></tr></thead>
+          <tbody>{{ usage_row(completed_count|string ~ ' completed runs',evaluation_total) }}</tbody>
+        </table>
+      </section>
+    {% elif tab=='compare' %}
+      {% if pairs %}
+        <div class="stats">
+          {{ stat("Baseline",rate(previous,pairs|length),'Run #' ~ baseline.number) }}
+          {{ stat("Current",rate(after,pairs|length),'Run #' ~ current.number) }}
+          {{ stat("Change",'%+.1f pp'|format(100*(after-previous)/pairs|length),'Percentage points','bad' if after<previous else 'good' if after>previous else '') }}
+          {{ stat("Changed outcomes",changed,((changed+after-previous)//2)|string ~ ' improved · ' ~ ((changed-after+previous)//2) ~ ' regressed') }}
+        </div>
+        <h2>Paired traces</h2><p class="muted">{{ pairs|length }} shared scenarios · Matching bundle and runtime revisions</p>
+        <div class="table">
+          {% for episode, before in pairs %}
+            <a class="line" href="{{ trace_link(episode.scenario_id) }}"><span class="grow">{{ episode.scenario_id }}</span>
+              <span class="{{ 'good' if episode.score>before else 'bad' if episode.score<before else 'muted' }}">{{ 'Improved' if episode.score>before else 'Regressed' if episode.score<before else 'Unchanged' }}</span>
+              {{ mark(before) }}{{ icon('arrow') }}{{ mark(episode.score) }}{{ icon('right') }}</a>
+          {% endfor %}
+        </div>
+      {% else %}{{ empty('No paired traces', 'Choose completed runs with shared tasks and matching bundle and runtime revisions.') }}{% endif %}
+    {% elif tab=='reports' %}
+      <div id="failure-report">
+        <h2>{{ failed|length }} failed traces</h2><p class="muted">{{ current.graded }} of {{ traces|length }} graded · {{ traces|length - current.graded }} unscored</p>
+        <div class="table">
+          {% for item in traces if not item.episode or not item.episode.score %}
+            <a class="line" href="{{ trace_link(item.scenario_id) }}">
+              {% if item.episode %}{{ mark(0) }}{% else %}{{ icon("reports") }}{% endif %}
+              <span class="grow">{{ item.scenario_id }}<small>{{ item.episode.assertions|dictsort|rejectattr('1')|map(attribute='0')|join(' · ') if item.episode else 'Unscored · ' ~ item.status }}</small></span>{{ icon("right") }}
+            </a>
+          {% endfor %}
+        </div>
+      </div>
+    {% else %}
+      {% include 'runs.html' %}
     {% endif %}
-    {% if current.scores %}
-      <p>Bundle <code>{{ current.scores.bundle_revision }}</code></p>
-      {% for episode in current.scores.episodes %}
-        <details class="disclosure">
-          <summary>{{ episode.scenario_id }} · Score {{ episode.score }}</summary>
-          {% if bundle_path %}<a href="{{ link('scenarios', output=bundle_path, scenario=episode.scenario_id) }}">Inspect scenario</a>{% endif %}
-          {{ assertions(episode) }}
-        </details>
-      {% endfor %}
+    {% if artifacts %}
+      <section class="box"><h2>Run artifacts</h2>
+        {% for path in artifacts %}{{ path_link(path, link('files',file=path)) }}{% endfor %}
+      </section>
     {% endif %}
-    <h3>Run artifacts</h3>
-    {% for path in artifacts %}{{ path_link(path, link('files', file=path)) }}{% endfor %}
   </section>
 {% endif %}
-<section class="panel padded" id="run-table">
-  <div class="panel-head"><h2>Runs</h2>
-    {% if can_refresh %}
-      <a class="quiet" href="{{ link(live='0' if query.get('live') != '0' else '1') }}">{{ 'Pause live updates' if query.get('live') != '0' else 'Resume live updates' }}</a>
-    {% else %}
-      <a class="quiet" href="{{ link('evaluations', revision=query.get('revision')) }}">View live runs</a>
-    {% endif %}
-    {% if query.get('revision') %}<a href="{{ link('evaluations') }}">All revisions</a>{% endif %}
-  </div>
-  {% if runs %}
-    <div class="table-wrap"><table class="inventory evaluation-runs">
-      <thead><tr><th>Model</th><th>Company</th><th>Backend / harness</th><th>Revision</th><th>Status</th><th>Scenarios passed</th></tr></thead>
-      <tbody>
-        {% for row in runs %}
-          <tr>
-            <td><a href="{{ link('evaluations', run=row.path, revision=query.get('revision')) }}">{{ row.config.model if row.config else 'Inspect run' }}</a><small class="row-path">{{ row.path }}</small></td>
-            <td data-label="Company">{{ row.config.company if row.config and row.config.company else '—' }}</td>
-            <td data-label="Backend / harness">{% if row.config %}{{ row.config.backend }}<small class="row-path">{{ row.config.harness }}</small>{% else %}—{% endif %}</td>
-            <td data-label="Revision">{% if row.revision %}<a href="{{ link('evaluations', revision=row.revision) }}"><code>{{ row.revision[:8] }}</code></a>{% else %}—{% endif %}</td>
-            <td data-label="Status">{{ badge(row.status) }}{% if row.attempts %}<small class="row-path">{{ row.graded }} / {{ row.attempts|length }} graded</small>{% endif %}</td>
-            <td data-label="Scenarios passed">{{ (row.passed|string ~ ' / ' ~ row.config.scenario_ids|length) if row.scores or row.graded else '—' }}</td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table></div>
-  {% else %}
-    {{ empty('No evaluation runs', 'Run an evaluation from this repository.' if published else 'Run agws evaluate with its output directory inside this workspace.') }}
-  {% endif %}
-</section>
-</div>

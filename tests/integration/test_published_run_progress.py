@@ -34,6 +34,7 @@ def test_native_worker_progress_is_visible_in_both_dashboards(
     (tmp_path / "results/linked.txt").symlink_to(tmp_path / "setup.txt")
     author = TestClient(create_app(tmp_path))
     recipient = TestClient(create_app(tmp_path, published=True))
+    local = TestClient(create_app(tmp_path, published=True, reviewer=True))
     assert "No evaluation runs" in recipient.get("/evaluations").text
     assert company.name in recipient.get("/").text
     assert recipient.get("/activity").status_code == 404
@@ -68,6 +69,10 @@ def test_native_worker_progress_is_visible_in_both_dashboards(
     with pytest.raises(ValueError, match="assertion IDs"):
         worker.complete(scored | {"assertions": {"unrelated": False}, "score": 0})
     worker.complete(scored)
+    detail_query = query | {"evidence": key}
+    assert "Review assertion evidence" in local.get("/evaluations", params=query).text
+    assert "Expected" in local.get("/evaluations", params=detail_query).text
+    assert local.get("/activity").status_code == 404
     for app in (recipient, author):
         body = app.get("/evaluations", params=query).text
         assert "1 / 1 graded" in body and key in body and "Running" in body
@@ -88,7 +93,6 @@ def test_native_worker_progress_is_visible_in_both_dashboards(
 
     private = run.directory / "private" / f"{key}.json"
     evidence = json.loads(private.read_bytes())
-    detail_query = query | {"evidence": key}
     review = author.get("/evaluations", params=detail_query)
     assert review.headers["cache-control"] == "no-store"
     assert evidence["attempt_id"] in review.text and evidence["run_id"] in review.text
@@ -108,7 +112,15 @@ def test_native_worker_progress_is_visible_in_both_dashboards(
     alias = run.directory / "linked.json"
     alias.symlink_to(private)
     assert marker in author.get("/evaluations", params=detail_query).text
-    for app in (author, recipient):
+    assert marker in local.get("/evaluations", params=detail_query).text
+    for tab in ("traces", "overview", "compare", "reports", "runs"):
+        for app in (author, recipient, local):
+            page = app.get("/evaluations", params=query | {"tab": tab})
+            assert page.status_code == 200
+            assert marker not in page.text
+    assert "Business Evals" in recipient.get("/").text
+    assert "Agent World Studio" in author.get("/").text
+    for app in (author, recipient, local):
         assert marker not in app.get("/evaluations", params=query).text
         for target in (private, alias):
             name = target.relative_to(tmp_path).as_posix()

@@ -41,6 +41,15 @@
     {% endfor %}
   </dl>
 {%- endmacro %}
+{% macro judge_metrics(usage) -%}
+  <dl class="judge-stats">
+    {% for label, value in [('Input tokens', usage.prompt_tokens), ('Output tokens', usage.completion_tokens),
+                            ('Total tokens', usage.total_tokens), ('Cached input tokens', usage.cached_tokens),
+                            ('Requests', usage.calls), ('Cost (USD)', usage.cost_usd)] %}
+      <div><dt>{{ label }}</dt><dd>{{ value if value is not none else 'Not reported' }}</dd></div>
+    {% endfor %}
+  </dl>
+{%- endmacro %}
 {% macro hidden_fields(query, omit) -%}
   {% for key, value in query.items() if key not in omit %}
     <input type="hidden" name="{{ key }}" value="{{ value }}">
@@ -52,4 +61,13 @@
       <small>{{ sub }}</small>
     {% endif %}
   </span><b aria-hidden="true">↗</b></a>
+{%- endmacro %}
+{% macro tokens(usage) -%}
+  {{ '{:,}'.format(usage.total_tokens) if usage and usage.total_tokens is not none else 'Not reported' }}
+{%- endmacro %}
+{% macro cost(usage) -%}
+  {{ '$' ~ '{:f}'.format(usage.cost_usd) if usage and usage.cost_usd is not none else 'Not reported' }}
+{%- endmacro %}
+{% macro usage_row(label, usage) -%}
+  <tr><th>{{ label }}</th><td>{{ tokens(usage) }}</td><td>{{ cost(usage) }}</td></tr>
 {%- endmacro %}

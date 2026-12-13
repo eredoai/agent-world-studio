@@ -278,7 +278,11 @@ The trusted recorder writes `private/<scenario-id>.json` inside the run director
 
 The run's `config.json` records model settings, deadlines and the selected task IDs. Its `environment` section identifies the Studio runtime, Python, SQLite, providers, runner packages, adapter source and available workspace lockfiles. Halo reports its separate Python installation. A null sampling option means the runner supplied no explicit value. Custom executables that omit runner metadata leave that entry null. The recorder saves API key variable names without their values.
 
-Open **Evaluations** in the local author dashboard and select **Review assertion evidence** for a graded scenario. The published dashboard and generic file browser exclude the private records. Workers update their heartbeat every 30 seconds. The dashboard marks an attempt stale after 90 seconds without an update. A grading failure leaves the attempt unscored.
+Open **Evaluations** in Studio or start the published collection's local dashboard with `uv run python eval.py dashboard`. **Traces** shows the latest run. Search or filter tasks, then use the arrow keys to move between them. Local reviewers can inspect successful tool calls and the final answer. **Overview** shows pass rates and usage, **Compare** pairs shared tasks from matching bundle and runtime revisions, and **Reports** exports failed checks and unscored tasks as Markdown. Open the run picker for **All evaluation runs**.
+
+Select a run and choose **View judge trace** on a graded rubric to see the judge's verdict, explanation, criterion, graded text, selected facts and prompt. Judge usage is shown separately for the attempt and across graded scenarios in the run. Cached input tokens are included in input tokens. Missing counts appear as **Not reported**. For deterministic checks choose **Review assertion evidence**.
+
+Anyone who can access the local dashboard can review that run's evidence. Keep it on a trusted machine. The generic file browser and downloads exclude private records. Workers update their heartbeat every 30 seconds. The dashboard marks an attempt stale after 90 seconds without an update. A grading failure leaves the attempt unscored.
 
 [Review recorded attempts](attempt-review.md) to collect blind human labels and measure grading errors by behavior. Use [held-out attempts](difficulty.md) to compare difficulty targets with verified solver performance.
 

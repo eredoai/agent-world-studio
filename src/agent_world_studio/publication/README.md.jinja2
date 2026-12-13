@@ -55,6 +55,12 @@ uv run python eval.py dashboard
 
 The root command runs each company. The company script selects its own bundle. Available values for `--backend` are {{ catalog.backends | join(', ') }}. The first is the default. Set `--max-turns` and `--timeout-seconds` to change the limits per attempt. The dashboard reads live progress, assertion outcomes and completed scores from `results/`. Each run keeps its native trace alongside the shared report.
 
+The launcher prints per-task status, outcomes and totals to stderr. Successful runs return JSON on stdout. Set spending limits with the provider. When available, `usage.json` records solver and judge usage per graded task and totals for the run. Missing prices leave the corresponding USD costs unknown.
+
+Open **Traces** to search tasks and inspect recorded tool calls and answers. **Overview** shows costs and outcomes. **Compare** pairs tasks across runs with matching bundle and runtime revisions. **Reports** exports failed checks and unscored tasks as Markdown.
+
+Select a run and choose **View judge trace** for a graded rubric. The local dashboard shows the judge's explanation, the criterion, the text it graded and the facts it received. Judge token counts appear for each attempt and for the run when reported. Choose **Review assertion evidence** for deterministic checks. Keep the dashboard local and share `results.json` for scores. The run's `private/` directory contains reviewer evidence.
+
 Both `controls` and `evaluate` print the selected company and task IDs to stderr before starting. If several companies share a task ID, select the company first with `uv run python eval.py --company {{ company.id }} controls --task {{ task }}` or use its company script.
 
 `evaluate` shows each company's active scenarios, elapsed time, graded count, passes, incorrect answers and attempt errors on stderr. Redirect stdout to save the final JSON report.

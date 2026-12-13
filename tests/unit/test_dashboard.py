@@ -219,3 +219,56 @@ def test_attempt_heartbeat_recovery_and_unscored_failure(
     assert status in failed and "Stale" not in failed
     assert "0 / 1 graded" in failed and "Score 0" not in failed
     assert 'hx-trigger="every 2s"' not in failed
+
+
+def test_comparison_pairs_only_matching_tasks_and_revisions(tmp_path: Path) -> None:
+    def save_run(name: str, runtime: str, scores: dict[str, int]) -> None:
+        folder = tmp_path / name
+        folder.mkdir()
+        settings = dict(backend="inspect-ai", model="fixture", bundle_revision="b" * 64)
+        write_json(
+            folder / "config.json",
+            {
+                **settings,
+                "bundle": str(tmp_path / "bundle"),
+                "base_url": "http://localhost/v1",
+                "output_dir": str(tmp_path),
+                "runtime_revision": runtime,
+                "scenario_ids": list(scores),
+            },
+        )
+        write_json(
+            folder / "results.json",
+            {
+                **settings,
+                "harness": "generate",
+                "directory": str(folder),
+                "episodes": [
+                    dict(
+                        scenario_id=key,
+                        score=score,
+                        assertions={"sent_email": bool(score)},
+                        bundle_revision=settings["bundle_revision"],
+                        runtime_revision=runtime,
+                        runtime_version="0.1",
+                        provider_versions={},
+                    )
+                    for key, score in scores.items()
+                ],
+            },
+        )
+
+    save_run("baseline", "a" * 64, {"shared": 1, "old": 0})
+    save_run("new", "a" * 64, {"new": 1, "shared": 0})
+    save_run("other", "c" * 64, {"shared": 1})
+    client = dashboard(tmp_path)
+    query = {"run": "new", "tab": "compare"}
+    comparison = client.get(
+        "/evaluations", params=query | {"baseline": "baseline"}
+    ).text
+    assert "Regressed" in comparison and "-100.0 pp" in comparison
+    mismatch = client.get("/evaluations", params=query | {"baseline": "other"}).text
+    assert "No paired traces" in mismatch
+    for tab in ("overview", "reports"):
+        html = client.get("/evaluations", params=query | {"tab": tab}).text
+        assert "sent_email" in html and "trace=shared" in html

@@ -47,6 +47,7 @@ def test_evaluate_observes_final_answer_and_generated_receipt(
     from scripted_model import scripted_model
     from starlette.testclient import TestClient
     from agent_world_studio.dashboard.app import create_app
+    from agent_world_studio.publication.catalog import Catalog, Company
 
     if backend == "inspect-ai":
         pytest.importorskip("inspect_ai")
@@ -224,8 +225,59 @@ def test_evaluate_observes_final_answer_and_generated_receipt(
                     )
                     assert "Self-judged" not in body and "Judge explanation" in body
                     assert json.dumps(grade.rubric_input.evidence, indent=2) in body
+                    published = tmp_path / "published"
+                    shutil.copytree(run.directory, published / "results" / "run")
+                    company = Company(
+                        id=grade.company,
+                        name=bundle.world.company.name,
+                        bundle_revision=grade.bundle_revision,
+                    )
+                    catalog = Catalog(backends=[backend], companies=[company])
+                    (published / "catalog.json").write_text(catalog.model_dump_json())
+                    local = TestClient(
+                        create_app(published, published=True, reviewer=True)
+                    )
+                    selected = {"run": "results/run"}
+                    overview = local.get("/evaluations", params=selected).text
+                    assert (
+                        "View judge trace" in overview
+                        and private_reason not in overview
+                    )
+                    review = selected | {"evidence": episode.scenario_id}
+                    trace = local.get("/evaluations", params=review)
+                    for page in (overview, body, unescape(trace.text)):
+                        assert "Judge usage" in page and "Total tokens" in page
+                        if outcome == "fail":
+                            for count in (731, 52, 783, 128, "0.003"):
+                                assert f">{count}<" in page
+                        else:
+                            assert "Not reported" in page
+                    for page in (body, unescape(trace.text)):
+                        assert prompts[0] in page and private_reason in page
+                    archived = (
+                        published
+                        / "results/run/private"
+                        / f"{episode.scenario_id}.json"
+                    )
+                    record = json.loads(archived.read_bytes())
+                    archived.write_text(
+                        json.dumps(record | {"judge_prompt": "changed"})
+                    )
+                    invalid = local.get("/evaluations", params=review).text
+                    assert "Invalid private grading evidence" in invalid
+                    assert private_reason not in invalid
+                    del record["judge_prompt"], record["judge_usage"]
+                    archived.write_text(json.dumps(record))
+                    history = local.get("/evaluations", params=review).text
+                    assert private_reason in history
+                    assert "Judge usage was not recorded" in history
+                    assert (
+                        "Judge totals unavailable"
+                        in local.get("/evaluations", params=selected).text
+                    )
                 else:
                     assert grade.judge is grade.rubric_input is None
+                    assert grade.judge_prompt is grade.judge_usage is None
             assert private_reason.encode() not in stdout
             for path in run.directory.rglob("*"):
                 if path.is_file() and path.parent != run.directory / "private":

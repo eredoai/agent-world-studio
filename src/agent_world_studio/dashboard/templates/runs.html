@@ -1,0 +1,24 @@
+<div class="row">
+  {% if query.get('revision') %}<a href="{{ link('evaluations',tab='runs') }}">All revisions</a>{% endif %}
+  <a href="{{ link(live='0' if query.get('live')!='0' else '1') }}">{{ 'Pause' if query.get('live')!='0' else 'Resume' }} live updates</a>
+</div>
+{% if runs %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Model</th><th>Company</th><th>Backend / harness</th><th>Revision</th><th>Status</th><th>Passed</th><th>Total tokens</th><th>Cost (USD)</th></tr></thead>
+    <tbody>
+      {% for row in runs %}
+        <tr>
+          <td><a href="{{ link('evaluations',run=row.path,revision=query.get('revision')) }}">{{ row.config.model if row.config else 'Inspect run' }}</a><small>{{ row.path }}</small></td>
+          <td>{{ row.company }}</td>
+          <td>{{ row.config.backend }}<small>{{ row.config.harness }}</small></td>
+          <td>{% if row.revision %}<a href="{{ link('evaluations',tab='runs',revision=row.revision) }}"><code>{{ row.revision[:8] }}</code></a>{% else %}—{% endif %}</td>
+          <td>{{ badge(row.status) }}<small>{{ row.graded }} / {{ row.config.scenario_ids|length }} graded</small></td>
+          <td>{{ (row.passed|string ~ " / " ~ row.graded) if row.graded else "—" }}</td>
+          <td>{{ tokens(row.usage.total) }}</td><td>{{ cost(row.usage.total) }}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+{% else %}
+  {{ empty('No evaluation runs', 'Run an evaluation from this repository.' if published else 'Run agws evaluate with its output directory inside this workspace.') }}
+{% endif %}

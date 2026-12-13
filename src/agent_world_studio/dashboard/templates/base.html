@@ -3,15 +3,15 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#121619">
+    <script src="/static/theme.js"></script>
     <meta name="htmx-config"
           content='{"historyRestoreAsHxRequest":false,"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false}'>
-    <title>{{ title }} · Agent World Studio</title>
+    <title>{{ title }} · {{ brand }}</title>
     <link rel="stylesheet" href="/static/studio.css">
     <script src="/static/htmx-2.0.8.min.js" defer></script>
     <script src="/static/navigation.js" defer></script>
   </head>
-  <body hx-boost="true"
+  <body hx-history="false" hx-boost="true"
         hx-target="#workspace"
         hx-swap="outerHTML show:window:top"
         hx-push-url="true">

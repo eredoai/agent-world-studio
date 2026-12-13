@@ -329,7 +329,9 @@ def main(root: Path, company_id: str | None = None) -> None:
 
             server = DashboardServer(
                 uvicorn.Config(
-                    create_app(root, published=True), host="127.0.0.1", port=args.port
+                    create_app(root, published=True, reviewer=True),
+                    host="127.0.0.1",
+                    port=args.port,
                 )
             )
             server.run()
