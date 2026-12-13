@@ -18,11 +18,14 @@ Build business_events before writing correspondence. Give each occurrence a uniq
 entity and local record_id, actor, kind, exact timestamp with business timezone offset and
 prerequisite event IDs. A cancellation_fee_capture requires an earlier cancellation on
 the same trip. A settlement requires an earlier approval. A scheduled_pickup or deadline
-may be in the future. Order each thread with its original message first.
+are the only event kinds allowed in the future. Use only actual entity names from the
+domain schema and row keys you included in records. Policies are rules, not records.
+Order each thread with its original message first.
 
 For each factual statement in a message, add a claims entry naming its entity, record_id,
 event_type and event_id. Use confirmation only for recorded events known by the message
-time, reminder for future scheduled events and overdue only after a deadline. Use allegation
+time (event.at <= message.at, comparing UTC instants). A reminder must precede an event
+whose kind is exactly scheduled_pickup or deadline. Use overdue only after a deadline. Use allegation
 with a null event_id for an unverified complaint. Include every fact in the claims list.
 Keep business event IDs out of the rendered prose.
 
