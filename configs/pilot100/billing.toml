@@ -1,0 +1,84 @@
+output_dir = "../../outputs/pilot100/billing"
+
+[business]
+name = "Signalwood Billing"
+industry = "Software subscription billing"
+description = """
+Signalwood provides monthly workspace subscriptions. Billing agents handle
+emailed questions about renewals, seats and invoice discrepancies. Finance
+confirms credits and payment corrections in Slack.
+"""
+business_activities = [
+    "Identify the workspace and billing month from a subscriber's message and ask about missing details.",
+    "Compare monthly plan charges at a requested seat count and explain the difference.",
+    "Reconcile the price and billed seat count on an invoice with its recorded credit and payment.",
+    "Schedule a renewal change following a confirmed request and tell the subscriber the effective date.",
+    "Open a finance review for a disputed balance and summarize unpaid invoices by due date.",
+]
+entities = [
+    { subscribers = "Read-only billing contacts with name, email and organization." },
+    { plans = "Read-only plan catalog with plan name, monthly USD price per seat and minimum seat count." },
+    { subscriptions = "Each workspace has a name, subscriber, current plan, seat count, next renewal date and status. Agents may edit the auto-renew setting." },
+    { invoices = "Read-only invoices linked to subscriptions with invoice number, billing month, due date, billed seats, unit price, credit and amount paid in USD." },
+    { billing_requests = "Agents may create a request linked to a subscription and optionally an invoice. Record the category, desired change, effective date if applicable, queue and status. Agents may edit the queue and follow-up note." },
+]
+
+[[business.policies]]
+id = "monthly_balance"
+text = "Monthly charges use the greater of requested seats and the plan minimum. A posted invoice balance is its billed seats times its recorded unit price, less credits and payments. Prices include tax."
+
+[[business.policies]]
+id = "renewal_changes"
+text = "Only the registered billing contact may request a change. Plan and seat changes take effect on the next renewal date. Send disputed charges to finance for review before promising a credit."
+
+[business.applications]
+provider = "automationbench"
+email = { app = "gmail" }
+team_messaging = { app = "slack" }
+
+[business.scale]
+employees = 6
+customers = 10
+historical_days = 45
+events = 12
+
+[generation]
+seed = 2122
+
+[generation.models.default]
+model = "gpt-5.6-luna"
+base_url = "http://127.0.0.1:18001/v1"
+api_key_env = "GENERATION_API_KEY"
+temperature = 0.2
+timeout_seconds = 620.0
+
+[tasks]
+seed = 2122
+families = 12
+plans_per_family = 1
+max_concurrency = 2
+
+[tasks.behaviors]
+direct_lookup = { kind = "general" }
+search = { kind = "general" }
+calculate = { kind = "general" }
+compare_options = {}
+ask_for_clarification = {}
+create_record = {}
+direct_update = {}
+reconcile = {}
+apply_policy = {}
+escalate = {}
+prioritize = {}
+execute_dependent_steps = {}
+aggregate = {}
+validate = {}
+classify_and_route = {}
+schedule_or_allocate = {}
+investigate = {}
+summarize = {}
+
+[scenarios]
+variants_per_plan = 1
+max_concurrency = 2
+backend = "python"

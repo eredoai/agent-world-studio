@@ -1,0 +1,84 @@
+output_dir = "../../outputs/pilot100/procurement"
+
+[business]
+name = "Copperleaf Supplies"
+industry = "Procurement and inventory management"
+description = """
+Copperleaf buys packaging for a fulfillment center. Buyers track stock,
+compare supplier offers received by email, and prepare purchase orders.
+Warehouse staff log receipts and managers review large orders in Slack.
+"""
+business_activities = [
+    "Find the applicable vendor quote for a packaging SKU and clarify missing pack sizes.",
+    "Calculate projected stock and round replenishment quantities up to full packs.",
+    "Compare delivered costs across suppliers with different pack sizes, freight and lead times.",
+    "Prepare a draft purchase order and route expensive orders for approval with their references.",
+    "Investigate short receipts and prioritize items that will fall below their reorder points.",
+]
+entities = [
+    { suppliers = "Read-only vendor directory with company, contact name and email." },
+    { items = "Read-only warehouse catalog with SKU, description, units on hand, reorder point in units and target stock in units." },
+    { offers = "Read-only offers linked to a supplier and item with units per pack, USD price per pack, flat freight in USD, lead time in calendar days and expiration date." },
+    { purchase_orders = "Buyers may create a draft linked to an offer with pack count and requested delivery date, and update the pack count and buyer note on drafts. Managers own approval and order status." },
+    { receipts = "Read-only partial or complete deliveries linked to purchase orders with receipt date and number of units received." },
+]
+
+[[business.policies]]
+id = "replenishment"
+text = "On-hand stock already includes receipts. Add unreceived units on placed purchase orders to project stock. When the result is below the reorder point, replenish to at least the target in whole packs."
+
+[[business.policies]]
+id = "purchase_approval"
+text = "Use offers through their expiration date inclusive. Total cost equals pack count times price per pack plus one freight charge. Send drafts over USD 1,000 to the procurement manager in Slack for approval."
+
+[business.applications]
+provider = "automationbench"
+email = { app = "gmail" }
+team_messaging = { app = "slack" }
+
+[business.scale]
+employees = 6
+customers = 10
+historical_days = 45
+events = 12
+
+[generation]
+seed = 2901
+
+[generation.models.default]
+model = "gpt-5.6-luna"
+base_url = "http://127.0.0.1:18001/v1"
+api_key_env = "GENERATION_API_KEY"
+temperature = 0.2
+timeout_seconds = 620.0
+
+[tasks]
+seed = 2901
+families = 10
+plans_per_family = 1
+max_concurrency = 2
+
+[tasks.behaviors]
+direct_lookup = { kind = "general" }
+search = { kind = "general" }
+calculate = { kind = "general" }
+compare_options = {}
+ask_for_clarification = {}
+create_record = {}
+direct_update = {}
+reconcile = {}
+apply_policy = {}
+escalate = {}
+prioritize = {}
+execute_dependent_steps = {}
+aggregate = {}
+validate = {}
+classify_and_route = {}
+schedule_or_allocate = {}
+investigate = {}
+summarize = {}
+
+[scenarios]
+variants_per_plan = 1
+max_concurrency = 2
+backend = "python"

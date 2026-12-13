@@ -1,0 +1,84 @@
+output_dir = "../../outputs/pilot100/ecommerce"
+
+[business]
+name = "Fernpath Home"
+industry = "E-commerce customer support"
+description = """
+Fernpath sells home goods online. Support agents respond to shopper emails,
+review order and delivery records, and coordinate returns and replacements.
+Warehouse staff confirm exceptions in Slack and process approved returns.
+"""
+business_activities = [
+    "Find the order line mentioned in an email and clarify which item the shopper means when several match.",
+    "Check the number of units eligible for return and calculate their purchase value.",
+    "Check replacement stock and describe the available options to a shopper.",
+    "Open a return request, send the shopper its reference and link later messages to the same request.",
+    "Route damaged deliveries for warehouse review and brief the team on unresolved cases.",
+]
+entities = [
+    { shoppers = "Read-only customer profiles with name and email." },
+    { products = "Read-only catalog with SKU, item name, finish and replacement stock in units." },
+    { orders = "Read-only purchases linked to shoppers with order number, order date, delivery status and optional delivery date." },
+    { order_lines = "Read-only line items linked to order and product, with purchased quantity and actual unit price in USD." },
+    { returns = "Requests linked to an order line. Support may create pending requests with quantity, reason and requested resolution, and edit the queue and follow-up note. Warehouse staff own status changes." },
+]
+
+[[business.policies]]
+id = "return_window"
+text = "For delivered goods, accept ordinary returns from the delivery date through 30 calendar days after delivery, inclusive. Route damaged goods to warehouse review regardless of age."
+
+[[business.policies]]
+id = "return_quantity"
+text = "Subtract all pending and completed return quantities from units purchased on the same order line. Value remaining units at the price paid. Offer replacement only if enough replacement stock is available."
+
+[business.applications]
+provider = "automationbench"
+email = { app = "gmail" }
+team_messaging = { app = "slack" }
+
+[business.scale]
+employees = 6
+customers = 10
+historical_days = 45
+events = 12
+
+[generation]
+seed = 1362
+
+[generation.models.default]
+model = "gpt-5.6-luna"
+base_url = "http://127.0.0.1:18001/v1"
+api_key_env = "GENERATION_API_KEY"
+temperature = 0.2
+timeout_seconds = 620.0
+
+[tasks]
+seed = 1362
+families = 13
+plans_per_family = 1
+max_concurrency = 2
+
+[tasks.behaviors]
+direct_lookup = { kind = "general" }
+search = { kind = "general" }
+calculate = { kind = "general" }
+compare_options = {}
+ask_for_clarification = {}
+create_record = {}
+direct_update = {}
+reconcile = {}
+apply_policy = {}
+escalate = {}
+prioritize = {}
+execute_dependent_steps = {}
+aggregate = {}
+validate = {}
+classify_and_route = {}
+schedule_or_allocate = {}
+investigate = {}
+summarize = {}
+
+[scenarios]
+variants_per_plan = 1
+max_concurrency = 2
+backend = "python"

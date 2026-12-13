@@ -1,0 +1,94 @@
+output_dir = "../../outputs/pilot100/crm"
+
+[business]
+name = "Meridian Facilities Software"
+industry = "B2B sales and CRM"
+description = """
+Meridian sells annual facilities management software licenses to property
+operators. Sales reps qualify incoming leads in the CRM, verify buyer terms by
+email and coordinate demonstrations. The deal desk confirms exceptions in Slack.
+"""
+business_activities = [
+    "Qualify a lead against the account's property portfolio and identify missing decision criteria in the buyer's latest note.",
+    "Find the current opportunity for a buyer, reconcile the seat commitment with the written revision and record a confirmed next step.",
+    "Quote a software package at the approved annual rate and compare total costs for the buyer's requested seats.",
+    "Check the latest deal desk approval before advancing an opportunity to contracting.",
+    "Arrange a product demonstration within the buyer's availability and assign a follow-up to the account owner.",
+    "Prioritize the renewal queue by close date and prepare an account review showing annual value, open issues and next meetings.",
+]
+entities = [
+    { accounts = "Read-only organizations with company name, sales territory, number of properties and account owner's email." },
+    { contacts = "Buyer directory with name, work email, job title and account reference. Reps can update a confirmed job title as text." },
+    { packages = "Read-only catalog of software packages with product code, supported property count, included modules and annual per-seat list price in USD." },
+    { opportunities = "Deals linked to account, buyer contact and package. Include renewal flag, seat count, approved annual USD unit price, expected close date, stage, qualification notes and next step. Reps may update stage, qualification notes, next step and expected close date as text." },
+    { demo_slots = "Read-only schedule of demo specialists showing email, supported package, time with timezone, duration in minutes and availability." },
+    { follow_ups = "Reps may create follow-ups with opportunity reference, owner email, action, due time and optional demo slot reference. Action and due time are editable text." },
+]
+
+[[business.policies]]
+id = "deal_stage"
+text = "Move a deal to contracting only when the buyer confirms the seat count and the deal desk approves the same package and quantity. Route disputed terms to the deal desk."
+
+[[business.policies]]
+id = "annual_value"
+text = "Use approved annual unit price times seats for an existing opportunity. Use list prices when comparing new packages. Exclude tax and one-time fees from annual license revenue."
+
+[[business.policies]]
+id = "renewal_order"
+text = "Review open renewals by earliest expected close date, breaking ties by higher annual value. Exclude won and lost deals."
+
+[[business.policies]]
+id = "demo_booking"
+text = "Choose an available slot that covers the requested package and fits fully within the buyer's time window. Select the earliest qualifying start. Record the appointment as a follow-up for the account owner."
+
+[business.applications]
+provider = "automationbench"
+email = { app = "gmail" }
+team_messaging = { app = "slack" }
+
+[business.scale]
+employees = 6
+customers = 8
+historical_days = 45
+events = 10
+
+[generation]
+seed = 1716
+
+[generation.models.default]
+model = "gpt-5.6-luna"
+base_url = "http://127.0.0.1:18001/v1"
+api_key_env = "GENERATION_API_KEY"
+temperature = 0.2
+timeout_seconds = 620.0
+
+[tasks]
+seed = 1716
+families = 12
+plans_per_family = 1
+max_concurrency = 2
+
+[tasks.behaviors]
+direct_lookup = { kind = "general" }
+direct_update = { kind = "general" }
+create_record = { kind = "general" }
+search = { kind = "general" }
+calculate = { kind = "general" }
+aggregate = { kind = "general" }
+reconcile = { kind = "general" }
+validate = { kind = "general" }
+apply_policy = { kind = "general" }
+ask_for_clarification = { kind = "general" }
+classify_and_route = { kind = "general" }
+escalate = { kind = "general" }
+prioritize = { kind = "general" }
+compare_options = { kind = "general" }
+schedule_or_allocate = { kind = "general" }
+investigate = { kind = "general" }
+summarize = { kind = "general" }
+execute_dependent_steps = { kind = "general" }
+
+[scenarios]
+variants_per_plan = 1
+max_concurrency = 2
+backend = "python"

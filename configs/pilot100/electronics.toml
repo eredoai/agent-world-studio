@@ -1,0 +1,89 @@
+output_dir = "../../outputs/pilot100/electronics"
+
+[business]
+name = "Harborlight AV Supply"
+industry = "Electronics sales"
+description = """
+Harborlight supplies projectors, screens and audio equipment to venues and schools.
+Sales reps receive buyer requirements and revised orders by email. They consult
+the catalog, prepare quotes, and use Slack to coordinate with warehouse and pricing
+staff. Some stock is reserved for existing installations.
+"""
+business_activities = [
+    "Match available equipment to a venue's connection, mounting requirements, minimum output and budget. Ask about missing constraints before selecting a model.",
+    "Trace a revised request across the buyer's email threads and the current quote. Identify the cause of a rejected specification or delayed shipment.",
+    "Create a single-product quote using the current catalog price and report the new quote reference to the buyer.",
+    "Compare compatible alternatives at the requested volume and explain the difference in total merchandise cost.",
+    "Route discount requests to pricing and delivery exceptions to the warehouse. Track the next step until the buyer receives a decision.",
+    "Allocate limited stock across open quotes by installation deadline and brief the next rep on pending orders.",
+]
+entities = [
+    { buyers = "Buyer directory with name, work email, organization and delivery region. Reps may edit the delivery region on written confirmation." },
+    { products = "Read-only catalog with SKU, model, category, connector, mounting type, rated output with units, unit price in USD, units on hand and units already reserved." },
+    { quotes = "One product per quote linked to a buyer. Reps may create quotes with quantity, catalog unit price in USD, requested installation date, expiration date and status. Reps may update the dates and status as text." },
+    { follow_ups = "Reps may create a follow-up linked to a quote with a queue, action, response deadline and status. They may update queue, deadline and status as text." },
+]
+
+[[business.policies]]
+id = "offer_total"
+text = "Use the recorded quote unit price for existing quotes and the current catalog price for new quotes. Multiply by quantity for the USD merchandise total. Exclude taxes and freight."
+
+[[business.policies]]
+id = "warehouse_release"
+text = "Available units equal units on hand less existing reservations. Allocate to open quotes in order of earliest requested installation date, then earliest expiration. Skip orders that cannot be filled in full. A delivery promise requires written warehouse confirmation for the specific order."
+
+[[business.policies]]
+id = "routing"
+text = "Send delivery and inventory exceptions to the warehouse queue. Pricing handles discount requests and expired offers. An offer remains valid through its expiration date."
+
+[business.applications]
+provider = "automationbench"
+email = { app = "gmail" }
+team_messaging = { app = "slack" }
+
+[business.scale]
+employees = 6
+customers = 8
+historical_days = 45
+events = 10
+
+[generation]
+seed = 100
+
+[generation.models.default]
+model = "gpt-5.6-luna"
+base_url = "http://127.0.0.1:18001/v1"
+api_key_env = "GENERATION_API_KEY"
+temperature = 0.2
+timeout_seconds = 620.0
+
+[tasks]
+seed = 100
+families = 15
+plans_per_family = 1
+max_concurrency = 2
+
+[tasks.behaviors]
+direct_lookup = { kind = "general" }
+direct_update = { kind = "general" }
+create_record = { kind = "general" }
+search = { kind = "general" }
+calculate = { kind = "general" }
+aggregate = { kind = "general" }
+reconcile = { kind = "general" }
+validate = { kind = "general" }
+apply_policy = { kind = "general" }
+ask_for_clarification = { kind = "general" }
+classify_and_route = { kind = "general" }
+escalate = { kind = "general" }
+prioritize = { kind = "general" }
+compare_options = { kind = "general" }
+schedule_or_allocate = { kind = "general" }
+investigate = { kind = "general" }
+summarize = { kind = "general" }
+execute_dependent_steps = { kind = "general" }
+
+[scenarios]
+variants_per_plan = 1
+max_concurrency = 2
+backend = "python"

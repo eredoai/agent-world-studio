@@ -1,0 +1,90 @@
+output_dir = "../../outputs/pilot100/helpdesk"
+
+[business]
+name = "Ridgepath IT Services"
+industry = "IT help desk"
+description = """
+Ridgepath serves office workers across several customer sites. Users report
+meeting room equipment faults, printer issues and laptop failures by email.
+Help desk staff consult the device inventory and ticket history. Technicians
+share service findings in Slack and provide appointment windows for on-site work.
+"""
+business_activities = [
+    "Match a device report to a registered asset using its tag, site and assigned user. Ask for the asset tag when several devices match.",
+    "Compare a handover report against the asset assignment and find any discrepancies before changing the ticket.",
+    "Find the latest technician note for a recurring equipment fault and explain what the diagnostic history establishes.",
+    "Check that an on-site service request includes the location, device identity and contact window required for a visit.",
+    "Select a technician visit compatible with the device category, office location, time window and service duration.",
+    "Compute total repair effort or labor cost from completed visits for a ticket and report outstanding work to the office coordinator.",
+]
+entities = [
+    { users = "Read-only customer employee directory with name, email, site and department." },
+    { devices = "Read-only asset inventory with asset tag, category, model, site, room, assigned user reference and service status." },
+    { tickets = "Help desk staff may create a ticket with requester, optional device, fault summary, reported time, status, required service minutes and optional appointment reference. Staff may update summary and status as text." },
+    { visits = "Read-only service history linked to tickets with technician, date, completion status, actual labor minutes, hourly labor rate in USD, findings and work performed." },
+    { appointments = "Read-only service schedule with technician email, device specialty, site, start time with timezone, duration in minutes and availability." },
+]
+
+[[business.policies]]
+id = "onsite_requirements"
+text = "An on-site request needs a registered asset tag, matching office site, room number and a contact window. Ask the requester for any missing or conflicting details before dispatch."
+
+[[business.policies]]
+id = "visit_selection"
+text = "Recommend the earliest available appointment for the site and device category that covers the required service duration and fits entirely in the contact window."
+
+[[business.policies]]
+id = "labor_cost"
+text = "For each completed visit multiply actual labor minutes by hourly USD rate and divide by 60. Sum the unrounded costs and round the total to the nearest cent. Exclude canceled or planned work."
+
+[business.applications]
+provider = "automationbench"
+email = { app = "gmail" }
+team_messaging = { app = "slack" }
+
+[business.scale]
+employees = 6
+customers = 8
+historical_days = 45
+events = 10
+
+[generation]
+seed = 2563
+
+[generation.models.default]
+model = "gpt-5.6-luna"
+base_url = "http://127.0.0.1:18001/v1"
+api_key_env = "GENERATION_API_KEY"
+temperature = 0.2
+timeout_seconds = 620.0
+
+[tasks]
+seed = 2563
+families = 10
+plans_per_family = 1
+max_concurrency = 2
+
+[tasks.behaviors]
+direct_lookup = { kind = "general" }
+direct_update = { kind = "general" }
+create_record = { kind = "general" }
+search = { kind = "general" }
+calculate = { kind = "general" }
+aggregate = { kind = "general" }
+reconcile = { kind = "general" }
+validate = { kind = "general" }
+apply_policy = { kind = "general" }
+ask_for_clarification = { kind = "general" }
+classify_and_route = { kind = "general" }
+escalate = { kind = "general" }
+prioritize = { kind = "general" }
+compare_options = { kind = "general" }
+schedule_or_allocate = { kind = "general" }
+investigate = { kind = "general" }
+summarize = { kind = "general" }
+execute_dependent_steps = { kind = "general" }
+
+[scenarios]
+variants_per_plan = 1
+max_concurrency = 2
+backend = "python"

@@ -1,0 +1,94 @@
+output_dir = "../../outputs/pilot100/taxi"
+
+[business]
+name = "Copperline Ride Care"
+industry = "Taxi support"
+description = """
+Copperline handles post-trip support for a regional taxi fleet. The desk works
+from emailed receipts, rider reports and linked support cases. Dispatch reviews
+driver and pickup concerns in Slack. Billing handles adjustments requested by
+support agents and records settlement decisions.
+"""
+business_activities = [
+    "Identify the correct ride from a receipt or pickup description. Ask for a distinguishing detail when a rider took multiple similar trips.",
+    "Explain an unexpected charge by comparing itemized trip receipts, captured amounts and earlier adjustment decisions.",
+    "Investigate cancellation fees and submit a pending adjustment for an eligible fee. Send the resulting request number to the rider.",
+    "Check the case history before routing a repeated complaint. Update the queue or promised response time after assignment.",
+    "Find a dispatch callback slot compatible with the rider's availability and region. Escalate pickup and lost property cases with the trip details.",
+    "Brief the next shift on unresolved cases, outstanding charges and expiring response deadlines.",
+]
+entities = [
+    { riders = "Read-only rider directory with full name, email and preferred service region." },
+    { trips = "Read-only trip receipts linked to riders. Include receipt reference, pickup time, pickup and drop-off areas, region, status, cancellation actor and USD amounts for base fare, distance fare, tolls, tip, cancellation fee and total captured." },
+    { support_cases = "Agents may create cases with rider, optional trip, category, queue, summary, response deadline, status and optional callback time. Agents may edit queue, status, deadline, summary and callback time as text." },
+    { adjustment_requests = "Support may create a request linked to a trip and case, with charge type, amount in USD, reason and pending billing status. Only Billing changes billing status or issues funds." },
+    { callback_slots = "Read-only dispatch roster of available callback times with timezone, region, dispatcher and availability." },
+]
+
+[[business.policies]]
+id = "cancellation_credit"
+text = "For a driver-canceled trip request an adjustment equal to its captured cancellation fee. Refer contested rider cancellations to Billing for review. A pending adjustment is awaiting a decision."
+
+[[business.policies]]
+id = "duplicate_adjustments"
+text = "Check for pending, approved or settled adjustments on the same trip and charge type before filing. If one exists, report its status and keep the existing request."
+
+[[business.policies]]
+id = "trip_amount"
+text = "A completed ride costs the base fare plus distance fare, tolls and tip. On a canceled ride only the cancellation fee may be collected. All amounts are in USD."
+
+[[business.policies]]
+id = "case_routing"
+text = "Billing handles fare disputes. Dispatch handles pickup complaints and lost property. Rider Care handles receipt questions. Address open cases by earliest response deadline and offer only available callback slots in the rider's region and contact window."
+
+[business.applications]
+provider = "automationbench"
+email = { app = "gmail" }
+team_messaging = { app = "slack" }
+
+[business.scale]
+employees = 6
+customers = 8
+historical_days = 45
+events = 10
+
+[generation]
+seed = 501
+
+[generation.models.default]
+model = "gpt-5.6-luna"
+base_url = "http://127.0.0.1:18001/v1"
+api_key_env = "GENERATION_API_KEY"
+temperature = 0.2
+timeout_seconds = 620.0
+
+[tasks]
+seed = 501
+families = 15
+plans_per_family = 1
+max_concurrency = 2
+
+[tasks.behaviors]
+direct_lookup = { kind = "general" }
+direct_update = { kind = "general" }
+create_record = { kind = "general" }
+search = { kind = "general" }
+calculate = { kind = "general" }
+aggregate = { kind = "general" }
+reconcile = { kind = "general" }
+validate = { kind = "general" }
+apply_policy = { kind = "general" }
+ask_for_clarification = { kind = "general" }
+classify_and_route = { kind = "general" }
+escalate = { kind = "general" }
+prioritize = { kind = "general" }
+compare_options = { kind = "general" }
+schedule_or_allocate = { kind = "general" }
+investigate = { kind = "general" }
+summarize = { kind = "general" }
+execute_dependent_steps = { kind = "general" }
+
+[scenarios]
+variants_per_plan = 1
+max_concurrency = 2
+backend = "python"

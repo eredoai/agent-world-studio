@@ -1,0 +1,84 @@
+output_dir = "../../outputs/pilot100/logistics"
+
+[business]
+name = "Harborline Dispatch"
+industry = "Regional freight logistics"
+description = """
+Harborline arranges pallet deliveries for manufacturers. Dispatchers receive
+shipment changes by email and consult the route board and dock schedule.
+The terminal team confirms exceptions in Slack.
+"""
+business_activities = [
+    "Locate a consignment from a shipper's email and clarify conflicting pickup references before scheduling.",
+    "Compare route capacity with pallet counts, destination and delivery deadlines.",
+    "Reserve a departure for a shipment and record the booking reference in a dispatch ticket.",
+    "Reconcile a revised dock appointment with the latest terminal confirmation and notify the shipper.",
+    "Prioritize delayed loads by delivery deadline and send a shift summary to operations.",
+]
+entities = [
+    { shippers = "Read-only customer contacts with name, email and company." },
+    { shipments = "Read-only freight orders linked to a shipper with a tracking code, origin, destination, pallet count, ready time and delivery deadline in UTC." },
+    { departures = "Read-only route board with origin, destination, departure and arrival in UTC, total pallet capacity and carrier name." },
+    { bookings = "Link a shipment and departure. Dispatchers may create a confirmed booking and update the booking status to canceled." },
+    { dispatch_tickets = "Dispatchers may create a ticket for a shipment with an optional booking link and edit its queue, next action, due time in UTC and status." },
+]
+
+[[business.policies]]
+id = "capacity"
+text = "Subtract the pallet counts of all confirmed bookings from departure capacity. A shipment must fit on one departure with matching origin and destination and may have only one confirmed booking."
+
+[[business.policies]]
+id = "dispatch_window"
+text = "Book departures at or after the shipment ready time with arrival by the deadline. Choose the earliest qualifying arrival. Ask the terminal team in Slack about exceptions before booking."
+
+[business.applications]
+provider = "automationbench"
+email = { app = "gmail" }
+team_messaging = { app = "slack" }
+
+[business.scale]
+employees = 6
+customers = 10
+historical_days = 45
+events = 12
+
+[generation]
+seed = 916
+
+[generation.models.default]
+model = "gpt-5.6-luna"
+base_url = "http://127.0.0.1:18001/v1"
+api_key_env = "GENERATION_API_KEY"
+temperature = 0.2
+timeout_seconds = 620.0
+
+[tasks]
+seed = 916
+families = 13
+plans_per_family = 1
+max_concurrency = 2
+
+[tasks.behaviors]
+direct_lookup = { kind = "general" }
+search = { kind = "general" }
+calculate = { kind = "general" }
+compare_options = {}
+ask_for_clarification = {}
+create_record = {}
+direct_update = {}
+reconcile = {}
+apply_policy = {}
+escalate = {}
+prioritize = {}
+execute_dependent_steps = {}
+aggregate = {}
+validate = {}
+classify_and_route = {}
+schedule_or_allocate = {}
+investigate = {}
+summarize = {}
+
+[scenarios]
+variants_per_plan = 1
+max_concurrency = 2
+backend = "python"
