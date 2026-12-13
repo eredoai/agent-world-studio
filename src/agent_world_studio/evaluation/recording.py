@@ -11,10 +11,11 @@ from typing import TypedDict
 from uuid import uuid4
 
 from ..artifacts import runtime_revision, write_json
+from ..llm.usage import Usage
 from ..runtime.bundle import EvaluationBundle
 from ..runtime.episode import StudioEpisode
 from ..verification.acceptance import verify_policy_controls
-from ..verification.judge import PROMPT_REVISION, model_judge
+from ..verification.judge import PROMPT_REVISION, SYSTEM_PROMPT, model_judge
 from ..verification.queries import VerifierQueryError
 from ..verification.visibility import check_rubric_visibility
 from .config import EvaluationConfig
@@ -29,6 +30,7 @@ from .results import (
     SavedScores,
     ScoredEpisode,
 )
+from .usage import EvaluationUsage
 
 
 class NativeLimits(TypedDict, total=False):
@@ -153,11 +155,8 @@ class RunRecorder:
             raise ValueError(
                 "Cannot grade with a different bundle, runtime or judge revision"
             )
-        judge = (
-            model_judge(config.judge, budget_file=config.budget_file)
-            if config.judge
-            else None
-        )
+        judge_usage = Usage()
+        judge = model_judge(config.judge, usage=judge_usage) if config.judge else None
         try:
             job = episode.prepare_grade(final_answer, judge=judge)
             result = await asyncio.to_thread(job)
@@ -174,6 +173,7 @@ class RunRecorder:
             raise
         scored = ScoredEpisode(**episode.diagnostics(result), score=result.score)
         item = result.rubric_input
+        judged = item is not None and bool(item.answer.strip())
         general = job.scenario.verifier.general
         queries = {check.id: check.sql for check in general.checks} if general else {}
         if general and general.rubric:
@@ -190,9 +190,9 @@ class RunRecorder:
             receipts=job.trace,
             queries=queries,
             rubric_input=item,
-            judge=JudgeMetadata.from_config(config)
-            if item and item.answer.strip()
-            else None,
+            judge_usage=judge_usage if judge_usage.calls else None,
+            judge=JudgeMetadata.from_config(config) if judged else None,
+            judge_prompt=SYSTEM_PROMPT if judged else None,
         )
         evidence.check_identity(config, start, scored)
         private = self.directory / "private"
@@ -201,7 +201,9 @@ class RunRecorder:
         write_json(private / f"{key}.json", evidence)
         return scored
 
-    def complete(self, episode: ScoredEpisode | dict) -> None:
+    def complete(
+        self, episode: ScoredEpisode | dict, *, solver_usage: Usage | None = None
+    ) -> None:
         scored = ScoredEpisode.model_validate(episode)
         path = self._event(scored.scenario_id, "grade")
         scored.check_identity(self.config, scored.scenario_id)
@@ -213,7 +215,12 @@ class RunRecorder:
                 )
         else:
             write_json(
-                path, AttemptGrade(completed_at=datetime.now(UTC), episode=scored)
+                path,
+                AttemptGrade(
+                    completed_at=datetime.now(UTC),
+                    episode=scored,
+                    solver_usage=solver_usage,
+                ),
             )
 
     def fail(
@@ -245,17 +252,22 @@ class RunRecorder:
                 f"The evaluation recorded a runner failure in {self.directory}"
             )
         episodes = []
+        usage = EvaluationUsage()
         for scenario_id in self.config.scenario_ids:
             path = self._event(scenario_id, "grade")
             if not path.is_file():
                 raise ValueError(f"Missing runner grade for scenario {scenario_id!r}")
-            episode = AttemptGrade.model_validate_json(path.read_bytes()).episode
+            grade = AttemptGrade.model_validate_json(path.read_bytes())
+            episode = grade.episode
             episode.check_identity(self.config, scenario_id)
-            if read_private_grade(self.directory, self.config, episode) is None:
+            private = read_private_grade(self.directory, self.config, episode)
+            if private is None:
                 raise ValueError(
                     f"Missing private diagnostics for scenario {scenario_id!r}"
                 )
             episodes.append(episode)
+            usage.record(grade.solver_usage, private)
+        usage.save(self.directory / "usage.json")
         summary = SavedScores(
             backend=self.config.backend,
             harness=self.config.harness,

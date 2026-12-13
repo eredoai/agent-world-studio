@@ -342,10 +342,8 @@ def test_cancelled_grade_is_unscored_while_another_attempt_finishes(
     assert not list((directory / "private").glob("*.json"))
 
 
-@pytest.mark.parametrize("allowed", [3, 2, 1])
-def test_inspect_and_judge_draw_from_one_budget(authored_answers, tmp_path, allowed):
-    from decimal import Decimal
-
+@pytest.mark.parametrize("priced", [True, False])
+def test_inspect_reports_solver_and_judge_usage(authored_answers, tmp_path, priced):
     pytest.importorskip("inspect_ai")
     pytest.importorskip("verifiers.v1")
     from aiohttp import web
@@ -353,17 +351,7 @@ def test_inspect_and_judge_draw_from_one_budget(authored_answers, tmp_path, allo
 
     from agent_world_studio.evaluation.config import EvaluationConfig
     from agent_world_studio.evaluation.run import evaluate
-    from agent_world_studio.llm.budget import create_budget, spending_report
 
-    ledger = tmp_path / "requests.sqlite"
-    create_budget(
-        ledger,
-        total_usd=Decimal("1"),
-        request_usd=Decimal("0.01"),
-        scenario_usd=Decimal("0.01") * allowed,
-        max_requests=6,
-        max_tokens=350,
-    )
     bundle = load_bundle(authored_answers)
     key = next(
         k
@@ -380,15 +368,16 @@ def test_inspect_and_judge_draw_from_one_budget(authored_answers, tmp_path, allo
     @web.middleware
     async def meter(request, handler):
         body = await request.json()
-        observed.append((body["model"], body["max_tokens"]))
+        observed.append(body["model"])
         response = await handler(request)
         content = json.loads(response.body)
         content["usage"] = {
             "prompt_tokens": 12,
             "completion_tokens": 6,
             "total_tokens": 18,
-            "cost": 0.01,
         }
+        if priced:
+            content["usage"]["cost"] = 0.01
         return web.json_response(content)
 
     async def judge(request):
@@ -409,39 +398,52 @@ def test_inspect_and_judge_draw_from_one_budget(authored_answers, tmp_path, allo
             config = EvaluationConfig(
                 backend="inspect-ai",
                 model="scripted",
-                budget_file=ledger,
                 bundle=authored_answers,
                 scenario_ids=[key],
                 output_dir=tmp_path / "eval",
                 base_url=f"{url}/v1",
-                api_key_env="STUDIO_BUDGET_TEST_KEY",
+                api_key_env="STUDIO_USAGE_TEST_KEY",
                 judge=dict(
                     model="independent",
                     base_url=f"{url}/judge",
                     temperature=0,
-                    api_key_env="STUDIO_BUDGET_TEST_KEY",
+                    api_key_env="STUDIO_USAGE_TEST_KEY",
                 ),
             )
-            if allowed == 3:
-                summary = await asyncio.to_thread(evaluate, config)
-                assert summary["episodes"][0]["score"] == 1
-            else:
-                with pytest.raises(ValueError, match="scenario budget"):
-                    await asyncio.to_thread(evaluate, config)
-                (run,) = config.output_dir.iterdir()
-                assert not (run / "results.json").exists()
-                assert not list((run / "progress").glob("*.grade.json"))
+            summary = await asyncio.to_thread(evaluate, config)
+            assert summary["episodes"][0]["score"] == 1
+            return Path(summary["directory"])
         finally:
             await server.cleanup()
 
-    asyncio.run(exercise())
+    directory = asyncio.run(exercise())
+    assert observed == ["scripted", "scripted", "independent"]
+    report = json.loads((directory / "usage.json").read_bytes())
+    attempt = report["by_scenario"][key]
+    assert attempt["solver"]["calls"] == 2
+    assert attempt["judge"]["calls"] == 1
     assert (
-        observed
-        == [("scripted", 350), ("scripted", 350), ("independent", 350)][:allowed]
+        attempt["total"]
+        == report["total"]
+        == {
+            "calls": 3,
+            "prompt_tokens": 36,
+            "completion_tokens": 18,
+            "cached_tokens": None,
+            "cost_usd": "0.03" if priced else None,
+        }
     )
-    report = spending_report(ledger)
-    assert report["requests_left"] == 6 - allowed
-    assert Decimal(report["available_usd"]) == 1 - Decimal("0.01") * allowed
-    assert {x["stage"]: x["count"] for x in report["calls"]} == (
-        {"solver": 2, "judge": 1} if allowed == 3 else {"solver": allowed}
-    )
+    assert report["cost_per_graded_attempt_usd"] == attempt["total"]["cost_usd"]
+
+    from starlette.testclient import TestClient
+    from agent_world_studio.dashboard.app import create_app
+
+    client = TestClient(create_app(directory.parent))
+    for tab in ("traces", "overview", "runs"):
+        response = client.get(
+            "/evaluations", params={"run": directory.name, "tab": tab}
+        )
+        assert ">54<" in response.text
+        assert (">$0.03<" in response.text) == priced
+        if not priced:
+            assert "Not reported" in response.text

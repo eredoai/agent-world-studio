@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import Field, StrictBool, model_validator
 
 from ..config import PositiveCount
+from ..llm.usage import Usage
 from ..models import ContractModel, NonBlankText, Sha256Digest, Slug
 from .config import Backend, EvaluationConfig, Harnesses, ScenarioIds
 from .environment import RunEnvironment
@@ -34,6 +35,18 @@ class SavedConfig(EvaluationConfig):
         PositiveCount | Annotated[float, Field(strict=True, gt=0)] | None
     ) = 300
     assertion_ids: dict[Slug, list[str]] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_archived_run(cls, data: object) -> object:
+        # Archived runs can carry a retired local path. Never open it or accept it in workflow settings.
+        if (
+            isinstance(data, dict)
+            and data.get("kind") == "evaluation_run"
+            and "budget_file" in data
+        ):
+            return {key: value for key, value in data.items() if key != "budget_file"}
+        return data
 
     @property
     def harness(self) -> str:
@@ -106,6 +119,7 @@ class AttemptHeartbeat(ContractModel):
 class AttemptGrade(ContractModel):
     completed_at: datetime
     episode: ScoredEpisode
+    solver_usage: Usage | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class AttemptFailure(ContractModel):

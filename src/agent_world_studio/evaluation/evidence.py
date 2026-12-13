@@ -3,8 +3,11 @@
 from pathlib import Path
 from uuid import UUID
 
+from pydantic import Field
+
 from ..artifacts import digest_json
 from ..general_tasks import RubricInput
+from ..llm.usage import Usage
 from ..models import ContractModel, JsonObject, NonBlankText, Sha256Digest, Slug
 from ..scenarios import VerificationResult
 from .results import AttemptStart, SavedConfig, ScoredEpisode
@@ -44,6 +47,10 @@ class PrivateGrade(ContractModel):
     queries: dict[Slug, NonBlankText]
     rubric_input: RubricInput | None
     judge: JudgeMetadata | None
+    judge_prompt: NonBlankText | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    judge_usage: Usage | None = Field(default=None, exclude_if=lambda v: v is None)
 
     def check_identity(
         self, config: SavedConfig, start: AttemptStart, episode: ScoredEpisode
@@ -62,6 +69,15 @@ class PrivateGrade(ContractModel):
             or not self.queries.keys() <= episode.assertions.keys()
         ):
             raise ValueError("Private diagnostics disagree with the recorded attempt")
+        if self.judge is None and (
+            self.judge_prompt is not None or self.judge_usage is not None
+        ):
+            raise ValueError("Unexpected judge diagnostics")
+        if (
+            self.judge_prompt is not None
+            and digest_json(self.judge_prompt) != config.judge_prompt_revision
+        ):
+            raise ValueError("Judge prompt differs from the recorded revision")
         rubric = next((a for a in checks if a.id == "answer_rubric"), None)
         if rubric is None:
             if self.rubric_input is not None or self.judge is not None:

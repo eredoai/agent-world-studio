@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field
 
 from ..config import (
     Backend,
@@ -28,12 +28,6 @@ class EvaluationConfig(EvaluationSettings):
     model: NonBlankText
     base_url: NonBlankText
     output_dir: Path
-
-    @model_validator(mode="after")
-    def budget_backend(self):
-        if self.budget_file is not None and self.backend != "inspect-ai":
-            raise ValueError("A spending budget requires the Inspect backend")
-        return self
 
     @property
     def harness(self) -> str:

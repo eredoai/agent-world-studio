@@ -47,7 +47,7 @@ After steps 2–3, add these checks in order, cheapest first.
 
 ## 5. Scale in parallel after step 2 · §§5, 7, 12
 
-Measure from step 1A. Before increasing volume, set limits for total spend, cost per accepted case and graded attempt, in-flight requests, and retries. Account for rejected drafts, control replays and semantic decisions. Stop issuing new calls at the spending limit, drain active work and checkpoint partial results.
+Measure from step 1A. Manage spending limits through the API provider. In Studio, bound concurrency and retries, report tokens and costs per accepted case and graded attempt, and checkpoint partial results. Include rejected drafts, control replays and semantic decisions in generation costs.
 
 | Milestone | Work and release condition |
 | --- | --- |

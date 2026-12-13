@@ -23,7 +23,7 @@ from inspect_ai.tool import Tool, ToolDef, ToolError, ToolParams
 from pydantic import AnyHttpUrl, model_serializer
 
 from ..app_providers.contracts import ToolFailure
-from ..llm.budget import model_client, scenario
+from ..llm.usage import Usage
 from ..models import JsonObject, ModelSettings, ToolSpec, require_secure_model_endpoint
 from ..runtime.bundle import EvaluationBundle, load_bundle
 from ..runtime.episode import StudioEpisode, open_episode
@@ -210,7 +210,6 @@ class StudioResults(Hooks):
             recorder = runs[data.summary.epoch - 1]
             recorder.start(str(data.summary.id))
             _attempt_run.set(recorder)
-            scenario.set(str(data.summary.id))
 
     async def on_sample_end(self, data: SampleEnd) -> None:
         if not (runs := self.runs.get(data.eval_id)):
@@ -223,7 +222,17 @@ class StudioResults(Hooks):
         elif sample.error or grade is None:
             recorder.fail("ValueError", str(sample.id))
         else:
-            recorder.complete(grade.metadata | {"score": grade.value})
+            solver_usage = Usage()
+            for event in sample.events:
+                if event.event == "model" and event.cache != "read":
+                    response = event.call.response if event.call else None
+                    solver_usage.record(
+                        response.get("usage") if isinstance(response, dict) else None
+                    )
+            recorder.complete(
+                grade.metadata | {"score": grade.value},
+                solver_usage=solver_usage if solver_usage.calls else None,
+            )
 
     async def on_task_end(self, data: TaskEnd) -> None:
         for recorder in self.runs.pop(data.eval_id, []):
@@ -241,12 +250,6 @@ def run_inspect(
     recorder: RunRecorder, bundle: EvaluationBundle, *, api_key: str
 ) -> None:
     config = recorder.config
-    options = {}
-    if config.budget_file:
-        options = {
-            "http_client": model_client(config.budget_file, "solver"),
-            "max_retries": 0,
-        }
     # get_model announces registered hooks on stdout. Keep CLI JSON machine-readable.
     with redirect_stdout(sys.stderr):
         model = get_model(
@@ -258,7 +261,7 @@ def run_inspect(
             memoize=False,
             responses_api=False,
             strict_tools=False,
-            **options,
+            max_retries=0,
         )
     task = studio_task(
         bundle,
@@ -277,7 +280,7 @@ def run_inspect(
         log_dir=str(recorder.directory),
         display="none",
         retry_on_error=0,
-        **({"max_retries": 0} if config.budget_file else {}),
+        max_retries=2,
         score_on_error=False,
     )
     if log.status != "success":

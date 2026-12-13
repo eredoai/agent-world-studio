@@ -170,9 +170,6 @@ class EvaluationSettings(ContractModel):
     model: NonBlankText | None = None
     base_url: NonBlankText | None = None
     scenario_ids: ScenarioIds | None = None
-    budget_file: Path | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
     api_key_env: NonBlankText = "EVAL_API_KEY"
     max_turns: PositiveCount = 6
     timeout_seconds: PositiveCount = 300
