@@ -82,6 +82,12 @@ escalate = {}
 prioritize = {}
 summarize = {}
 execute_dependent_steps = {}
+direct_lookup = { kind = "general" }
+direct_update = {}
+aggregate = {}
+validate = {}
+compare_options = {}
+schedule_or_allocate = {}
 
 [scenarios]
 variants_per_plan = 1

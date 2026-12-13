@@ -78,6 +78,12 @@ apply_policy = {}
 escalate = {}
 prioritize = {}
 execute_dependent_steps = {}
+aggregate = {}
+validate = {}
+classify_and_route = {}
+schedule_or_allocate = {}
+investigate = {}
+summarize = {}
 
 [scenarios]
 variants_per_plan = 1

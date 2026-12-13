@@ -63,6 +63,21 @@ max_concurrency = 1
 direct_lookup = {}
 calculate = {}
 search = {}
+direct_update = {}
+create_record = {}
+aggregate = {}
+reconcile = {}
+validate = {}
+apply_policy = {}
+ask_for_clarification = {}
+classify_and_route = {}
+escalate = {}
+prioritize = {}
+compare_options = {}
+schedule_or_allocate = {}
+investigate = {}
+summarize = {}
+execute_dependent_steps = {}
 
 [scenarios]
 variants_per_plan = 1
