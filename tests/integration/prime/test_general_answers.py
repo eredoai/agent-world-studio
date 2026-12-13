@@ -76,6 +76,7 @@ def test_evaluate_observes_final_answer_and_generated_receipt(
         },
     )
     judgments = []
+    prompts = []
     solver_requests = []
 
     @web.middleware
@@ -87,14 +88,21 @@ def test_evaluate_observes_final_answer_and_generated_receipt(
 
     async def fixture_judge(request):
         body = await request.json()
+        prompts.append(body["messages"][0]["content"])
         item = json.loads(body["messages"][1]["content"])
         judgments.append(item)
         if outcome == "judge_error":
             raise web.HTTPBadRequest()
         decision = grade_summary(item) | {"reason": private_reason}
-        return web.json_response(
-            {"choices": [{"message": {"content": json.dumps(decision)}}]}
-        )
+        response = {"choices": [{"message": {"content": json.dumps(decision)}}]}
+        if outcome == "fail":
+            response["usage"] = {
+                "prompt_tokens": 731,
+                "completion_tokens": 52,
+                "prompt_tokens_details": {"cached_tokens": 128},
+                "cost": 0.003,
+            }
+        return web.json_response(response)
 
     async def exercise():
         judge = web.Application()
@@ -140,6 +148,7 @@ def test_evaluate_observes_final_answer_and_generated_receipt(
             if outcome == "judge_error":
                 assert process.returncode != 0
                 assert b"Evaluation failed" in stderr
+                assert f"{summary.scenario.id} | Error (GradeError)".encode() in stderr
                 assert b"0/1 graded | 0 passed | 0 incorrect | errors: 1" in stderr
                 (directory,) = (tmp_path / "run" / "eval").iterdir()
                 progress = directory / "progress"
@@ -159,6 +168,20 @@ def test_evaluate_observes_final_answer_and_generated_receipt(
             saved = json.loads(stdout)
             scores = saved["episodes"]
             run = RunRecorder.open(Path(saved["directory"]))
+            usage = json.loads((run.directory / "usage.json").read_bytes())
+            for score in scores:
+                key = score["scenario_id"]
+                state = "Passed" if score["score"] else "Incorrect"
+                assert f"{key} | {state}".encode() in stderr
+                solver = usage["by_scenario"][key]["solver"]
+                assert solver["calls"] > 0
+                assert (
+                    solver["prompt_tokens"]
+                    == solver["completion_tokens"]
+                    == solver["calls"]
+                )
+            assert b"Graded tasks | tokens:" in stderr
+            assert b"Judge | tokens:" in stderr
             assert len(scores) == 2
             for score in scores:
                 episode = ScoredEpisode.model_validate(score)
@@ -175,6 +198,8 @@ def test_evaluate_observes_final_answer_and_generated_receipt(
                     )
                     assert grade.rubric_input.model_dump(mode="json") == judgments[0]
                     assert grade.judge.model == "sales-fixture"
+                    assert grade.judge_prompt == prompts[0]
+                    assert grade.judge_usage.calls == 1
                     assert not grade.judge.self_judged
                     assertion = next(
                         a for a in grade.result.assertions if a.id == "answer_rubric"

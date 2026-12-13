@@ -1,4 +1,4 @@
-"""Report progress from the atomic attempt records shared by all runners."""
+"""Report per-task transitions and totals from all runners' atomic records."""
 
 import os
 from collections.abc import Iterator
@@ -8,8 +8,24 @@ from threading import Event, Thread
 from time import monotonic
 from typing import TextIO
 
+from ..llm.usage import Usage, combined
+from .evidence import read_private_grade
 from .recording import RunRecorder
-from .results import AttemptGrade
+from .results import AttemptFailure, AttemptGrade
+
+
+def _usage_text(usage: Usage | None) -> str:
+    tokens = (
+        f"{usage.total_tokens:,}"
+        if usage and usage.total_tokens is not None
+        else "not reported"
+    )
+    cost = (
+        f"${usage.cost_usd:f}"
+        if usage and usage.cost_usd is not None
+        else "not reported"
+    )
+    return f"tokens: {tokens} | USD: {cost}"
 
 
 @contextmanager
@@ -24,78 +40,114 @@ def evaluation_progress(run: RunRecorder, stream: TextIO | None) -> Iterator[Non
     interactive = stream.isatty() and os.environ.get("TERM") != "dumb"
     started = monotonic()
     stopped = Event()
-    scores: dict[str, int] = {}
+    states: dict[str, str] = {}
+    totals: dict[str, Usage | None] = {}
+    judges: dict[str, Usage | None] = {}
     print(
         f"Evaluating {config.company} | {config.backend} | scenarios: {len(keys)}",
         file=stream,
         flush=True,
     )
 
-    def snapshot() -> tuple[str, list[str]]:
-        # Runner processes publish grades once. Read each grade only on arrival.
+    def snapshot(done: bool) -> tuple[list[str], str]:
         files = set(os.listdir(progress))
-        active = []
-        errors = 0
-        for key in keys:
+        changes = []
+        for index, key in enumerate(keys, 1):
+            previous = states.get(key)
+            failure = f"{key}.failure.json"
             grade = f"{key}.grade.json"
-            if f"{key}.failure.json" in files:
-                errors += 1
-                scores.pop(key, None)
+            detail = ""
+            if failure in files:
+                if previous == "Error":
+                    continue
+                error = AttemptFailure.model_validate_json(
+                    (progress / failure).read_bytes()
+                )
+                totals.pop(key, None)
+                judges.pop(key, None)
+                state = "Error"
+                detail = f" ({error.error})"
             elif grade in files:
-                if key not in scores:
-                    data = AttemptGrade.model_validate_json(
-                        (progress / grade).read_bytes()
-                    )
-                    data.episode.check_identity(config, key)
-                    scores[key] = data.episode.score
+                if previous in ("Passed", "Incorrect"):
+                    continue
+                data = AttemptGrade.model_validate_json((progress / grade).read_bytes())
+                data.episode.check_identity(config, key)
+                state = "Passed" if data.episode.score else "Incorrect"
+                checks = data.episode.assertions
+                detail = f" ({sum(checks.values())}/{len(checks)} checks)"
+                totals[key] = data.solver_usage
+                if "answer_rubric" in checks:
+                    record = read_private_grade(run.directory, config, data.episode)
+                    if not record or record.judge:
+                        judges[key] = record.judge_usage if record else None
+                        totals[key] = combined([data.solver_usage, judges[key]])
+                detail += f" | {_usage_text(totals[key])}"
+                if key in judges:
+                    detail += f" | judge {_usage_text(judges[key])}"
             elif f"{key}.start.json" in files:
-                active.append(key)
+                state = "Interrupted" if done else "Running"
+            elif done:
+                state = "Not started"
+            else:
+                continue
+            if state != previous:
+                changes.append(f"[{index}/{len(keys)}] {key} | {state}{detail}")
+                states[key] = state
 
-        passed = sum(scores.values())
+        values = list(states.values())
+        passed, incorrect = values.count("Passed"), values.count("Incorrect")
         counts = (
-            f"{len(scores)}/{len(keys)} graded | {passed} passed | "
-            f"{len(scores) - passed} incorrect | errors: {errors}"
+            f"{passed + incorrect}/{len(keys)} graded | {passed} passed | "
+            f"{incorrect} incorrect | errors: {values.count('Error')}"
         )
-        return counts, active
+        if done:
+            for label in ("Interrupted", "Not started"):
+                if count := values.count(label):
+                    counts += f" | {count} {label.lower()}"
+        else:
+            counts += f" | {values.count('Running')} active | {len(keys) - len(values)} pending"
+        return changes, counts
 
     def report() -> None:
-        previous = ""
         last_update = 0.0
         while True:
             done = stopped.is_set()
             try:
-                counts, active = snapshot()
+                changes, counts = snapshot(done)
             except (OSError, ValueError):
                 # The runner owns validation and reports the underlying failure.
                 print("Evaluation progress unavailable", file=stream, flush=True)
                 return
             now = monotonic()
             elapsed = f"{now - started:.0f}s"
+            if interactive:
+                width = max(1, get_terminal_size().columns - 1)
+                stream.write("\r" + " " * width + "\r")
+            for change in changes:
+                print(change, file=stream)
             if done:
-                summary = f"{outcome} | {elapsed} | {counts}"
-                if interactive:
-                    summary = "\r" + summary.ljust(get_terminal_size().columns - 1)
-                print(summary, file=stream, flush=True)
+                if totals:
+                    print(
+                        f"Graded tasks | {_usage_text(combined(totals.values()))}",
+                        file=stream,
+                    )
+                if judges:
+                    print(
+                        f"Judge | {_usage_text(combined(judges.values()))}", file=stream
+                    )
+                print(f"{outcome} | {elapsed} | {counts}", file=stream, flush=True)
                 return
-            width = get_terminal_size().columns - 1 if interactive else None
-            prefix = f"{elapsed} | "
-            if width and width >= 95:
-                filled = 12 * len(scores) // len(keys)
-                prefix = f"[{'#' * filled:<12}] {prefix}"
-            if active:
-                counts += f" | {len(active)} active"
-                for i, key in enumerate(active[:2]):
-                    name = (": " if i == 0 else ", ") + key
-                    if width is not None and len(prefix + counts + name) > width:
-                        break
-                    counts += name
-            line = prefix + counts
-            if width is not None:
-                print("\r" + line[:width].ljust(width), end="", file=stream, flush=True)
-            elif counts != previous or now - last_update >= 10:
+            line = f"{elapsed} | {counts}"
+            if interactive:
+                if width >= 110:
+                    finished = sum(state != "Running" for state in states.values())
+                    filled = 12 * finished // len(keys)
+                    line = f"[{'#' * filled:<12}] {line}"
+                print(line[:width], end="", file=stream, flush=True)
+            elif changes or now - last_update >= 10:
                 print(line, file=stream, flush=True)
-                previous, last_update = counts, now
-            stopped.wait(1)
+                last_update = now
+            stopped.wait(0.25)
 
     outcome = "Evaluation failed"
     indicator = Thread(target=report, daemon=True)

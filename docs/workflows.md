@@ -33,7 +33,14 @@ To [override the default model](../configs/examples/example.toml), provide a com
 
 `timeout_seconds` defaults to 60 per request. The client retries HTTP 429, 502, 503, and 504 up to twice.
 
-[Limit model spending](spending.md) with a shared request ledger for generation and Inspect evaluations. Each configured phase requires a provider that returns usage and cost.
+## Read token usage and costs
+
+Set any spending limits with your provider. Studio reads token counts and USD costs from model responses. Missing values appear as `null` and leave the affected totals unknown. A provider can omit pricing or all usage data without interrupting the run.
+
+- **Generation** writes `generation/usage.json` when the built-in client makes requests. The report lists token counts and USD costs by stage and in total. It also separates shared work from direct costs by scenario. Open **Workspace → Activity** to review generation reports, or read the stage summaries on stderr. The average divides all reported generation costs, including rejected drafts, repairs and replay judgments, by newly accepted scenarios. A standalone stage writes a sibling file such as `bundles/default.usage.json`. Reused checkpoints add no calls or accepted cases to that invocation.
+- **Evaluation** writes `eval/<run-id>/usage.json` alongside the scores when usage was recorded. Inspect, Prime and Halo report solver and judge usage separately for each graded task. The average covers completed grades, counting resumed grades once and excluding abandoned attempts. A missing solver or judge price leaves the combined cost unknown.
+
+The CLI sends task starts, outcomes, progress counts and usage to stderr. Successful evaluations return JSON on stdout. The reports cover responses visible to Studio. Check the provider dashboard for account charges, including any internal retries.
 
 ## Choose an app environment
 
