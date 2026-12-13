@@ -7,6 +7,7 @@ name = "agent-world-studio"
 version = "0.1.0"
 description = "Build reusable, executable business worlds for agent evaluation."
 readme = "README.md"
+license = "Apache-2.0"
 requires-python = ">=3.13"
 dependencies = [
     "pydantic>=2.12.5,<3",
@@ -75,6 +76,7 @@ allow-direct-references = true
 members = ["environments/agent_world_studio_taskset"]
 
 [tool.hatch.build.targets.wheel.force-include]
+"LICENSE" = "agent_world_studio/publication/assets/LICENSE"
 "pyproject.toml" = "agent_world_studio/publication/assets/pyproject.toml"
 "uv.lock" = "agent_world_studio/publication/assets/uv.lock"
 "environments/agent_world_studio_taskset/agent_world_studio_taskset" = "agent_world_studio/publication/assets/environments/agent_world_studio_taskset/agent_world_studio_taskset"

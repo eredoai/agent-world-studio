@@ -41,6 +41,7 @@ def _runtime(root: Path, catalog: Catalog, providers: set[str]) -> None:
     runtime = root / "runtime"
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store", "assets")
     shutil.copytree(_PACKAGE, runtime / "src/agent_world_studio", ignore=ignore)
+    shutil.copyfile(assets / "LICENSE", runtime / "LICENSE")
     _write_project(
         runtime / "pyproject.toml",
         {
@@ -48,6 +49,7 @@ def _runtime(root: Path, catalog: Catalog, providers: set[str]) -> None:
             "project": {
                 "name": project["name"],
                 "version": project["version"],
+                "license": project["license"],
                 "requires-python": project["requires-python"],
                 "dependencies": list(dict.fromkeys(dependencies)),
             },
