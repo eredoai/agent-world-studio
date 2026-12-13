@@ -68,67 +68,6 @@ def test_email_side_effect_uses_another_recipient_even_for_reserved_address(
     )
 
 
-def test_concurrent_variants_preserve_sequential_seeds_and_replay_results(
-    generated_bundle, reviewed_task_world, reviewed_task_plans, tmp_path, monkeypatch
-):
-    from agent_world_studio.artifacts import hash_file
-    from agent_world_studio.generation.state import generate_scenarios
-
-    config = tomllib.loads(
-        (FIXTURES.parents[1] / "configs/examples/example.toml").read_text(
-            encoding="utf-8"
-        )
-    )
-    config["scenarios"] = {"variants_per_plan": 2, "max_concurrency": 2}
-    config_path = tmp_path / "parallel.toml"
-    config_path.write_text(tomli_w.dumps(config))
-
-    class Rendezvous(FixtureGenerator):
-        active = 0
-        peak = 0
-        ready = asyncio.Event()
-
-        async def generate(self, *, response_model, **settings):
-            if response_model is ScenarioContent:
-                self.active += 1
-                self.peak = max(self.peak, self.active)
-                if self.active == 2:
-                    self.ready.set()
-                await asyncio.wait_for(self.ready.wait(), 3)
-                self.active -= 1
-            return await super().generate(response_model=response_model, **settings)
-
-    generator = Rendezvous()
-    monkeypatch.delenv("GENERATION_API_KEY", raising=False)
-    world_hash = hash_file(reviewed_task_world / "manifest.json")
-    plan_hash = hash_file(reviewed_task_plans / "manifest.json")
-    root = asyncio.run(
-        generate_scenarios(
-            world_path=reviewed_task_world,
-            plans_path=reviewed_task_plans,
-            config=config_path,
-            output_dir=tmp_path / "parallel",
-            generator=generator,
-        )
-    )
-    assert hash_file(reviewed_task_world / "manifest.json") == world_hash
-    assert hash_file(reviewed_task_plans / "manifest.json") == plan_hash
-    parallel, serial = load_bundle(root), load_bundle(generated_bundle)
-    assert generator.peak == 2
-    assert parallel.background == serial.background
-    assert parallel.manifest.scenario_ids == serial.manifest.scenario_ids
-    assert (
-        parallel.report.accepted == serial.report.accepted
-        and parallel.report.rejected == 0
-    )
-    for key in serial.manifest.scenario_ids:
-        left, right = parallel.scenario(key), serial.scenario(key)
-        assert left.scenario.state_revision == right.scenario.state_revision
-        assert [(r.case, r.score) for r in left.validation_report.replays] == [
-            (r.case, r.score) for r in right.validation_report.replays
-        ]
-
-
 def test_bundle_and_dashboard_check_the_same_scenario_files(relocated_bundle):
     from agent_world_studio.dashboard.loaders import BundleError
     from agent_world_studio.dashboard.stages import read_bundle, read_scenario

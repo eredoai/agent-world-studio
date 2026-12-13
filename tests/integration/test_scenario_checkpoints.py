@@ -10,8 +10,10 @@ import tomli_w
 from scenario_fixtures import FixtureGenerator
 
 from agent_world_studio import generate_scenarios, load_bundle
+from agent_world_studio.artifacts import hash_file
 from agent_world_studio.generation.state.records import ScenarioContent
 from agent_world_studio.llm.client import GenerationError
+from agent_world_studio.runtime.bundle import EvaluationBundle
 
 pytestmark = pytest.mark.provider
 
@@ -26,6 +28,20 @@ def workflow(reviewed_task_world, reviewed_task_plans, tmp_path):
     return dict(
         world_path=reviewed_task_world, plans_path=reviewed_task_plans, config=path
     )
+
+
+def _assert_matches_serial(bundle: EvaluationBundle, generated_bundle: Path) -> None:
+    serial = load_bundle(generated_bundle)
+    assert bundle.background == serial.background
+    assert bundle.report.accepted == serial.report.accepted
+    assert bundle.report.rejected == 0
+    assert bundle.manifest.scenario_ids == serial.manifest.scenario_ids
+    for key in serial.manifest.scenario_ids:
+        actual, expected = bundle.scenario(key), serial.scenario(key)
+        assert actual.scenario == expected.scenario
+        assert [(r.case, r.score) for r in actual.validation_report.replays] == [
+            (r.case, r.score) for r in expected.validation_report.replays
+        ]
 
 
 def test_resume_only_matching_work_after_interruption(
@@ -60,14 +76,7 @@ def test_resume_only_matching_work_after_interruption(
     assert len(list((checkpoints / "private").glob("*.json"))) == 2
     resumed = load_bundle(build("resumed"))
     assert model.attempts == 7
-    serial = load_bundle(generated_bundle)
-    assert serial.manifest.scenario_ids == resumed.manifest.scenario_ids
-    for key in serial.manifest.scenario_ids:
-        actual, expected = resumed.scenario(key), serial.scenario(key)
-        assert actual.scenario == expected.scenario
-        assert [(r.case, r.score) for r in actual.validation_report.replays] == [
-            (r.case, r.score) for r in expected.validation_report.replays
-        ]
+    _assert_matches_serial(resumed, generated_bundle)
     assert load_bundle(build("reused")).manifest == resumed.manifest
     assert model.attempts == 7
 
@@ -87,7 +96,14 @@ def test_resume_only_matching_work_after_interruption(
     assert model.attempts == 7
 
 
-def test_free_worker_starts_next_case_while_first_is_still_waiting(workflow, tmp_path):
+def test_concurrent_workers_keep_serial_results_when_first_case_is_delayed(
+    workflow, tmp_path, generated_bundle, monkeypatch
+):
+    monkeypatch.delenv("GENERATION_API_KEY", raising=False)
+    world_manifest = workflow["world_path"] / "manifest.json"
+    plans_manifest = workflow["plans_path"] / "manifest.json"
+    world_hash = hash_file(world_manifest)
+    plans_hash = hash_file(plans_manifest)
     config = tomllib.loads(workflow["config"].read_text())
     config["scenarios"].update(
         max_concurrency=2, max_provider_concurrency=1, max_replay_concurrency=1
@@ -96,15 +112,20 @@ def test_free_worker_starts_next_case_while_first_is_still_waiting(workflow, tmp
 
     class DelayedFirst(FixtureGenerator):
         started = 0
+        active = 0
+        peak = 0
         third = asyncio.Event()
 
         async def generate(self, *, response_model, **kwargs):
             if response_model is ScenarioContent:
                 self.started += 1
+                self.active += 1
+                self.peak = max(self.peak, self.active)
                 if self.started == 1:
                     await asyncio.wait_for(self.third.wait(), 5)
                 elif self.started == 3:
                     self.third.set()
+                self.active -= 1
             return await super().generate(response_model=response_model, **kwargs)
 
     model = DelayedFirst()
@@ -115,8 +136,12 @@ def test_free_worker_starts_next_case_while_first_is_still_waiting(workflow, tmp
             )
         )
     )
+    assert hash_file(world_manifest) == world_hash
+    assert hash_file(plans_manifest) == plans_hash
+    assert model.peak == 2
     assert model.started == bundle.report.accepted == 6
     assert bundle.manifest.scenario_ids == sorted(bundle.manifest.scenario_ids)
+    _assert_matches_serial(bundle, generated_bundle)
 
 
 def test_generation_reports_concurrent_cases_outside_bundle(
