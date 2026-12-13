@@ -147,6 +147,9 @@ class TaskSettings(ContractModel):
 class ScenarioSettings(ContractModel):
     variants_per_plan: PositiveCount = 2
     max_concurrency: PositiveCount = 1
+    max_model_concurrency: PositiveCount | None = None
+    max_provider_concurrency: PositiveCount | None = None
+    max_replay_concurrency: PositiveCount | None = None
     seed: StrictInt | None = None
     backend: Literal["python"] = "python"
 

@@ -16,6 +16,7 @@ from pydantic import (
     model_validator,
 )
 
+from ...chronology import BusinessEvent, EventClaim
 from ...initial_state import check_initial_state
 from ...models import ContractModel, DomainModel, EntityName, JsonObject, NonBlankText
 from ...runtime.domain_store import DomainRows, create_domain_store
@@ -34,6 +35,8 @@ from ...task_plans import (
     ValueSource,
 )
 from ..verifiers import value_for
+from .history import HistoryBindings, case_history
+from .message_records import MessageRecords
 from .search import Candidate, SearchClues, SearchResult
 
 
@@ -51,6 +54,7 @@ class NewMessage(ContractModel):
     subject: NonBlankText
     text: NonBlankText
     at: AwareDatetime
+    claims: list[EventClaim] = Field(default_factory=list)
     thread_id: NonBlankText | None = None
     channel: SlackChannelName | None = None
 
@@ -154,7 +158,20 @@ def add_case_messages(
     population: WorldBackground,
     additions: list[NewMessage],
     apps: set[str],
+    *,
+    role_ids: dict[str, str],
+    new_ids: dict[str, str],
+    business_events: list[BusinessEvent],
 ) -> dict[str, HistoricalEvent]:
+    records = MessageRecords({"role": role_ids, "new": new_ids})
+    aliases = {}
+    for table, rows in population.domain_rows.items():
+        row_ids = {row["id"] for row in rows}
+        aliases[table] = {
+            key: value for key, value in new_ids.items() if value in row_ids
+        }
+    history = HistoryBindings(request.seed, aliases, business_events)
+    population.business_events.extend(history.events)
     threads = {(e.app, e.thread_id) for e in population.events}
     slack_channels = {
         e.thread_id: e.channel for e in population.events if e.app == "slack"
@@ -176,13 +193,24 @@ def add_case_messages(
                 f"App {message.app!r} is unavailable for case correspondence"
             )
         thread = message.thread_id
+        parent = None
         if thread in added:
+            parent = added[thread]
             thread = added[thread].thread_id
         if thread and (message.app, thread) not in threads:
             raise ValueError(
                 "A reply must name an existing thread ID or an earlier message key of the same app"
             )
         at = message.at.astimezone(UTC)
+        if thread and parent is None:
+            parent = min(
+                (
+                    e
+                    for e in population.events
+                    if e.app == message.app and e.thread_id == thread
+                ),
+                key=lambda e: e.at,
+            )
         if (
             not population.as_of - timedelta(days=request.historical_days)
             <= at
@@ -193,6 +221,8 @@ def add_case_messages(
         event_id = stable_id(request.seed, f"message/{message.key}")
         event = HistoricalEvent(
             id=event_id,
+            parent_id=parent.id if parent else None,
+            claims=history.claims(message.claims),
             at=at,
             app=message.app,
             customer_id=customers.get(sender) or customers.get(recipient),
@@ -202,8 +232,8 @@ def add_case_messages(
             thread_id=thread or stable_id(event_id, "thread"),
             channel=message.channel
             or (slack_channels.get(thread) if message.app == "slack" else None),
-            subject=message.subject,
-            text=message.text,
+            subject=records.render(message.subject),
+            text=records.render(message.text),
         )
         population.events.append(event)
         threads.add((event.app, event.thread_id))
@@ -230,6 +260,7 @@ def _check_response(effect: ResponseSent, facts: dict[str, JsonObject]) -> None:
 class CasePopulation(ContractModel):
     record_bindings: dict[str, NonBlankText]
     new_records: list[NewRecord] = Field(default_factory=list)
+    business_events: list[BusinessEvent] = Field(default_factory=list)
     new_messages: list[NewMessage] = Field(default_factory=list)
     search: SearchClues | None = None
     _case: PopulatedCase = PrivateAttr()
@@ -266,7 +297,18 @@ class CasePopulation(ContractModel):
                 raise ValueError(
                     "Select a subject record whose email identifies the sender"
                 )
-            add_case_messages(request, population, self.new_messages, {"gmail"})
+            add_case_messages(
+                request,
+                population,
+                self.new_messages,
+                {"gmail"},
+                role_ids=ids,
+                new_ids=keys,
+                business_events=self.business_events,
+            )
+            request.background.check_additions(
+                case_history(request.background, population), population.domain_rows
+            )
             gmail = [e for e in population.events if e.app == "gmail"]
             search = self.search.resolve(
                 [Candidate(e.id, e.thread_id, e.sender, e.subject, e.at) for e in gmail]
@@ -288,7 +330,7 @@ class CasePopulation(ContractModel):
                     "Keep private record, message and thread IDs out of the public clues"
                 )
         else:
-            if self.search is not None or self.new_messages:
+            if self.search is not None or self.new_messages or self.business_events:
                 raise ValueError(
                     "Lookup and calculation use business rows without case-specific messages"
                 )

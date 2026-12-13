@@ -166,6 +166,7 @@ def general_plan(kind: str) -> dict:
             "success_condition": "The final answer accurately summarizes the stage, quantity and annual unit price.",
             "records": {"opportunity": "opportunities"},
             "public_record_roles": ["opportunity"],
+            "required_read_fields": {"opportunities": ["stage", "seats", "unit_price"]},
             "required_tool_ids": ["get_opportunity"],
         }
     assert kind == "execute_dependent_steps"
@@ -177,6 +178,7 @@ def general_plan(kind: str) -> dict:
         "success_condition": "The sales desk receives the actual ID of the new receipt sent to the buyer.",
         "records": {"buyer": "contacts"},
         "public_record_roles": ["buyer"],
+        "required_read_fields": {"contacts": ["email"]},
         "required_tool_ids": ["get_contact", SEND],
     }
 
@@ -194,7 +196,22 @@ def general_case(kind: str, record_id: str) -> dict:
     if kind == "summarize":
         read = {"tool_id": "get_opportunity", "arguments": {"id": record_id}}
         return {
-            "instruction": f"Brief the account team on opportunity {record_id}. Include its stage, seat count and approved annual price per seat.",
+            "expected_evidence_rows": 1,
+            "equivalent_actions": None,
+            "equivalent_answer": "Approved at $120 per seat annually, for 25 seats.",
+            "final_answer_clause": "Include its stage, seat count and approved annual price per seat.",
+            "instruction": f"Read opportunity {record_id} and brief the account team. Include its stage, seat count and approved annual price per seat.",
+            "obligations": {
+                "read_opportunity": {
+                    "kind": "process",
+                    "clause": f"Read opportunity {record_id}",
+                    "omission": {"actions": [], "final_answer": SUMMARY},
+                },
+                "answer_rubric": {
+                    "kind": "final_answer",
+                    "clause": "Include its stage, seat count and approved annual price per seat.",
+                },
+            },
             "verifier": {
                 "checks": [
                     {
@@ -204,7 +221,8 @@ def general_case(kind: str, record_id: str) -> dict:
                 ],
                 "rubric": {
                     "criterion": "Report the stage, number of seats and annual USD price per seat accurately.",
-                    "evidence_sql": f"SELECT json_extract(data,'$.stage') AS stage, json_extract(data,'$.seats') AS seats, json_extract(data,'$.unit_price') AS unit_price FROM before_rows WHERE entity='opportunities' AND id='{record_id}'",
+                    "source_ids": [record_id],
+                    "evidence_sql": f"SELECT id, json_extract(data,'$.stage') AS stage, json_extract(data,'$.seats') AS seats, json_extract(data,'$.unit_price') AS unit_price FROM before_rows WHERE entity='opportunities' AND id='{record_id}'",
                 },
             },
             "solution": {
@@ -247,6 +265,16 @@ def general_case(kind: str, record_id: str) -> dict:
           AND json_extract(notice.m,'$.to[0]') = '{SALES}'
     """
     return {
+        "expected_evidence_rows": None,
+        "equivalent_actions": None,
+        "final_answer_clause": None,
+        "obligations": {
+            "linked_receipt": {
+                "kind": "delivery",
+                "clause": f"Then send the new email's message ID as the entire body of a separate email to {SALES}.",
+                "omission": {"actions": [read, receipt], "final_answer": ""},
+            }
+        },
         "instruction": f"Find the email address on contact {record_id}. Send them '{BUYER_NOTICE}' Then send the new email's message ID as the entire body of a separate email to {SALES}.",
         "verifier": {
             "checks": [{"id": "linked_receipt", "sql": check}],
@@ -255,7 +283,19 @@ def general_case(kind: str, record_id: str) -> dict:
         "solution": {
             "actions": [read, receipt, notify({"$result": [1, "message", "id"]})],
             "wrong_actions": [read, receipt, notify("not-the-receipt-id")],
-            "side_effect_actions": [],
+            "side_effect_actions": [
+                read,
+                receipt,
+                notify({"$result": [1, "message", "id"]}),
+                {
+                    "tool_id": SEND,
+                    "arguments": {
+                        "to": "unrelated@example.test",
+                        "subject": "Unrelated",
+                        "body": "Additional message.",
+                    },
+                },
+            ],
             "final_answer": "I sent the receipt and forwarded its message ID.",
             "wrong_answer": "I sent the receipt and forwarded its message ID.",
         },

@@ -7,8 +7,13 @@ from ..artifacts import write_json
 from ..chronology import ChronologyViolation
 from ..config import parse_world_config
 from ..scenarios import InfeasibleScenario, RevalidationReport
-from ..verification.replay import validate_replays
-from .bundle import begin_bundle, load_bundle, publish_bundle, write_scenario
+from .bundle import load_bundle
+from .bundle_writer import (
+    begin_bundle,
+    publish_bundle,
+    write_bundle_progress,
+    write_scenario,
+)
 
 
 def revalidate_scenarios(
@@ -34,22 +39,25 @@ def revalidate_scenarios(
     try:
         if "background.json" in bundle.manifest.artifact_hashes:
             copyfile(source / "background.json", root / "background.json")
-        write_json(root / "validation_report.json", report)
+        write_bundle_progress(root, report)
         for key in bundle.manifest.scenario_ids:
             replay.attempted += 1
             item = bundle.scenario(key)
             try:
-                item.validation_report = validate_replays(bundle.world, item)
+                item.validation_report = bundle.replay(key)
             except (ChronologyViolation, InfeasibleScenario) as error:
                 replay.rejections[key] = str(error)
                 replay.failed += 1
+                authoring = report.generation.get("authoring")
+                if isinstance(authoring, dict):
+                    authoring.pop(key, None)
             else:
                 write_scenario(root, item)
                 replay.passed += 1
                 passed_families.add(item.scenario.family_id)
                 if item.plan.behavior_id:
                     report.published_by_behavior[item.plan.behavior_id] += 1
-            write_json(root / "validation_report.json", report)
+            write_bundle_progress(root, report)
         if not replay.passed:
             raise InfeasibleScenario("No scenarios passed offline revalidation")
         if replay.passed < 10 or len(passed_families) < 3:

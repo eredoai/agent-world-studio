@@ -110,7 +110,7 @@ class SavedDispatch:
         validation_context: object,
         **kwargs: object,
     ) -> Model:
-        from agent_world_studio.generation.state import NegativeCase
+        from agent_world_studio.generation.state.cases import NegativeCase
         from agent_world_studio.generation.state.records import ScenarioContent
 
         if response_model is NegativeCase:
@@ -133,7 +133,7 @@ class SavedDispatch:
 
 async def replay(rows: list[dict]) -> None:
     from agent_world_studio.config import parse_world_config
-    from agent_world_studio.generation.state import _scenario
+    from agent_world_studio.generation.state.cases import generate_case
     from agent_world_studio.runtime.world import load_world
     from agent_world_studio.scenarios import BundleValidationReport
     from agent_world_studio.task_plans import TaskPlans
@@ -160,7 +160,7 @@ async def replay(rows: list[dict]) -> None:
         raise ValueError("Missing or reordered dispatch variants")
     for index, row in enumerate(rows, 1):
         source = DispatchContent.model_validate(row["content"])
-        scenario = await _scenario(
+        scenario = await generate_case(
             world,
             family,
             family.plans[0],

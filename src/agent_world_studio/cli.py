@@ -170,6 +170,7 @@ def _generate_scenarios(args: argparse.Namespace) -> JsonValue:
                 config=args.config,
                 output_dir=args.output,
                 bundle_name=args.bundle_name,
+                checkpoint_dir=args.checkpoint_dir,
                 progress=progress,
             )
         )
@@ -178,11 +179,10 @@ def _generate_scenarios(args: argparse.Namespace) -> JsonValue:
 
 def _validate_bundle(args: argparse.Namespace) -> JsonValue:
     from .runtime.bundle import load_bundle
-    from .verification import validate_replays
 
     bundle = load_bundle(args.bundle)
     for scenario_id in bundle.manifest.scenario_ids:
-        report = validate_replays(bundle.world, bundle.scenario(scenario_id))
+        report = bundle.replay(scenario_id)
         if report.status != "passed":
             raise ValueError(f"Scenario {scenario_id!r} failed replay: {report.errors}")
     return {
@@ -359,6 +359,11 @@ def main(argv: list[str] | None = None) -> None:
     )
     destination.add_argument(
         "--output", type=Path, help="Publish to a specific directory"
+    )
+    scenarios.add_argument(
+        "--checkpoint-dir",
+        type=Path,
+        help="Save or reuse completed variants in a separate private directory",
     )
     scenarios.set_defaults(run=_generate_scenarios)
 

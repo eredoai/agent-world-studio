@@ -2,19 +2,28 @@
 
 import asyncio
 import json
-import re
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
+from functools import partial
 from typing import Self
 
-from pydantic import Field, JsonValue, PrivateAttr, ValidationInfo, model_validator
+from pydantic import (
+    Field,
+    JsonValue,
+    PositiveInt,
+    PrivateAttr,
+    ValidationInfo,
+    model_validator,
+)
 
 from ...artifacts import digest_json
+from ...chronology import BusinessEvent
 from ...config import WorldConfig
 from ...general_tasks import GeneralVerifier
 from ...initial_state import check_initial_state
 from ...llm.client import StructuredGenerator
 from ...llm.rendering import render_prompt
+from ...message_state import MESSAGE_STATE_VERSION
 from ...models import (
     ContractModel,
     FieldName,
@@ -22,6 +31,7 @@ from ...models import (
     NonBlankText,
     ProviderToolSpec,
 )
+from ...runtime.session import WorldState
 from ...runtime.world import WorldDefinition
 from ...scenarios import (
     BundleValidationReport,
@@ -35,10 +45,12 @@ from ...scenarios import (
     WorldBackground,
 )
 from ...task_plans import RecordPresent, TaskFamilySpec, TaskPlan
-from ...verification import validate_replays
+from ...verification.acceptance import accept_scenario
+from ...verification.authoring import AuthoringControls, SavedControls
 from ...verification.judge import generator_judge
-from ...verification.queries import QUERY_FUNCTIONS
+from ...verification.queries import QUERY_FUNCTIONS, attempt_database, run_query
 from ..progress import StageProgress
+from ..tasks.validation import resolve_policies
 from .applications import build_evidence
 from .case_population import (
     CaseRequest,
@@ -48,6 +60,8 @@ from .case_population import (
     add_case_records,
     bind_case_records,
 )
+from .history import case_history
+from .resources import ScenarioResources
 
 
 @dataclass(frozen=True)
@@ -61,40 +75,11 @@ class GeneralState:
     references: JsonObject
 
 
-def _resolve_message_records(
-    messages: list[NewMessage], role_ids: dict[str, str], new_ids: dict[str, str]
-) -> list[NewMessage]:
-    def substitute(match: re.Match[str]) -> str:
-        name = match[1]
-        if name in role_ids and name in new_ids and role_ids[name] != new_ids[name]:
-            raise ValueError(
-                f"Ambiguous record placeholder {name!r}: a role and a new row use this name"
-            )
-        record_id = role_ids.get(name) or new_ids.get(name)
-        if record_id is None:
-            raise ValueError(
-                f"Unknown record placeholder {name!r}: use a bound role or new row key"
-            )
-        return record_id
-
-    def resolve(value: str) -> str:
-        value = re.sub(r"\[\[record:([^\[\]\n]*)\]\]", substitute, value)
-        if "[[record:" in value:
-            raise ValueError("Use a complete [[record:name]] placeholder")
-        return value
-
-    return [
-        message.model_copy(
-            update={"subject": resolve(message.subject), "text": resolve(message.text)}
-        )
-        for message in messages
-    ]
-
-
 class GeneralPopulation(ContractModel):
     record_bindings: dict[FieldName, NonBlankText]
     evidence_bindings: dict[FieldName, NonBlankText] = Field(default_factory=dict)
     new_records: list[NewRecord] = Field(default_factory=list)
+    business_events: list[BusinessEvent] = Field(default_factory=list)
     new_messages: list[NewMessage] = Field(default_factory=list)
     _state: GeneralState = PrivateAttr()
 
@@ -115,11 +100,15 @@ class GeneralPopulation(ContractModel):
         added = add_case_messages(
             request,
             baseline,
-            _resolve_message_records(self.new_messages, ids, new_ids),
+            self.new_messages,
             set(request.service_apps.values()),
+            role_ids=ids,
+            new_ids=new_ids,
+            business_events=self.business_events,
         )
         # Validate cross-message constraints after appending the case correspondence.
-        baseline = WorldBackground.model_validate(baseline.model_dump(mode="python"))
+        additions = case_history(request.background, baseline)
+        request.background.check_additions(additions, baseline.domain_rows)
         messages = {event.id: event for event in baseline.events}
         messages.update(added)
         if ids.keys() & self.evidence_bindings.keys():
@@ -155,6 +144,8 @@ class GeneralPopulation(ContractModel):
             "records": records,
             "applications": applications,
         }
+        if additions.has_links:
+            references["case_history"] = additions.model_dump(mode="json")
         self._state = GeneralState(baseline, references)
         return self
 
@@ -168,15 +159,82 @@ class GeneralCaseRequest:
     private_ids: set[str]
 
 
-class GeneralCase(ContractModel):
+class GeneralCase(AuthoringControls):
     instruction: NonBlankText
     verifier: GeneralVerifier
     solution: ReferenceSolution
+    expected_evidence_rows: PositiveInt | None
+
+    def check_evidence(self, initial: WorldState, clock: datetime) -> None:
+        if rubric := self.verifier.rubric:
+            with attempt_database(initial, initial, []) as db:
+                facts = run_query(
+                    db, rubric.evidence_sql, clock=clock, answer="", evidence=True
+                )
+            if len(facts) != self.expected_evidence_rows:
+                raise InfeasibleScenario(
+                    f"Expected {self.expected_evidence_rows} rubric evidence rows, "
+                    f"selected {len(facts)}. Disambiguate the target using public clues."
+                )
+            try:
+                rubric.check_sources(facts)
+            except ValueError as error:
+                raise InfeasibleScenario(str(error)) from error
 
     @model_validator(mode="after")
     def check_public_contract(self, info: ValidationInfo) -> Self:
         request: GeneralCaseRequest = info.context
         plan = request.plan
+        if self.obligations.keys() != set(self.verifier.assertion_ids) - {
+            "unrelated_state"
+        }:
+            raise ValueError(
+                "Map every check and answer_rubric to a requested obligation"
+            )
+        if (
+            self.equivalent_answer is not None
+            and self.equivalent_answer.strip() == self.solution.final_answer.strip()
+        ):
+            raise ValueError("An equivalent answer must differ from the reference")
+        if (self.verifier.rubric is None) != (self.expected_evidence_rows is None):
+            raise ValueError(
+                "Declare the expected evidence row count only for a rubric"
+            )
+        if rubric := self.verifier.rubric:
+            kind = "final_answer" if rubric.target == "final_answer" else "delivery"
+            if self.obligations["answer_rubric"].kind != kind:
+                raise ValueError(f"The rubric must check {kind}")
+            if kind == "delivery" and not self.obligations["answer_rubric"].prose:
+                raise ValueError(
+                    "Identify the delivered prose for the paraphrase control"
+                )
+            if kind == "final_answer" and self.equivalent_answer is None:
+                raise ValueError(
+                    "Provide a valid paraphrase for the final-answer rubric"
+                )
+            if rubric.source_ids is None:
+                raise ValueError(
+                    "Declare the starting record or message IDs for rubric evidence"
+                )
+            if len(rubric.source_ids) != len(set(rubric.source_ids)):
+                raise ValueError("Rubric source IDs must be distinct")
+            if unknown := set(rubric.source_ids) - request.private_ids:
+                raise ValueError(f"Unknown rubric sources: {sorted(unknown)}")
+        for insert in self.verifier.inserts:
+            if not insert.values and not insert.checked_fields:
+                raise ValueError(
+                    f"Specify permitted insert values or checked_fields for {insert.entity}"
+                )
+        if self.equivalent_actions is not None:
+            if (
+                not self.equivalent_actions
+                or self.equivalent_actions == self.solution.actions
+            ):
+                raise ValueError(
+                    "Provide a distinct valid sequence of equivalent actions"
+                )
+            if not self.verifier.checks:
+                raise ValueError("Equivalent actions test deterministic outcome checks")
         if self.solution.search_alternatives:
             raise ValueError("Search-thread controls belong to typed search tasks")
         public_ids = {
@@ -198,6 +256,13 @@ class GeneralCase(ContractModel):
             *self.solution.actions,
             *self.solution.wrong_actions,
             *self.solution.side_effect_actions,
+            *(self.equivalent_actions or []),
+            *(
+                action
+                for obligation in self.obligations.values()
+                if obligation.omission
+                for action in obligation.omission.actions
+            ),
         ):
             if action.tool_id not in plan.allowed_tool_ids:
                 raise ValueError(
@@ -243,6 +308,7 @@ async def general_scenario(
     generator: StructuredGenerator,
     report: BundleValidationReport,
     progress: StageProgress,
+    resources: ScenarioResources,
 ) -> ScenarioArtifacts:
     tools = [tool for tool in world.catalog.tools if tool.id in plan.allowed_tool_ids]
     scoped_services = {
@@ -299,12 +365,16 @@ async def general_scenario(
         clock=dataset.as_of,
     )
     rows = dataset.domain_rows
-    with world.open_session(
-        domain_seed=rows,
-        provider_seed=provider_seed,
-        allowed_tool_ids=plan.allowed_tool_ids,
-    ) as session:
-        initial = session.state()
+
+    def snapshot() -> WorldState:
+        with world.open_session(
+            domain_seed=rows,
+            provider_seed=provider_seed,
+            allowed_tool_ids=plan.allowed_tool_ids,
+        ) as session:
+            return session.state()
+
+    initial = await resources.provider(snapshot)
     app_ids = {person.id for person in (*dataset.customers, *dataset.employees)}
     for event in dataset.events:
         app_ids.add(event.id)
@@ -318,12 +388,15 @@ async def general_scenario(
             slack = slack["workspaces"]["workspace_001"]
         app_ids.update(channel["id"] for channel in slack["channels"])
     state.references["private_ids"] = sorted(app_ids)
+    if provider == "automationbench":
+        state.references["message_state_version"] = MESSAGE_STATE_VERSION
     all_ids = app_ids | {row["id"] for table in rows.values() for row in table}
     request = GeneralCaseRequest(plan, scenario_id, initial, state.references, all_ids)
     version = digest_json(
         {"domain": rows, "provider": provider_seed, "references": state.references}
     )
     verifier_model = config.generation.model_for("verifiers")
+    policies = resolve_policies(world, plan)
     feedback = None
     for attempt in range(1, 4):
         with progress(
@@ -370,7 +443,9 @@ async def general_scenario(
                 scenario_id=scenario_id,
                 family_id=family.id,
                 task_plan_id=plan.id,
-                instruction=case.instruction,
+                instruction="\n\n".join(
+                    [case.instruction, *(p.text for p in policies)]
+                ),
                 difficulty=plan.difficulty_target,
                 required_tool_ids=plan.required_tool_ids,
                 allowed_tool_ids=plan.allowed_tool_ids,
@@ -404,12 +479,24 @@ async def general_scenario(
 
         with progress(f"replaying the task and grade controls for {scenario_id}"):
             try:
-                item.validation_report = await asyncio.to_thread(
-                    validate_replays,
-                    world,
-                    item,
-                    judge=judge,
-                    observe_reference=observe_reference,
+                case.check_evidence(initial, dataset.as_of)
+                controls = SavedControls.model_validate(
+                    case.model_dump(
+                        include={
+                            "expected_evidence_rows",
+                            *AuthoringControls.model_fields,
+                        }
+                    )
+                )
+                item.validation_report = await resources.replay(
+                    partial(
+                        accept_scenario,
+                        world,
+                        item,
+                        judge=judge,
+                        observe_reference=observe_reference,
+                        controls=controls,
+                    )
                 )
             except InfeasibleScenario as error:
                 if attempt == 3:
@@ -420,6 +507,9 @@ async def general_scenario(
                     "reference_receipts": receipts,
                 }
             else:
+                report.generation.setdefault("authoring", {})[scenario_id] = (
+                    controls.model_dump(mode="json", exclude_none=True)
+                )
                 return item
     raise AssertionError(
         "Replay either returns the published case or raises on the last attempt"

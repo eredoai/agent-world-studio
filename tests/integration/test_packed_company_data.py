@@ -6,7 +6,7 @@ import pytest
 
 from enterprise_sales import FIXTURES, SalesGenerator
 from agent_world_studio import generate, generate_scenarios, load_bundle
-from agent_world_studio.runtime.bundle import begin_bundle, publish_bundle
+from agent_world_studio.runtime.bundle_writer import begin_bundle, publish_bundle
 
 pytestmark = pytest.mark.provider
 

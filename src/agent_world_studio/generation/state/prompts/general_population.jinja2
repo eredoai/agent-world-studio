@@ -4,6 +4,11 @@ baseline first. Reuse existing identities, correspondence and facts whenever the
 missing facts in new_records and new_messages. A case must be solvable through the listed public tools.
 Make relevant clues discoverable, competing records plausible and decisions unambiguous according to
 the requested behavior. For a clarification task, supply the intended ambiguity.
+Meet all plan.initial_state_checks against the combined records.
+{% if context.company.policies | selectattr('id', 'equalto', 'duplicate_adjustments') | list %}
+For mandatory creation under duplicate_adjustments, choose a trip and charge type
+with no pending, approved or settled request in either the shared or added records.
+{% endif %}
 
 Each record_present role needs exactly one entry in record_bindings. Its value is the existing row ID
 or the local key of an added row. New records use unique keys and fields matching their entity schema.
@@ -11,8 +16,18 @@ Reference fields may name existing IDs or other new row keys. If a calculation, 
 depends on several rows, include those rows in the same collection and account for the background rows.
 When a case email or Slack message identifies a database record, use [[record:role]] in its subject
 or text with the actual record_bindings role. An unbound newly added row can use [[record:new_row_key]].
+If a role and new row share a name, use [[record:role:name]] or [[record:new:name]] to distinguish
+them. Never use bare local keys in prose. Keep keys distinct from actual public identifiers.
 The loader inserts the real database ID in the published message. This lets the agent read the message
 and use the discovered ID in a get tool. Never invent a display code as a substitute for a record ID.
+
+Before drafting messages, add missing business_events with unique IDs, actor, exact local
+timestamp with offset, entity and record_id (existing ID or new record key). Link prerequisite
+IDs to the shared history or these additions. A cancellation_fee_capture follows cancellation
+on the same trip. A settlement follows approval. For every factual message add claims with
+the same entity, record_id, event_type and event_id. Use confirmation for established facts,
+allegation with no event_id for unverified complaints, reminder for a future scheduled_pickup
+or deadline and overdue only after a deadline. Replies must follow the parent message.
 
 Correspondence uses the selected communication apps, real mailboxes, meaningful subject and text,
 and exact timezone-aware timestamps between window_start and baseline.as_of. For Slack, use employee

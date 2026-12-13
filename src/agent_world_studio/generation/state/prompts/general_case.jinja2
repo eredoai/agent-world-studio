@@ -12,6 +12,11 @@ plan.public_record_roles. For a discovery role, use public search clues. Never r
 or message IDs, the computed answer, the rubric or reference tool sequence. The instruction must make
 the expected deliverable and destination clear. If the task depends on the case clock or a reporting
 period, give the relevant calendar date or bounds.
+The private snapshot includes fields the agent cannot read. For each graded fact, establish its
+source in the request or in results available through the scoped tools. Check their return schemas.
+Do not treat a private ID binding, catalog field, policy, or routing decision as public knowledge.
+When two targets fit, include a public discriminator, ask for clarification, or accept every eligible
+target. If an exact value or a specific procedure is required, say so in the public task.
 
 Use an executable private grader:
 - checks are read-only SQLite SELECT queries. Each must return ONE row and ONE integer 1 or 0.
@@ -24,7 +29,12 @@ Use an executable private grader:
   Compute expected outcomes from relevant initial rows or observed tool results. For fresh references,
   compare the actual created record identifier to the later write. Avoid grading against a guessed ID,
   a constant that ignores the starting state, or one particular sequence of tools when alternative
-  solutions are valid.
+  solutions are valid. required_tool_ids constrain the reference demonstration. Grade the result
+  independently of the route. For example, a search returning the complete matching message can
+  provide the same evidence as a separate read by ID.
+  Test facts in free text rather than equality with the entire reference sentence. For prose only,
+  normalize_prose(text) folds case, collapses whitespace and maps Unicode hyphens to ASCII hyphens.
+  Allow equivalent units and phrasing. Compare IDs, keys and explicitly prescribed text exactly.
 - Decide for this task whether success requires judging meaning. Omit rubric when deterministic
   state checks fully describe success. When equivalent phrasings should pass, specify a rubric.
   Choose target final_answer for a reply to the user, sent_email for a new email, slack_post for a
@@ -35,11 +45,27 @@ Use an executable private grader:
   repeating it in the final answer.
   Supply a precise criterion and a read-only evidence_sql SELECT returning
   named columns grounded in the initial state. Grade the requested facts/decision and allow equivalent
-  wording. The expected evidence must be independent of :answer. Use SQL alone when a state change
+  wording. The evidence rows must stay identical when domain fields unavailable from the
+  allowed get and search tools are removed. Use readable fields for joins and filters too.
+  A write receipt does not provide read access. Declare expected_evidence_rows from the
+  requested scope (null without a rubric).
+  List each distinct starting record or message ID in rubric.source_ids, using the plan's
+  bindings and public clues. Project its actual ID as id in each evidence row. For Slack,
+  use the message timestamp. For groups return json_group_array(id) AS source_ids alongside
+  the aggregate facts. For a legitimate empty set, return one aggregate row with its count
+  and json_group_array(id) AS source_ids, and declare rubric.source_ids as [].
+  Never substitute a constant ID for the selected row's identity. For
+  a single target return one unambiguous row. Filter by every distinguishing clue. Do not hide
+  additional matches behind LIMIT 1 or an arbitrary sort. For a comparison, include the full
+  relevant set. The expected evidence must be independent of :answer. Use SQL alone when a state change
   fully identifies success. Validate date windows and units when they matter.
 - Declare just the permitted final mutations under updates, inserts, emails, slack_posts and slack_dms. Use exact
   seeded IDs and fields for updates, entity/count limits for insertions and real email recipients or
   Slack channel IDs/count limits for posts. Leave all mutation permissions empty for read-only tasks.
+  For each insertion specify values for every fixed field (including foreign keys, amount and
+  status). For variable fields such as a fresh ID from another write, map each field name in
+  checked_fields to the ID of the SQL check that verifies its value. Never include the new row's
+  own ID. Other fields must remain unset.
   For an AutomationBench Slack direct message, scope slack_dms to the recipient's user ID in the
   initial Slack users. Find the actual DM channel via channel_type='dm' and its member_ids, then
   check the fresh Slack message in that channel for the required content.
@@ -50,6 +76,11 @@ Use an executable private grader:
 The reference solution must derive the result by using the real public tool signatures. Supply structured
 arguments and show all necessary reads. Include every required_tool_id. Start from the public request,
 not the private key mapping: discover hidden IDs and evidence with public search/list/read actions.
+For lookup filters and Gmail or Slack searches, use email addresses only if given publicly or
+returned by an earlier tool. A person's name alone does not reveal their email address.
+Use exact string equality filters only with literals from the instruction, public tool schema
+or earlier tool results. If the receipt, SKU, title or other lookup value is unknown, first
+list records or search using broader public clues.
 A later argument that needs an earlier result can use {"$result":[0,"records",0,"id"]}; the integer
 is the zero-based position of a PREVIOUS tool call, followed by keys/indices in its actual result payload.
 Use this for discovered IDs as well as runtime-generated IDs. To embed a fresh result in a longer string,
@@ -59,8 +90,44 @@ message text and returns the first match under "message"; its channel ID is in "
 and its message timestamp is in "message.ts". Use an actual phrase without quotation marks
 or Slack search operators. For answer tasks, provide the successful
 final_answer and a plausible but materially wrong wrong_answer. For state-changing tasks, wrong_actions
-must produce a plausible incorrect result. Both trajectories start in an independent copy of initial.
-For the general grader leave side_effect_actions empty and omit search_alternatives.
+must perform a permitted write with a plausible incorrect result. A denied action or a no-op
+cannot serve as that control. Both trajectories start in an independent copy of initial.
+First identify any request for confirmation, explanation or a final response to the user.
+Set final_answer_clause to that verbatim instruction excerpt, or null if the task requires
+only actions or deliveries. Map every SQL assertion ID and answer_rubric (when present) to
+an entry in obligations.
+Quote the exact public instruction or applicable policy clause in clause. Distinguish a required
+effect, a process explicitly requested by the user, an actual delivery, and a final_answer.
+Do not grade starting facts as accomplishments. Every obligation must fail on an empty attempt.
+A requested confirmation needs its own final_answer check quoting final_answer_clause. Studio
+withholds the final answer after otherwise correct actions to test these checks.
+For every non-final assertion, supply omission with a complete attempt that leaves out or gets
+wrong only that outcome. Keep the correct final_answer if requested. Group inseparable effects
+in one check. If several checks grade the final answer, supply an omission for each that
+keeps the reference actions unchanged. For a delivered-message rubric and its delivery check,
+quote the same clause.
+Omit the entire message to test the delivery check and send it with wrong content to test the rubric.
+Every exact ISO timestamp constant in grading must occur in the instruction, an included policy
+or an earlier public tool result. Echoing it on a write is insufficient. For a computed deadline,
+state the rule publicly and calculate it from the available facts instead of hardcoding the result.
+Where a scoped tool can change unrelated state, provide side_effect_actions that complete the
+task and add one unrelated change. Only preservation should fail. Otherwise leave it empty.
+Omit search_alternatives. For a final_answer obligation supply an equivalent_answer with the same
+facts expressed differently, unless a deterministic check requires an explicitly prescribed
+literal quoted in the clause. It is replayed with equivalent_actions or the reference actions.
+For graded prose in a delivery or record field, including each delivered-message rubric, set
+prose to its zero-based action index and argument path (e.g. {"action":1,"path":["body"]} or
+a record update {"action":2,"path":["changes","summary"]}). Supply equivalent_actions that rephrase this
+literal text at the same action and path, retaining all required facts. Leave prose null
+for structured fields and explicitly prescribed wording.
+If asking for any one of several clues, set any_one to the exact eligible phrases from the
+quoted clause. Include exactly one of them in the positive alternative. For example, if
+trip date, pickup area or receipt reference suffices, ask only for the receipt reference.
+For deterministic checks, supply equivalent_actions when another valid solution route or phrasing
+exists. This positive control runs independently. Try a different
+read path that supplies the same evidence or paraphrase free-text writes, retaining all requested
+facts, exact identifiers and explicit literal requirements. Omit redundant reads if possible. Use
+null for rubric-only cases or when no meaningful alternative exists.
 Use the return schema on each tool when provided. A feedback.reference_receipts entry samples the
 actual result payload from that previous reference step. Array previews contain at most one item
 and large values are shortened. Use the real fields in the tool's receipt to correct the specific

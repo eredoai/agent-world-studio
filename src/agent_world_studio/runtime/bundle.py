@@ -1,30 +1,19 @@
-"""Publish and load portable, content-checked scenario bundles."""
+"""Read portable scenario bundles and verify their inventory, revisions and evidence."""
 
 import json
 from collections import Counter
 from pathlib import Path
-from shutil import copyfile
-from tempfile import TemporaryDirectory
 
-from ..artifacts import (
-    artifact_revision,
-    bundle_files,
-    check_new_output,
-    digest_json,
-    hash_file,
-    write_json,
-    write_text,
-)
+from ..artifacts import artifact_revision, bundle_files, hash_file
 from ..bundle_manifest import BundleManifest
 from ..chronology import check_chronology, validate_rules
-from ..initial_state import bound_record, check_seeded_initial_state
-from ..generation.tasks.storage import load_task_plans, validate_tasks
-from ..generation.tasks.validation import resolve_policies
+from ..generation.tasks.storage import load_task_plans
+from ..initial_state import check_seeded_initial_state
+from ..message_state import check_history_seed
 from ..models import EntityName, ScaleSpec
 from ..scenarios import (
     BundleValidationReport,
-    EmailSent,
-    RealizedBranch,
+    InfeasibleScenario,
     ReferenceSolution,
     ScenarioArtifacts,
     ScenarioSpec,
@@ -33,13 +22,13 @@ from ..scenarios import (
     VerifierSpec,
     WorldBackground,
 )
-from ..task_plans import (
-    WriteIntent,
-    RecordPresent,
-    ResponseSent,
-    TaskPlan,
-    TaskPlanManifest,
+from ..task_plans import TaskPlan
+from ..verification.acceptance import (
+    accept_scenario,
+    check_bindings,
+    check_replay_evidence,
 )
+from ..verification.authoring import SavedControls
 from .session import WorldSession
 from .world import WorldDefinition, load_world
 
@@ -67,68 +56,15 @@ def containing_bundle(input_path: Path) -> Path | None:
     return None
 
 
-def begin_bundle(*, world_path: Path, plans_path: Path, output_dir: Path) -> Path:
-    world_path, plans_path = Path(world_path), Path(plans_path)
-    world = load_world(world_path)
-    _, plans = load_task_plans(world, plans_path)
-    inputs = [containing_bundle(path) or path for path in (world_path, plans_path)]
-    root = check_new_output(output_dir, inputs)
-    for source, folder, hashes in (
-        (world_path, "world", world.manifest.artifact_hashes),
-        (plans_path, "task_plans", plans.artifact_hashes),
-    ):
-        destination = root / folder
-        destination.mkdir()
-        for name in [*hashes, "manifest.json"]:
-            target = _inside(destination, name)
-            target.parent.mkdir(exist_ok=True, parents=True)
-            copyfile(_inside(source, name), target)
-    validate_tasks(world_path=root / "world", plans_path=root / "task_plans")
-    (root / "scenarios").mkdir()
-    return root
-
-
-def write_scenario(root: Path, artifacts: ScenarioArtifacts) -> None:
-    destination = root / "scenarios" / artifacts.scenario.id
-    if destination.exists():
-        raise ValueError(f"Duplicate scenario ID {destination.name!r}")
-    with TemporaryDirectory(dir=root) as temp:
-        folder = Path(temp) / artifacts.scenario.id
-        rows = folder / "seed_data" / "domain"
-        apps = folder / "seed_data" / "applications"
-        rows.mkdir(parents=True)
-        apps.mkdir()
-        for entity, records in artifacts.domain_rows.items():
-            path = _inside(rows, f"{entity}.jsonl")
-            write_text(
-                path,
-                "".join(
-                    json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n"
-                    for row in records
-                ),
-            )
-        write_json(apps / "provider.json", artifacts.provider_seed)
-        write_json(folder / "seed_data" / "references.json", artifacts.references)
-        for filename, model in (
-            ("scenario", artifacts.scenario),
-            ("task", artifacts.task),
-            ("verifier", artifacts.verifier),
-            ("reference_solution", artifacts.reference_solution),
-            ("validation_report", artifacts.validation_report),
-        ):
-            write_json(folder / f"{filename}.json", model)
-        folder.rename(destination)
-
-
-def _inventory(root: Path, scenario_id: str | None = None) -> dict[str, str]:
+def _inventory(root: Path, selection: list[str] | None = None) -> dict[str, str]:
     hashes = {}
-    if scenario_id is None:
+    if selection is None:
         files = bundle_files(root)
     else:
         folders = [
             root / "world",
             root / "task_plans",
-            root / "scenarios" / scenario_id,
+            *(root / "scenarios" / key for key in selection),
         ]
         if any(path.is_symlink() for path in [root / "scenarios", *folders]):
             raise ValueError("Bundle assets must be local files")
@@ -143,31 +79,6 @@ def _inventory(root: Path, scenario_id: str | None = None) -> dict[str, str]:
         if name != "manifest.json":
             hashes[name] = hash_file(path)
     return hashes
-
-
-def publish_bundle(root: Path, report: BundleValidationReport) -> Path:
-    if (root / "manifest.json").exists():
-        raise FileExistsError("Bundle already published")
-    if report.status != "passed" or report.published_count < 1:
-        raise ValueError("Only a passed scenario collection can be published")
-    write_json(root / "validation_report.json", report)
-    world = load_world(root / "world")
-    plans = TaskPlanManifest.model_validate_json(
-        (root / "task_plans/manifest.json").read_bytes()
-    )
-    files = _inventory(root)
-    manifest = BundleManifest(
-        world_revision=world.manifest.world_revision,
-        provider_versions=world.manifest.provider_versions,
-        runtime_version=world.manifest.runtime_version,
-        task_plans_revision=plans.task_plans_revision,
-        scenario_ids=_scenario_ids(root),
-        artifact_hashes=files,
-        bundle_revision=artifact_revision(files),
-    )
-    _load_contents(root, manifest)
-    write_json(root / "manifest.json", manifest)
-    return root
 
 
 class EvaluationBundle:
@@ -199,15 +110,51 @@ class EvaluationBundle:
 
     @property
     def manifest(self) -> BundleManifest:
-        return self._manifest.model_copy(deep=True)
+        # All three containers hold strings. Isolate them without a recursive
+        # walk over every file hash for every episode.
+        return self._manifest.model_copy(
+            update={
+                "scenario_ids": self._manifest.scenario_ids.copy(),
+                "artifact_hashes": self._manifest.artifact_hashes.copy(),
+                "provider_versions": self._manifest.provider_versions.copy(),
+            }
+        )
 
-    def scenario(self, scenario_id: str) -> ScenarioArtifacts:
+    def _lookup(self, scenario_id: str) -> ScenarioArtifacts:
         if scenario_id not in self._scenarios:
             raise ValueError(f"Unknown scenario {scenario_id!r}")
-        return self._scenarios[scenario_id].model_copy(deep=True)
+        return self._scenarios[scenario_id]
+
+    def scenario(self, scenario_id: str) -> ScenarioArtifacts:
+        return self._lookup(scenario_id).model_copy(deep=True)
+
+    def replay(self, scenario_id: str) -> ScenarioValidationReport:
+        """Replay the published controls without contacting a model."""
+        item = self.scenario(scenario_id)
+        saved = self._report.generation.get("authoring")
+        controls = None
+        if item.verifier.general and saved is not None:
+            if not isinstance(saved, dict) or scenario_id not in saved:
+                raise InfeasibleScenario(
+                    f"Missing authoring controls for {scenario_id}"
+                )
+            controls = SavedControls.model_validate(saved[scenario_id])
+            if bool(item.verifier.general.rubric) != bool(
+                controls.expected_evidence_rows
+            ):
+                raise InfeasibleScenario(
+                    f"Inconsistent rubric row count for {scenario_id}"
+                )
+        report = accept_scenario(self.world, item, controls=controls)
+        if item.verifier.general and controls is None:
+            report.evidence.append(
+                "No archived omission or equivalent controls to replay."
+            )
+        return report
 
     def open_session(self, scenario_id: str) -> WorldSession:
-        scenario = self.scenario(scenario_id)
+        # WorldSession owns copies of both seeds and builds its own allowlist.
+        scenario = self._lookup(scenario_id)
         return self.world.open_session(
             domain_seed=scenario.domain_rows,
             provider_seed=scenario.provider_seed,
@@ -243,109 +190,14 @@ def _read_scenario(
     )
 
 
-def _check_policy_bindings(
-    world: WorldDefinition, plan: TaskPlan, item: ScenarioArtifacts
-) -> None:
-    policies = resolve_policies(world, plan)
-    bindings = item.verifier.policy_assertions
-    if set(bindings) != set(plan.policy_ids):
-        raise ValueError(f"Verifier policy IDs disagree with task plan {plan.id!r}")
-    if not policies:
-        return
-
-    reply = next(
-        intent
-        for intent in plan.outcome_intents
-        if isinstance(intent, ResponseSent) and intent.reply_to_role
-    )
-    role = reply.reply_to_role
-    try:
-        message_id = item.references["roles"][role]
-        resource = item.references["applications"][role]
-        mailbox = item.provider_seed["gmail"]
-        messages = (
-            mailbox["users"]["default"]["messages"]
-            if item.verifier.provider == "env0"
-            else mailbox["messages"]
-        )
-    except (KeyError, TypeError) as error:
-        raise ValueError(f"Missing seeded reply evidence for role {role!r}") from error
-    if (
-        not isinstance(resource, dict)
-        or not isinstance(message_id, str)
-        or resource.get("resource") != "gmail_message"
-        or resource.get("service_id") != reply.service_id
-        or resource.get("id") != message_id
-        or not isinstance(messages, list)
-    ):
-        raise ValueError(f"Invalid seeded reply evidence for role {role!r}")
-    originals = [
-        m for m in messages if isinstance(m, dict) and m.get("id") == message_id
-    ]
-    if len(originals) != 1:
-        raise ValueError(f"Expected one original Gmail message for reply role {role!r}")
-    sender_name = "sender" if item.verifier.provider == "env0" else "from_"
-    thread_key = "threadId" if item.verifier.provider == "env0" else "thread_id"
-    if (
-        not isinstance(originals[0].get(thread_key), str)
-        or not originals[0][thread_key].strip()
-    ):
-        raise ValueError(
-            f"Original message for policy reply role {role!r} lacks a stable thread ID"
-        )
-    assertions = {a.id: a for a in item.verifier.assertions}
-    for policy in policies:
-        if policy.text not in item.task.instruction:
-            raise ValueError(
-                f"Public task is missing the saved text for policy {policy.id!r}"
-            )
-        check = assertions[bindings[policy.id]]
-        if (
-            not isinstance(check, EmailSent)
-            or check.reply_to_message_id != message_id
-            or check.recipient != originals[0].get(sender_name)
-        ):
-            raise ValueError(
-                f"Policy {policy.id!r} does not check a reply to the seeded message and its sender"
-            )
-
-
-def _check_realized_branch(plan: TaskPlan, item: ScenarioArtifacts) -> None:
-    branch = item.scenario.branch
-    if branch is None:
-        return
-    effect = next(
-        (e for e in plan.outcome_intents if isinstance(e, WriteIntent) and e.condition),
-        None,
-    )
-    if effect is None:
-        raise ValueError(f"Unconditional plan {plan.id!r} declares a realized branch")
-    source = effect.condition.source
-    record = next(
-        r
-        for r in plan.initial_conditions
-        if isinstance(r, RecordPresent) and r.role == source.role
-    )
-    row = bound_record(record, item.references, item.domain_rows)
-    if source.field not in row:
-        raise ValueError(f"Missing realized branch source for {plan.id!r}")
-    expected = RealizedBranch.from_effect(effect, row[source.field])
-    if digest_json(branch.model_dump(mode="json")) != digest_json(
-        expected.model_dump(mode="json")
-    ):
-        raise ValueError(
-            f"Realized branch disagrees with the task plan or seeded record for {plan.id!r}"
-        )
-
-
 def _scenario_ids(root: Path) -> list[str]:
     return sorted(path.name for path in (root / "scenarios").iterdir() if path.is_dir())
 
 
 def _load_contents(
-    root: Path, manifest: BundleManifest, scenario_id: str | None = None
+    root: Path, manifest: BundleManifest, selection: list[str] | None = None
 ) -> EvaluationBundle:
-    if scenario_id is None and _scenario_ids(root) != sorted(manifest.scenario_ids):
+    if selection is None and _scenario_ids(root) != sorted(manifest.scenario_ids):
         raise ValueError("Scenario inventory differs from bundle manifest")
     world = load_world(root / "world")
     plans, plans_manifest = load_task_plans(world, root / "task_plans")
@@ -376,7 +228,7 @@ def _load_contents(
     )
     validate_rules(report.chronology, world.domain)
     scenarios = {}
-    for key in manifest.scenario_ids if scenario_id is None else [scenario_id]:
+    for key in manifest.scenario_ids if selection is None else selection:
         folder = root / "scenarios" / key
         definition = ScenarioSpec.model_validate_json(
             (folder / "scenario.json").read_bytes()
@@ -396,39 +248,11 @@ def _load_contents(
                     raise ValueError(
                         f"Scenario {key} differs from the shared background for {entity}"
                     )
-        task = item.task
-        if (
-            definition.id != key
-            or task.scenario_id != key
-            or definition.world_revision != manifest.world_revision
-            or (task.family_id, task.task_plan_id)
-            != (definition.family_id, definition.task_plan_id)
-            or item.verifier.provider not in manifest.provider_versions
-            or task.allowed_tool_ids != plan.allowed_tool_ids
-            or task.required_tool_ids != plan.required_tool_ids
-        ):
+
+        if definition.id != key:
             raise ValueError(f"Scenario {key!r} disagrees with its task plan or world")
-        state = {
-            "domain": item.domain_rows,
-            "provider": item.provider_seed,
-            "references": item.references,
-        }
-        if definition.state_revision != digest_json(
-            state
-        ) or definition.verifier_revision != digest_json(
-            item.verifier.model_dump(mode="json")
-        ):
-            raise ValueError(f"Invalid state or verifier revision for scenario {key!r}")
-        _check_policy_bindings(world, plan, item)
-        if [
-            e.body_match for e in plan.outcome_intents if isinstance(e, ResponseSent)
-        ] != [
-            a.body_match for a in item.verifier.assertions if isinstance(a, EmailSent)
-        ]:
-            raise ValueError(
-                f"Email grading differs from the published task plan for {key!r}"
-            )
-        _check_realized_branch(plan, item)
+        check_bindings(world, item)
+        check_history_seed(background, item)
         check_seeded_initial_state(
             item, world.domain, item.domain_rows, item.provider_seed
         )
@@ -449,42 +273,10 @@ def _load_contents(
             raise ValueError(
                 f"Chronology evidence disagrees with seeded records for {key!r}"
             )
-        replays = item.validation_report.replays
-        evidence = {replay.case: replay.score for replay in replays}
-        expected_scores = {
-            "reference": 1,
-            "no_op": 0,
-            "wrong_outcome": 0,
-            "unrelated_mutation": 0,
-        }
-        general = plan.behavior_kind == "general"
-        if general != (item.verifier.general is not None):
-            raise ValueError(f"Verifier format disagrees with the plan for {key!r}")
-        if not item.reference_solution.side_effect_actions:
-            if not general:
-                raise ValueError(f"Missing unrelated mutation control for {key!r}")
-            del expected_scores["unrelated_mutation"]
-        if plan.behavior_kind == "search":
-            expected_scores.update(older_thread=0, other_topic=0)
-        if (
-            item.validation_report.status != "passed"
-            or len(replays) != len(expected_scores)
-            or evidence != expected_scores
-        ):
-            raise ValueError(f"Incomplete replay evidence for scenario {key!r}")
-        assertion_ids = item.verifier.assertion_ids
-        for replay in replays:
-            if [
-                a.id for a in replay.assertions
-            ] != assertion_ids or replay.score != int(
-                all(a.passed for a in replay.assertions)
-            ):
-                raise ValueError(
-                    f"Assertion evidence disagrees with {replay.case!r} score for {key!r}"
-                )
+        check_replay_evidence(item, item.validation_report)
         scenarios[key] = item
     revalidation = report.revalidation
-    if scenario_id is None:
+    if selection is None:
         published = Counter(
             item.plan.behavior_id
             for item in scenarios.values()
@@ -496,6 +288,10 @@ def _load_contents(
             )
     if revalidation is not None and (
         report.source_bundle_revision is None
+        or (
+            revalidation.review_digests is not None
+            and set(revalidation.review_digests) != set(manifest.scenario_ids)
+        )
         or revalidation.attempted > report.accepted
         or revalidation.attempted != revalidation.passed + revalidation.failed
         or revalidation.failed != len(revalidation.rejections)
@@ -514,7 +310,7 @@ def _load_contents(
             for item in scenarios.values()
         )
         or (
-            scenario_id is None
+            selection is None
             and report.published_count == report.accepted
             and set(report.families)
             != {item.scenario.family_id for item in scenarios.values()}
@@ -528,9 +324,10 @@ def load_bundle(
     path: str | Path,
     *,
     scenario_id: str | None = None,
+    scenario_ids: list[str] | None = None,
     expected_revision: str | None = None,
 ) -> EvaluationBundle:
-    """Verify the full publication, or its shared assets and one selected scenario."""
+    """Verify the full publication, or shared assets and only the selected scenarios."""
     root = Path(path).resolve()
     if (root / "manifest.json").is_symlink():
         raise ValueError("Bundle manifest must be a local file")
@@ -543,17 +340,25 @@ def load_bundle(
         raise ValueError("Bundle revision differs from the requested revision")
     hashes = manifest.artifact_hashes
     if scenario_id is not None:
-        if scenario_id not in manifest.scenario_ids:
-            raise ValueError(f"Unknown scenario {scenario_id!r}")
-        prefixes = ("world/", "task_plans/", f"scenarios/{scenario_id}/")
+        if scenario_ids is not None:
+            raise ValueError("Pass scenario_id or scenario_ids, not both")
+        scenario_ids = [scenario_id]
+    if scenario_ids is not None:
+        selected = set(scenario_ids)
+        if not selected or len(selected) != len(scenario_ids):
+            raise ValueError("Select at least one scenario without duplicates")
+        if unknown := selected.difference(manifest.scenario_ids):
+            raise ValueError(f"Unknown scenario {min(unknown)!r}")
         hashes = {
             name: digest
             for name, digest in hashes.items()
-            if name.startswith(prefixes) or "/" not in name
+            if "/" not in name
+            or name.startswith(("world/", "task_plans/"))
+            or (name.startswith("scenarios/") and name.split("/", 2)[1] in selected)
         }
     # Check membership as well as hashes: every file the loader may consume must be pinned.
-    if hashes != _inventory(root, scenario_id):
+    if hashes != _inventory(root, scenario_ids):
         raise ValueError(
             "Bundle file inventory or artifact hashes do not match its manifest"
         )
-    return _load_contents(root, manifest, scenario_id)
+    return _load_contents(root, manifest, scenario_ids)

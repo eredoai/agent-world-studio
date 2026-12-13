@@ -471,6 +471,9 @@ class ScenarioValidationReport(ValidationReport):
 
 
 class RevalidationReport(ContractModel):
+    review_digests: dict[Slug, Sha256Digest] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     attempted: NonNegativeCount = 0
     passed: NonNegativeCount = 0
     failed: NonNegativeCount = 0

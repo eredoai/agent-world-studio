@@ -700,7 +700,7 @@ def test_world_writes_runtime_validated_tools(tmp_path: Path) -> None:
 
 
 def retail_task_replies() -> dict[type[BaseModel], JsonObject]:
-    from agent_world_studio.generation.state import NegativeCase
+    from agent_world_studio.generation.state.cases import NegativeCase
     from agent_world_studio.generation.state.records import ScenarioContent
     from agent_world_studio.generation.tasks.proposals import (
         FamilyProposals,

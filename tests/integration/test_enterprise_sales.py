@@ -286,3 +286,125 @@ def test_general_case_email_carries_a_discoverable_new_record_id(sales):
     proposal["new_messages"][0]["text"] = "[[record:contacts]]"
     with pytest.raises(ValueError, match="Ambiguous record placeholder"):
         GeneralPopulation.model_validate(proposal, context=case)
+    proposal["new_messages"][0]["text"] = (
+        "[[record:role:contacts]]/[[record:new:contacts]]"
+    )
+    resolved = GeneralPopulation.model_validate(proposal, context=case).state
+    assert resolved.background.events[-1].text == (
+        f"{contact}/{resolved.references['roles']['opportunities']}"
+    )
+
+
+def test_specialized_search_resolves_the_contact_and_rejects_bare_row_keys(sales):
+    from enterprise_sales import case_population
+
+    _, _, bundle, by_kind = sales
+    plan = bundle.scenario(by_kind["search"]).plan
+    baseline = bundle.background
+    request = CaseRequest(bundle.world.domain, plan, baseline, "revision", 90)
+    response = case_population("search", baseline.domain_rows)
+    message = response["new_messages"][0]
+    message["text"] = "Contact [[record:contacts]] for the revision."
+    case = CasePopulation.model_validate(response, context=request).case
+    assert (
+        case.background.events[-1].text
+        == f"Contact {case.ids['contacts']} for the revision."
+    )
+    response["new_records"] = [
+        {
+            "key": "sc07",
+            "entity": "contacts",
+            "fields": {"name": "Alex Park", "email": "alex@example.test"},
+        }
+    ]
+    message["text"] = "Contact sc07 for the revision."
+    with pytest.raises(ValueError, match="Unresolved local record key"):
+        CasePopulation.model_validate(response, context=request)
+
+
+def test_case_history_survives_relocation_and_rejects_changed_message_time(tmp_path):
+    from enterprise_sales import case_population
+    from agent_world_studio.artifacts import digest_json, write_json
+    from agent_world_studio.runtime.bundle_writer import publish_bundle
+    from agent_world_studio.scenarios import InfeasibleScenario
+
+    class RevisionHistory(SalesGenerator):
+        async def generate(self, *, response_model, validation_context=None, **kwargs):
+            if (
+                response_model is CasePopulation
+                and validation_context.plan.behavior_kind == "search"
+            ):
+                rows = validation_context.background.domain_rows
+                request = case_population("search", rows)
+                record = {
+                    "entity": "opportunities",
+                    "record_id": rows["opportunities"][0]["id"],
+                }
+                request["business_events"] = [
+                    {
+                        **record,
+                        "id": "revision",
+                        "kind": "commitment",
+                        "actor": BUYER,
+                        "at": "2025-04-09T15:00:00Z",
+                    }
+                ]
+                request["new_messages"][0]["claims"] = [
+                    {
+                        **record,
+                        "kind": "confirmation",
+                        "event_type": "commitment",
+                        "event_id": "revision",
+                    }
+                ]
+                return response_model.model_validate(
+                    request, context=validation_context
+                )
+            return await super().generate(
+                response_model=response_model,
+                validation_context=validation_context,
+                **kwargs,
+            )
+
+    path = generate(
+        config=FIXTURES / "workflow.toml",
+        output_dir=tmp_path,
+        generator=RevisionHistory(),
+    )
+    path = path.rename(tmp_path / "moved")
+    bundle = load_bundle(path)
+    key = next(
+        k
+        for k in bundle.manifest.scenario_ids
+        if bundle.scenario(k).plan.behavior_kind == "search"
+    )
+    item = bundle.scenario(key)
+    history = item.references["case_history"]
+    (message,) = history["messages"]
+    assert (
+        message["claims"][0]["event_id"]
+        == history["business_events"][0]["id"]
+        != "revision"
+    )
+
+    # Rehash the modified seed to exercise history validation independently of inventory integrity.
+    folder = path / "scenarios" / key
+    native = next(
+        m for m in item.provider_seed["gmail"]["messages"] if m["id"] == message["id"]
+    )
+    native["date"] = native["internal_date"] = MONDAY
+    item.scenario.state_revision = digest_json(
+        {
+            "domain": item.domain_rows,
+            "provider": item.provider_seed,
+            "references": item.references,
+        }
+    )
+    (path / "manifest.json").unlink()
+    write_json(folder / "scenario.json", item.scenario)
+    write_json(folder / "seed_data/applications/provider.json", item.provider_seed)
+    with pytest.raises(
+        InfeasibleScenario, match="differs from its saved business history"
+    ):
+        publish_bundle(path, bundle.report)
+    assert not (path / "manifest.json").exists()

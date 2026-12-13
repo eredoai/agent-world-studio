@@ -1,4 +1,4 @@
-from agent_world_studio.generation.state import NegativeCase
+from agent_world_studio.generation.state.cases import NegativeCase
 from agent_world_studio.generation.state.records import ScenarioContent
 
 

@@ -5,7 +5,7 @@ import pytest
 from scenario_fixtures import FixtureGenerator
 
 from agent_world_studio.config import parse_world_config
-from agent_world_studio.generation.state import _scenario
+from agent_world_studio.generation.state.cases import generate_case
 from agent_world_studio.generation.state.records import ScenarioContent
 from agent_world_studio.generation.tasks.capabilities import PlanningContracts
 from agent_world_studio.generation.tasks.choices import FamilyMenu, PlanChoice
@@ -88,7 +88,7 @@ def test_create_requires_permission_and_scores_one_new_referenced_record(
         prompt_versions={},
     )
     item = asyncio.run(
-        _scenario(world, family, plan, 1, config, FixtureGenerator(), report)
+        generate_case(world, family, plan, 1, config, FixtureGenerator(), report)
     )
     assert [r.score for r in item.validation_report.replays] == [1, 0, 0, 0]
     with world.open_session(
@@ -177,7 +177,7 @@ def test_generated_slack_workflow_is_scoped_to_channel_and_thread(
         prompt_versions={},
     )
     item = asyncio.run(
-        _scenario(world, family, plan, 1, config, FixtureGenerator(), report)
+        generate_case(world, family, plan, 1, config, FixtureGenerator(), report)
     )
     target = item.verifier.assertions[0]
     assert target.type == "slack_message_added" and target.text == "paid"
@@ -310,7 +310,9 @@ def test_calculated_note_and_email_require_both_writes(
         model_versions={},
         prompt_versions={},
     )
-    item = asyncio.run(_scenario(world, family, plan, 1, config, Generator(), report))
+    item = asyncio.run(
+        generate_case(world, family, plan, 1, config, Generator(), report)
+    )
     assert [r.score for r in item.validation_report.replays] == [1, 0, 0, 0]
     note, reply = item.verifier.assertions[:2]
     assert note.expected == reply.body == "3.45"

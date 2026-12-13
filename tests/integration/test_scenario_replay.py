@@ -8,7 +8,7 @@ from scenario_fixtures import FixtureGenerator
 
 from agent_world_studio.app_providers import list_providers
 from agent_world_studio.config import parse_world_config
-from agent_world_studio.generation.state import _scenario
+from agent_world_studio.generation.state.cases import generate_case
 from agent_world_studio.generation.state.records import ContentRequest, ScenarioContent
 from agent_world_studio.runtime.bundle import load_bundle
 from agent_world_studio.runtime.world import load_world
@@ -22,7 +22,7 @@ pytestmark = pytest.mark.provider
 def test_email_side_effect_uses_another_recipient_even_for_reserved_address(
     generated_bundle, reviewed_task_plans
 ):
-    from agent_world_studio.generation.state import NegativeCase, NegativeRequest
+    from agent_world_studio.generation.state.cases import NegativeCase, NegativeRequest
     from agent_world_studio.generation.state.reference import build_solution
     from agent_world_studio.verification.replay import call
     from agent_world_studio.verification import verify
@@ -132,7 +132,7 @@ def test_concurrent_variants_preserve_sequential_seeds_and_replay_results(
 def test_bundle_and_dashboard_check_the_same_scenario_files(relocated_bundle):
     from agent_world_studio.dashboard.loaders import BundleError
     from agent_world_studio.dashboard.stages import read_bundle, read_scenario
-    from agent_world_studio.runtime.bundle import publish_bundle
+    from agent_world_studio.runtime.bundle_writer import publish_bundle
 
     root = relocated_bundle
     bundle = load_bundle(root)
@@ -147,10 +147,21 @@ def test_bundle_and_dashboard_check_the_same_scenario_files(relocated_bundle):
     assert read_scenario(view, key)[0] == scenario_dir
     other = bundle.manifest.scenario_ids[1]
     picked = load_bundle(root, scenario_id=other)
+    selection = bundle.manifest.scenario_ids[1:]
+    selected = load_bundle(root, scenario_ids=selection)
+    assert selected.manifest == load_bundle(root).manifest
+    assert all(selected.scenario(k) == bundle.scenario(k) for k in selection)
+    with pytest.raises(ValueError, match="Unknown scenario"):
+        selected.scenario(key)
     assert picked.scenario(other) == bundle.scenario(other)
     with pytest.raises(ValueError, match="requested revision"):
         load_bundle(root, scenario_id=other, expected_revision="0" * 64)
     (scenario_dir / ".after").touch()
+    assert load_bundle(root, scenario_ids=selection).scenario(other) == picked.scenario(
+        other
+    )
+    with pytest.raises(ValueError, match="artifact hashes"):
+        load_bundle(root, scenario_ids=[key, other])
     with pytest.raises(BundleError, match="inventory"):
         read_scenario(view, key)
     with pytest.raises(ValueError, match="inventory"):
@@ -165,11 +176,33 @@ def test_bundle_and_dashboard_check_the_same_scenario_files(relocated_bundle):
         load_bundle(root, scenario_id=other)
 
 
+def test_episode_cannot_change_the_bundle_inventory_or_seed(generated_bundle):
+    from agent_world_studio.runtime.episode import open_episode
+
+    bundle = load_bundle(generated_bundle)
+    expected = bundle.manifest
+    key = expected.scenario_ids[0]
+    with open_episode(bundle, key) as first:
+        first.manifest.scenario_ids.clear()
+        first.manifest.artifact_hashes.clear()
+        first.manifest.provider_versions.clear()
+        first.scenario.domain_rows.clear()
+        first.scenario.provider_seed.clear()
+        first.scenario.task.allowed_tool_ids.clear()
+        first.reset()
+        assert first.session.state() == first.initial
+        with open_episode(bundle, key) as other:
+            assert other.initial == first.initial
+            assert other.scenario.task.allowed_tool_ids
+            assert other.manifest == expected
+    assert bundle.manifest == load_bundle(generated_bundle).manifest
+
+
 def test_offline_revalidation_counts_only_scenarios_replayed_this_run(
     relocated_bundle, tmp_path
 ):
     from agent_world_studio.artifacts import write_json
-    from agent_world_studio.runtime.bundle import publish_bundle
+    from agent_world_studio.runtime.bundle_writer import publish_bundle
     from agent_world_studio.runtime.revalidation import revalidate_scenarios
 
     original = load_bundle(relocated_bundle)
@@ -224,7 +257,7 @@ def test_new_email_plan_scores_standalone_answer_through_real_mailbox(
     reviewed_task_world, reviewed_task_plans, action
 ):
     from pydantic import ValidationError
-    from agent_world_studio.generation.state import NegativeCase, NegativeRequest
+    from agent_world_studio.generation.state.cases import NegativeCase, NegativeRequest
     from agent_world_studio.generation.tasks.capabilities import PlanningContracts
     from agent_world_studio.generation.tasks.choices import FamilyMenu, PlanChoice
     from agent_world_studio.generation.tasks.validation import check_plan
@@ -267,7 +300,7 @@ def test_new_email_plan_scores_standalone_answer_through_real_mailbox(
         seed=42,
     )
     case = asyncio.run(
-        _scenario(world, family, plan, 1, config, FixtureGenerator(), report)
+        generate_case(world, family, plan, 1, config, FixtureGenerator(), report)
     )
     target = case.verifier.assertions[0]
     assert isinstance(target, EmailSent) and target.body_match == "standalone"
@@ -887,6 +920,9 @@ def test_scenario_mcp_displays_saved_thread_policy_and_only_public_tools(
         ("verified_message", "does not check a reply to the seeded message"),
         ("sender", "does not check a reply to the seeded message"),
         ("seed", "Expected one original Gmail message"),
+        ("inbox_labels", "requires label_ids"),
+        ("inbox_read", "requires is_read"),
+        ("read_number", "requires is_read"),
         ("observed_branch", "Realized branch disagrees"),
         ("selected_source", "Realized branch disagrees"),
     ],
@@ -920,6 +956,12 @@ def test_bundle_loader_checks_policy_and_branch_semantics_after_valid_rehash(
         item.verifier.assertions[0].reply_to_message_id = "other-message"
     elif modified == "sender":
         item.verifier.assertions[0].recipient = "other@example.test"
+    elif modified == "inbox_labels":
+        item.provider_seed["gmail"]["messages"][0]["label_ids"] = ["SENT"]
+    elif modified == "inbox_read":
+        item.provider_seed["gmail"]["messages"][0]["is_read"] = True
+    elif modified == "read_number":
+        item.provider_seed["gmail"]["messages"][0]["is_read"] = 0
     elif modified == "observed_branch":
         item.scenario.branch.observed = "different state"
     elif modified == "selected_source":
@@ -1096,7 +1138,7 @@ def test_atlas_materializes_linked_amounts_dates_and_message_facts(atlas_bundle:
             prompt_versions={},
         )
         return asyncio.run(
-            _scenario(
+            generate_case(
                 world,
                 family,
                 family.plans[0],
