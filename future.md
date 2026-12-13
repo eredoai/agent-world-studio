@@ -17,3 +17,18 @@ Measure how much behavior-guided planning improves diversity within a world and 
 
 
 work on addding custom task behaviour
+review task.behaviours, work on gerenating differnt departments in the same world and connecting departments.
+work run a lot of ablations , for example; difficulty, task.behaviours vs just using embeddings to compare similaties vs both
+An expiry-date lookup and a multi-step investigation involving dependent writes receive the same difficulty.
+
+I would initially estimate difficulty using measurable characteristics:
+
+- Number of necessary information sources.
+- Number of dependent operations.
+- Search-space size.
+- Number of plausible distractors.
+- Conditional decisions.
+- Arithmetic complexity.
+- Required cross-application coordination.
+
+Eventually, calibrate these estimates using actual solver performance.
