@@ -9,6 +9,7 @@ from pydantic import Field, TypeAdapter, ValidationError, with_config
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 from pydantic_core import core_schema
 
+from ..adjustments import BLOCKING_STATUSES, DuplicateAdjustmentPolicy
 from ..app_providers.contracts import ToolError, ToolFailure, ToolResult, ToolSuccess
 from ..models import (
     DomainField,
@@ -17,6 +18,7 @@ from ..models import (
     DomainToolSpec,
     EnumField,
     JsonObject,
+    PolicySpec,
     ReferenceField,
     ScalarField,
 )
@@ -98,6 +100,17 @@ def validate_tool_definitions(
             raise ValueError(
                 f"Tool {name!r} refers to unknown fields {sorted(unknown)}"
             )
+        if (
+            domain.write_permissions
+            and definition.write_fields
+            and not any(
+                grant.entity == definition.entity
+                and grant.operation == definition.operation
+                and set(definition.write_fields) <= set(grant.fields)
+                for grant in domain.write_permissions.grants
+            )
+        ):
+            raise ValueError(f"No single role can use all write fields of {name!r}")
 
 
 def _field_type(field: DomainField) -> object:
@@ -154,7 +167,10 @@ def _register(
         filters = {name: _field_type(fields[name]) for name in definition.filter_fields}
         args = {"filters": _object_type("Filters", filters, total=False)}
         result_fields: dict[str, object] = {"records": list[row_type]}
-        description = f"Search {definition.entity} by equality filters."
+        description = (
+            f"Search {definition.entity} by equality filters. "
+            "Pass {} as filters to list all records."
+        )
         if paginate_search:
             args["limit"] = NotRequired[
                 Annotated[int, Field(ge=1, le=_MAX_SEARCH_LIMIT)]
@@ -189,6 +205,13 @@ def _register(
                 f"Update {', '.join(changes)} on a record in {definition.entity} by ID."
             )
 
+    description += f" Returned fields: {', '.join(definition.read_fields)}."
+    for name in dict.fromkeys(
+        definition.filter_fields + definition.write_fields + definition.read_fields
+    ):
+        if isinstance(field := fields[name], ReferenceField):
+            description += f" {name} holds a record ID from {field.target}."
+
     arguments: TypeAdapter[JsonObject] = TypeAdapter(_object_type("Arguments", args))
     spec = DomainToolSpec(
         id=definition.id,
@@ -219,8 +242,24 @@ class DomainToolRegistry:
         *,
         paginate_search: bool = True,
         inline_inputs: bool = True,
+        policies: list[PolicySpec] | None = None,
     ) -> None:
         validate_tool_definitions(domain, definitions)
+        self._adjustments = DuplicateAdjustmentPolicy.bind(policies or [], domain)
+        permissions = domain.write_permissions
+        self.default_role = (
+            permissions.default_role
+            if permissions
+            else ("support" if self._adjustments else None)
+        )
+        self._grants = (
+            {
+                (grant.role, grant.entity, grant.operation): grant.model_copy(deep=True)
+                for grant in permissions.grants
+            }
+            if permissions
+            else {}
+        )
         schema_generator = (
             _InlineArgumentSchema if inline_inputs else GenerateJsonSchema
         )
@@ -237,8 +276,84 @@ class DomainToolRegistry:
     def tools(self) -> list[DomainToolSpec]:
         return [tool.spec.model_copy(deep=True) for tool in self._tools.values()]
 
+    def has_role(self, role: str) -> bool:
+        return role == self.default_role or any(
+            actor == role for actor, _, _ in self._grants
+        )
+
+    def available(self, tool_id: str, role: str | None) -> bool:
+        if not self._grants:
+            return True
+        definition = self._tools[tool_id].definition
+        if not definition.write_fields:
+            return True
+        grant = self._grants.get((role, definition.entity, definition.operation))
+        return grant is not None and set(definition.write_fields) <= set(grant.fields)
+
+    def _check_write(
+        self,
+        db: sqlite3.Connection,
+        role: str | None,
+        definition: DomainToolDefinition,
+        arguments: JsonObject,
+    ) -> ToolFailure | None:
+        entity, operation = definition.entity, definition.operation
+        values = arguments["values" if operation == "create" else "changes"]
+        assert isinstance(values, dict)
+
+        def denied(reason: str) -> ToolFailure:
+            return ToolFailure(
+                error=ToolError(code="permission_denied", message=reason)
+            )
+
+        if not self.available(definition.id, role):
+            return denied(f"Role {role!r} cannot use {definition.id!r}")
+        if grant := self._grants.get((role, entity, operation)):
+            for field, allowed in grant.allowed_values.items():
+                if field in values and values[field] not in allowed:
+                    return denied(
+                        f"Role {role!r} cannot set {entity}.{field} to this value"
+                    )
+            for field, transitions in grant.transitions.items():
+                if field not in values:
+                    continue
+                row = db.execute(
+                    f'SELECT "{field}" FROM "{entity}" WHERE id = ?', (arguments["id"],)
+                ).fetchone()
+                if row and values[field] not in transitions.get(row[0], ()):
+                    return denied(
+                        f"Role {role!r} cannot perform this {entity}.{field} transition"
+                    )
+        if (
+            self._adjustments
+            and entity == "adjustment_requests"
+            and operation == "create"
+        ):
+            if values["billing_status"] != "pending":
+                return denied(
+                    "New adjustments must start pending. Billing controls approval and settlement."
+                )
+            existing = db.execute(
+                "SELECT 1 FROM adjustment_requests WHERE trip_id=? AND charge_type=? "
+                "AND billing_status IN (?,?,?) LIMIT 1",
+                (values["trip_id"], values["charge_type"], *BLOCKING_STATUSES),
+            ).fetchone()
+            if existing:
+                return ToolFailure(
+                    error=ToolError(
+                        code="duplicate_adjustment",
+                        message="An adjustment already covers this trip and charge type.",
+                    )
+                )
+        return None
+
     def execute(
-        self, db: sqlite3.Connection, tool_id: str, args: JsonObject
+        self,
+        db: sqlite3.Connection,
+        tool_id: str,
+        args: JsonObject,
+        *,
+        role: str | None = None,
     ) -> ToolResult:
         tool = self._tools.get(tool_id)
         if tool is None:
@@ -255,6 +370,12 @@ class DomainToolRegistry:
             )
 
         definition = tool.definition
+        if definition.write_fields:
+            failure = self._check_write(
+                db, role or self.default_role, definition, arguments
+            )
+            if failure is not None:
+                return failure
         table = f'"{definition.entity}"'
         columns = ", ".join(f'"{name}"' for name in definition.read_fields)
         if definition.operation == "search":
@@ -314,11 +435,16 @@ class DomainToolRegistry:
             changes = arguments["changes"]
             assert isinstance(changes, dict)
             assignments = ", ".join(f'"{name}" = ?' for name in changes)
-            with db:
-                row = db.execute(
-                    f'UPDATE {table} SET {assignments} WHERE "id" = ? RETURNING {columns}',
-                    (*changes.values(), record_id),
-                ).fetchone()
+            try:
+                with db:
+                    row = db.execute(
+                        f'UPDATE {table} SET {assignments} WHERE "id" = ? RETURNING {columns}',
+                        (*changes.values(), record_id),
+                    ).fetchone()
+            except sqlite3.IntegrityError as error:
+                return ToolFailure(
+                    error=ToolError(code="invalid_record", message=str(error))
+                )
         else:
             row = db.execute(
                 f'SELECT {columns} FROM {table} WHERE "id" = ?', (record_id,)

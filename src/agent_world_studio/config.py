@@ -26,6 +26,7 @@ from .models import (
     NonBlankText,
     PolicySpec,
     ScaleSpec,
+    WritePermissions,
     check_endpoint,
 )
 
@@ -88,6 +89,9 @@ class BusinessSpec(ContractModel):
     business_activities: list[NonBlankText] = Field(default_factory=list)
     entities: list[EntityInput] | None = None
     policies: list[PolicySpec] = Field(default_factory=list)
+    write_permissions: WritePermissions | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     applications: BusinessApplications
     scale: ScaleSpec | None = None
 

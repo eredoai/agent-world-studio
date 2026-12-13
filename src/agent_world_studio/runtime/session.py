@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import ExitStack, closing
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager
 from copy import deepcopy
 from types import TracebackType
 from typing import Self, TypedDict
@@ -20,6 +21,7 @@ from ..models import (
     DomainToolDefinition,
     DomainToolSpec,
     JsonObject,
+    PolicySpec,
     ProviderToolSpec,
     ResolvedProviderConfig,
     ServicesSpec,
@@ -51,6 +53,7 @@ class WorldRuntime:
         *,
         paginate_search: bool = True,
         inline_inputs: bool = True,
+        policies: list[PolicySpec] | None = None,
     ) -> None:
         self._domain = domain
         self._business = DomainToolRegistry(
@@ -58,6 +61,7 @@ class WorldRuntime:
             definitions,
             paginate_search=paginate_search,
             inline_inputs=inline_inputs,
+            policies=policies,
         )
         self._services = services
         self._config = config
@@ -88,6 +92,16 @@ class WorldRuntime:
             ) as apps,
         ):
             return self._active_catalog(apps)
+
+    def tools_for_role(
+        self, catalog: ToolCatalog, role: str | None = None
+    ) -> list[ToolSpec]:
+        return [
+            tool.model_copy(deep=True)
+            for tool in catalog.tools
+            if isinstance(tool, ProviderToolSpec)
+            or self._business.available(tool.id, role or self._business.default_role)
+        ]
 
     def open_session(
         self,
@@ -161,6 +175,7 @@ class WorldSession:
         provider_seed: JsonObject | None,
     ) -> None:
         self._runtime = runtime
+        self._role = runtime._business.default_role
         self._catalog = catalog.model_copy(deep=True)
         self._tools = {tool.id: tool for tool in self._catalog.tools}
         self._trace: list[JsonObject] = []
@@ -195,7 +210,20 @@ class WorldSession:
 
     def tools(self) -> list[ToolSpec]:
         self._connection()
-        return [tool.model_copy(deep=True) for tool in self._catalog.tools]
+        return self._runtime.tools_for_role(self._catalog, self._role)
+
+    @contextmanager
+    def acting_as(self, role: str) -> Iterator[WorldSession]:
+        """Trusted orchestration can hand off the same attempt to a configured role."""
+        self._connection()
+        if not self._runtime._business.has_role(role):
+            raise ValueError(f"Unknown business role {role!r}")
+        previous = self._role
+        self._role = role
+        try:
+            yield self
+        finally:
+            self._role = previous
 
     def execute(self, tool: str, args: JsonObject) -> ToolResult:
         db = self._connection()
@@ -207,11 +235,12 @@ class WorldSession:
         if isinstance(spec, ProviderToolSpec):
             result = self._apps.execute(spec.native_name, args)
         else:
-            result = self._runtime._business.execute(db, tool, args)
+            result = self._runtime._business.execute(db, tool, args, role=self._role)
         if result.success:
             self._trace.append(
                 {
                     "tool_id": tool,
+                    **({"role": self._role} if self._role is not None else {}),
                     "arguments": deepcopy(args),
                     "result": deepcopy(result.payload),
                 }

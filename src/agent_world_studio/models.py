@@ -19,7 +19,7 @@ from pydantic import (
     model_validator,
 )
 
-WORLD_FORMAT_VERSION = 3
+WORLD_FORMAT_VERSION = 4
 
 NonBlankText = Annotated[str, StringConstraints(strict=True, pattern=r"\S")]
 FieldName = Annotated[str, StringConstraints(strict=True, pattern=r"^[a-z][a-z0-9_]*$")]
@@ -266,11 +266,75 @@ class EntitySpec(ContractModel):
         return fields
 
 
+class WriteGrant(ContractModel):
+    role: FieldName
+    entity: EntityName
+    operation: Literal["create", "update"]
+    fields: Annotated[
+        list[FieldName],
+        Field(min_length=1),
+        AfterValidator(_check_writable_field_names),
+    ]
+    allowed_values: dict[FieldName, list[NonBlankText]] = Field(default_factory=dict)
+    transitions: dict[FieldName, dict[NonBlankText, list[NonBlankText]]] = Field(
+        default_factory=dict
+    )
+
+    def check_fields(self, entity: EntitySpec) -> None:
+        if self.operation == "create" and self.transitions:
+            raise ValueError("A creation grant has no prior state for transitions")
+        restricted = self.allowed_values.keys() | self.transitions.keys()
+        if (
+            restricted - set(self.fields)
+            or self.allowed_values.keys() & self.transitions.keys()
+        ):
+            raise ValueError(
+                "Declare one value or transition rule per granted enum field"
+            )
+        for name in self.fields:
+            field = entity.fields[name]
+            if not isinstance(field, EnumField):
+                if name in restricted:
+                    raise ValueError(
+                        f"Only enum fields support value restrictions: {name}"
+                    )
+                continue
+            transitions = self.transitions.get(name, {})
+            destinations = (
+                list(transitions.values())
+                if transitions
+                else [self.allowed_values.get(name, [])]
+            )
+            if not transitions.keys() <= set(field.values) or any(
+                not values or not set(values) <= set(field.values)
+                for values in destinations
+            ):
+                raise ValueError(
+                    f"Declare valid allowed values or transitions for {self.entity}.{name}"
+                )
+
+
+class WritePermissions(ContractModel):
+    default_role: FieldName
+    grants: Annotated[list[WriteGrant], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def unique_grants(self) -> Self:
+        if len({(g.role, g.entity, g.operation) for g in self.grants}) != len(
+            self.grants
+        ):
+            raise ValueError("Duplicate role, entity and operation in write grants")
+        return self
+
+
 class DomainModel(ContractModel):
     entities: dict[EntityName, EntitySpec]
     writable_fields: WritableFields = Field(default_factory=dict)
     creatable_fields: WritableFields = Field(
         default_factory=dict, exclude_if=lambda fields: not fields
+    )
+    write_permissions: WritePermissions | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
 
     @model_validator(mode="after")
@@ -288,6 +352,33 @@ class DomainModel(ContractModel):
 
     @model_validator(mode="after")
     def validate_writable_fields(self) -> Self:
+        authorized = set()
+        if self.write_permissions:
+            for grant in self.write_permissions.grants:
+                entity = self.entities.get(grant.entity)
+                allowed = (
+                    self.creatable_fields
+                    if grant.operation == "create"
+                    else self.writable_fields
+                )
+                if (
+                    entity is None
+                    or not set(grant.fields) <= set(allowed.get(grant.entity, []))
+                    or not set(grant.fields) <= entity.fields.keys()
+                ):
+                    raise ValueError(
+                        f"Grant exceeds {grant.operation} permissions on {grant.entity}"
+                    )
+                if grant.operation == "create" and any(
+                    spec.required and name not in grant.fields
+                    for name, spec in entity.fields.items()
+                ):
+                    raise ValueError(
+                        f"Creation grant lacks required fields on {grant.entity}"
+                    )
+                grant.check_fields(entity)
+                if grant.operation == "update":
+                    authorized.update((grant.entity, name) for name in grant.fields)
         for name, fields in self.creatable_fields.items():
             entity = self.entities.get(name)
             if entity is None or set(fields) - entity.fields.keys():
@@ -309,6 +400,10 @@ class DomainModel(ContractModel):
                 )
             for name in names:
                 field = entity.fields.get(name)
+                if (entity_name, name) in authorized and isinstance(
+                    field, (EnumField, ReferenceField)
+                ):
+                    continue
                 if field is None or field.type != "string":
                     raise ValueError(
                         f"Writable field {entity_name}.{name} must be a declared string field"

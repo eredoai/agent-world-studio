@@ -128,7 +128,7 @@ async def _generate(
         domain, _ = await domain_task
         with run.operation("domain_tools"), progress("generating domain tools"):
             definitions, prompt_revision = await generate_domain_tools(
-                domain=domain, settings=settings, generator=generator
+                domain=domain, settings=settings, generator=generator, business=business
             )
             DomainToolRegistry(domain, definitions)
             write_text(
@@ -176,6 +176,7 @@ async def _generate(
             load_domain_tool_definitions(output / "domain_tools.jsonl"),
             planned.services,
             planned.provider_config,
+            policies=company.policies,
         )
         catalog_path = output / "tools.json"
         _write_json(catalog_path, runtime.discover_catalog())
@@ -212,7 +213,7 @@ async def _generate(
             output / "manifest.json",
             WorldManifest(
                 kind="world",
-                format_version=WORLD_FORMAT_VERSION,
+                format_version=WORLD_FORMAT_VERSION if domain.write_permissions else 3,
                 world_id=company.company_id,
                 world_revision=world_revision(artifact_hashes),
                 input_hashes=input_hashes,

@@ -4,6 +4,7 @@ from typing import Self
 
 from pydantic import ValidationInfo, model_validator
 
+from ...adjustments import DuplicateAdjustmentPolicy
 from ...config import BusinessSpec
 from ...llm.client import StructuredGenerator
 from ...llm.rendering import render_prompt
@@ -11,6 +12,19 @@ from ...models import DomainModel, ModelSettings
 
 
 class _GeneratedDomainModel(DomainModel):
+    @model_validator(mode="before")
+    @classmethod
+    def apply_operator_permissions(cls, data: object, info: ValidationInfo) -> object:
+        if not isinstance(data, dict):
+            return data
+        if data.get("write_permissions") is not None:
+            raise ValueError(
+                "Only the business configuration can supply write_permissions"
+            )
+        if isinstance(info.context, BusinessSpec) and info.context.write_permissions:
+            return {**data, "write_permissions": info.context.write_permissions}
+        return data
+
     @model_validator(mode="after")
     def check_required_entities(self, info: ValidationInfo) -> Self:
         business = info.context
@@ -22,6 +36,7 @@ class _GeneratedDomainModel(DomainModel):
             raise ValueError(f"Missing required entities {sorted(missing)}")
         if not self.entities:
             raise ValueError("Infer at least one entity from the business brief")
+        DuplicateAdjustmentPolicy.bind(business.policies, self)
         described = {
             entity.name
             for entity in business.entities or []
@@ -55,6 +70,7 @@ async def generate_domain_model(
                 "business_activities",
                 "entities",
                 "policies",
+                "write_permissions",
             },
             exclude_none=True,
         ),

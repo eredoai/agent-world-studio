@@ -6,6 +6,17 @@ Business brief
 Include each listed entity under its exact name. Use its description to design
 fields and relationships. If the brief lists no entities, infer the entities
 needed to support the business activities.
+The operator supplies write_permissions separately. Omit that field from your answer.
+{% if context.write_permissions is defined %}
+Include all fields named by the operator grants in the corresponding writable_fields
+or creatable_fields. An explicit update grant may also name enum or reference fields.
+Use the exact field names and enum values in the grants.
+{% endif %}
+{% if context.policies | selectattr('id', 'equalto', 'duplicate_adjustments') | list %}
+For duplicate_adjustments, adjustment_requests needs a required trip_id reference to
+trips, a required charge_type enum, and a required billing_status enum including
+pending, approved, settled and rejected.
+{% endif %}
 
 Mark tables representing individual customers or employees with the corresponding
 population_role ("customers" or "employees") so scenario backgrounds can populate them.

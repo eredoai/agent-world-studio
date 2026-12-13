@@ -75,7 +75,7 @@ class WorldDefinition:
 
     @property
     def catalog(self) -> ToolCatalog:
-        return self._catalog.model_copy(deep=True)
+        return ToolCatalog(tools=self._runtime.tools_for_role(self._catalog))
 
     def open_session(
         self,
@@ -144,13 +144,17 @@ def load_world(path: str | Path) -> WorldDefinition:
             "Manifest provider revision does not match provider_config.json"
         )
 
+    domain = DomainModel.model_validate_json(artifacts["domain_model.json"])
+    if domain.write_permissions and manifest.format_version < 4:
+        raise ValueError("Role-scoped write grants require world format 4")
     runtime = WorldRuntime(
-        DomainModel.model_validate_json(artifacts["domain_model.json"]),
+        domain,
         parse_domain_tool_definitions(artifacts["domain_tools.jsonl"]),
         ServicesSpec.model_validate_json(artifacts["services.json"]),
         config,
         paginate_search=manifest.format_version >= 2,
         inline_inputs=manifest.format_version >= 3,
+        policies=company.policies,
     )
     catalog = ToolCatalog.model_validate_json(artifacts["tools.json"])
     return WorldDefinition(manifest, company, runtime, catalog)
