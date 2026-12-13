@@ -1,7 +1,7 @@
 import json
 import shutil
 import sys
-from contextlib import ExitStack, redirect_stdout
+from contextlib import AsyncExitStack, redirect_stdout
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -23,10 +23,12 @@ from inspect_ai.tool import Tool, ToolDef, ToolError, ToolParams
 from pydantic import AnyHttpUrl, model_serializer
 
 from ..app_providers.contracts import ToolFailure
+from ..llm.budget import model_client, scenario
 from ..models import JsonObject, ModelSettings, ToolSpec, require_secure_model_endpoint
 from ..runtime.bundle import EvaluationBundle, load_bundle
 from ..runtime.episode import StudioEpisode, open_episode
 from .config import EvaluationConfig
+from .environment import Sampling
 from .recording import RunRecorder
 
 
@@ -69,22 +71,23 @@ def studio_task(
     company: str | None,
     max_turns: int,
     timeout_seconds: int,
-    judge_settings: ModelSettings | None,
+    judge_settings: ModelSettings | None = None,
     record_directory: Path | None = None,
 ) -> Task:
-    attempts: dict[str, tuple[ExitStack, StudioEpisode]] = {}
+    attempts: dict[str, tuple[AsyncExitStack, StudioEpisode]] = {}
 
     @solver
     def open_scenario() -> Solver:
         async def solve(state: TaskState, generate: Generate) -> TaskState:
-            if _attempt_run.get() is None:
+            recorder = _attempt_run.get()
+            if recorder is None:
                 raise ValueError(
                     "The Inspect task could not initialize its Studio result directory"
                 )
             # One session per Inspect sample attempt, including concurrent epochs.
-            stack = ExitStack()
             key = str(state.sample_id)
-            with stack:
+            async with AsyncExitStack() as stack:
+                await stack.enter_async_context(recorder.heartbeat(key))
                 episode = stack.enter_context(open_episode(bundle, key))
                 state.tools = [_tool(episode, spec) for spec in episode.session.tools()]
                 attempts[state.uuid] = stack.pop_all(), episode
@@ -104,20 +107,18 @@ def studio_task(
             )
             recorder = _attempt_run.get()
             assert recorder is not None
-            judge = None
-            if recorder.config.judge is not None:
-                from ..verification.judge import model_judge
-
-                judge = model_judge(recorder.config.judge)
-            result = episode.grade(final_answer, judge=judge)
-            return Score(value=result.score, metadata=episode.diagnostics(result))
+            result = await recorder.grade(episode, final_answer)
+            return Score(
+                value=result.score,
+                metadata=result.model_dump(mode="json", exclude={"score"}),
+            )
 
         return score
 
     async def close_scenario(state: TaskState) -> None:
         attempt = attempts.pop(state.uuid, None)
         if attempt is not None:
-            attempt[0].close()
+            await attempt[0].aclose()
 
     return Task(
         dataset=[
@@ -178,14 +179,20 @@ class StudioResults(Hooks):
             scenario_ids=spec.dataset.sample_ids,
             judge=settings["judge"],
         )
-        bundle = load_bundle(config.bundle, expected_revision=settings["revision"])
-        config.judge = config.native_judge(bundle)
+        bundle = load_bundle(
+            config.bundle,
+            scenario_ids=config.scenario_ids,
+            expected_revision=settings["revision"],
+        )
         self.runs[data.eval_id] = [
             RunRecorder.create(
                 config,
                 bundle,
                 company=settings["company"],
                 harness=spec.solver or "generate",
+                sampling=Sampling.model_validate(
+                    spec.model_generate_config, from_attributes=True
+                ),
                 limits={
                     "max_turns": spec.config.turn_limit,
                     "timeout_seconds": spec.config.time_limit,
@@ -203,6 +210,7 @@ class StudioResults(Hooks):
             recorder = runs[data.summary.epoch - 1]
             recorder.start(str(data.summary.id))
             _attempt_run.set(recorder)
+            scenario.set(str(data.summary.id))
 
     async def on_sample_end(self, data: SampleEnd) -> None:
         if not (runs := self.runs.get(data.eval_id)):
@@ -210,11 +218,9 @@ class StudioResults(Hooks):
         sample = data.sample
         recorder = runs[sample.epoch - 1]
         grade = (sample.scores or {}).get("studio")
-        if (
-            sample.error
-            or (sample.limit and sample.limit.type in {"time", "working"})
-            or grade is None
-        ):
+        if sample.limit and sample.limit.type in {"time", "working", "operator"}:
+            recorder.fail("GradeInterrupted", str(sample.id))
+        elif sample.error or grade is None:
             recorder.fail("ValueError", str(sample.id))
         else:
             recorder.complete(grade.metadata | {"score": grade.value})
@@ -235,14 +241,24 @@ def run_inspect(
     recorder: RunRecorder, bundle: EvaluationBundle, *, api_key: str
 ) -> None:
     config = recorder.config
+    options = {}
+    if config.budget_file:
+        options = {
+            "http_client": model_client(config.budget_file, "solver"),
+            "max_retries": 0,
+        }
     # get_model announces registered hooks on stdout. Keep CLI JSON machine-readable.
     with redirect_stdout(sys.stderr):
         model = get_model(
             f"openai-api/studio/{config.model}",
             base_url=config.base_url,
             api_key=api_key,
+            # Each evaluation owns its event loop. A cached HTTP pool can
+            # retry requests already delivered on a previous loop's sockets.
+            memoize=False,
             responses_api=False,
             strict_tools=False,
+            **options,
         )
     task = studio_task(
         bundle,
@@ -252,7 +268,6 @@ def run_inspect(
         company=config.company,
         max_turns=config.max_turns,
         timeout_seconds=config.timeout_seconds,
-        judge_settings=config.judge,
         record_directory=recorder.directory,
     )
     (log,) = inspect_eval(
@@ -262,6 +277,7 @@ def run_inspect(
         log_dir=str(recorder.directory),
         display="none",
         retry_on_error=0,
+        **({"max_retries": 0} if config.budget_file else {}),
         score_on_error=False,
     )
     if log.status != "success":

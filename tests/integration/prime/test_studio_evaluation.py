@@ -173,22 +173,23 @@ def test_bridge_retry_resets_scored_session_and_releases_listener(relocated_bund
 
     bundle = load_bundle(relocated_bundle)
     scenario = bundle.scenario("dispatch_thread_reply_001-v001")
-    worker = EpisodeWorker(
-        [
-            sys.executable,
-            "-I",
-            "-m",
-            "agent_world_studio.evaluation.worker",
-            str(relocated_bundle),
-            bundle.manifest.bundle_revision,
-            scenario.task.scenario_id,
-            "--mcp",
-        ]
-    )
 
     async def check():
+        worker = await EpisodeWorker.start(
+            [
+                sys.executable,
+                "-I",
+                "-m",
+                "agent_world_studio.evaluation.worker",
+                str(relocated_bundle),
+                bundle.manifest.bundle_revision,
+                scenario.task.scenario_id,
+                "--mcp",
+            ],
+            timeout=300,
+        )
         try:
-            ready = await asyncio.to_thread(worker.receive)
+            ready = await worker.receive()
             assert ready["prompt"] == scenario.task.instruction
             address = urlsplit(ready["url"])
             async with (
@@ -204,13 +205,61 @@ def test_bridge_retry_resets_scored_session_and_releases_listener(relocated_bund
                     assert not (
                         await client.call_tool(action.tool_id, action.arguments)
                     ).is_error
-            assert worker.request("grade")["score"] == 1
-            assert worker.request("reset") == {"reset": True}
-            assert worker.request("grade")["score"] == 0
+            assert (await worker.request("grade"))["score"] == 1
+            assert await worker.request("reset") == {"reset": True}
+            assert (await worker.request("grade"))["score"] == 0
         finally:
-            await asyncio.to_thread(worker.close)
+            await worker.close()
         assert worker.process.returncode == 0
         with pytest.raises(ConnectionRefusedError):
             await asyncio.open_connection(address.hostname, address.port)
 
     asyncio.run(check())
+
+
+@pytest.mark.provider
+def test_repeated_inspect_runs_send_one_request_per_turn(generated_bundle, tmp_path):
+    pytest.importorskip("inspect_ai")
+    pytest.importorskip("verifiers.v1")
+    from aiohttp import web
+    from scripted_model import scripted_model
+
+    from agent_world_studio.evaluation.config import EvaluationConfig
+    from agent_world_studio.evaluation.run import evaluate
+    from agent_world_studio.runtime.bundle import load_bundle
+
+    bundle = load_bundle(generated_bundle)
+    key = "dispatch_note_001-v001"
+    prompt = bundle.scenario(key).task.instruction
+    turns = []
+
+    @web.middleware
+    async def count(request, handler):
+        turns.append((await request.json())["messages"])
+        return await handler(request)
+
+    async def repeat():
+        app = scripted_model({prompt: []})
+        app.middlewares.append(count)
+        server = web.AppRunner(app)
+        await server.setup()
+        try:
+            await web.TCPSite(server, "127.0.0.1", 0).start()
+            config = EvaluationConfig(
+                backend="inspect-ai",
+                model="no-op",
+                bundle=generated_bundle,
+                scenario_ids=[key],
+                base_url=f"http://127.0.0.1:{server.addresses[0][1]}/v1",
+                api_key_env="STUDIO_INSPECT_TEST_KEY",
+                output_dir=tmp_path / "eval",
+            )
+            for attempt in (1, 2):
+                result = await asyncio.to_thread(evaluate, config)
+                assert result["episodes"][0]["score"] == 0
+                assert len(turns) == attempt
+            assert turns[0] == turns[1]
+        finally:
+            await server.cleanup()
+
+    asyncio.run(repeat())

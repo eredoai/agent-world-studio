@@ -1,23 +1,30 @@
 """Portable scores shared by all three evaluation backends and the dashboard."""
 
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated, Literal, Self
+from uuid import UUID
 
 from pydantic import Field, StrictBool, model_validator
 
 from ..config import PositiveCount
 from ..models import ContractModel, NonBlankText, Sha256Digest, Slug
 from .config import Backend, EvaluationConfig, Harnesses, ScenarioIds
+from .environment import RunEnvironment
 
 
 class SavedConfig(EvaluationConfig):
     kind: Literal["evaluation_run"] = "evaluation_run"
+    resumed_from: Path | None = None
+    run_id: UUID | None = None
+    judge_prompt_revision: Sha256Digest | None = None
     scenario_ids: ScenarioIds
     # Existing artifacts may contain the fixed backend-to-harness mapping.
     harnesses: Harnesses | None = Field(default=None, exclude=True)
     # Earlier run configurations only recorded the revision in results.json.
     bundle_revision: Sha256Digest | None = None
     runtime_revision: Sha256Digest | None = None
+    environment: RunEnvironment | None = None
     company: Slug | None = None
     started_at: datetime | None = None
     harness_name: NonBlankText | None = None
@@ -63,6 +70,13 @@ class ScoredEpisode(ContractModel):
             raise ValueError("Runner scored a different bundle revision")
         if self.runtime_revision != config.runtime_revision:
             raise ValueError("Runner scored with a different Studio runtime revision")
+        if config.environment is not None and (
+            self.runtime_version != config.environment.runtime_version
+            or self.provider_versions != config.environment.provider_versions
+        ):
+            raise ValueError(
+                "Runner scored with a different runtime or provider version"
+            )
         if config.assertion_ids and self.assertions.keys() != set(
             config.assertion_ids.get(scenario_id, ())
         ):
@@ -82,6 +96,11 @@ class SavedScores(ContractModel):
 
 class AttemptStart(ContractModel):
     started_at: datetime
+    attempt_id: UUID | None = None
+
+
+class AttemptHeartbeat(ContractModel):
+    updated_at: datetime
 
 
 class AttemptGrade(ContractModel):
@@ -92,3 +111,9 @@ class AttemptGrade(ContractModel):
 class AttemptFailure(ContractModel):
     failed_at: datetime
     error: str
+    assertion_id: Slug | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    observed_shape: NonBlankText | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )

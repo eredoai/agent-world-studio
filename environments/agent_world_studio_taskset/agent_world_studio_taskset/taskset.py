@@ -21,7 +21,9 @@ if TYPE_CHECKING:
     from agent_world_studio.evaluation.recording import RunRecorder
 
 
-_run_judge: ContextVar[str | None] = ContextVar("studio_run_judge", default=None)
+_run_directory: ContextVar[Path | None] = ContextVar(
+    "studio_run_directory", default=None
+)
 
 
 class StudioTaskData(vf.TaskData):
@@ -35,15 +37,18 @@ class StudioTask(vf.Task[StudioTaskData]):
 
     worker: EpisodeWorker
 
+    async def setup(self, trace: vf.Trace, runtime: vf.Runtime) -> None:
+        if trace.attempt > 1:
+            if await self.worker.request("reset") != {"reset": True}:
+                raise RuntimeError("Studio worker did not reset before the retry")
+
     @vf.reward
     async def studio(self, trace: vf.Trace) -> float:
         responses = trace.assistant_messages
         final_answer = ""
         if responses and not responses[-1].tool_calls:
             final_answer = responses[-1].content or ""
-        result = await asyncio.to_thread(
-            self.worker.request, "grade", final_answer=final_answer
-        )
+        result = await self.worker.request("grade", final_answer=final_answer)
         score = result.pop("score")
         trace.info["studio"] = result
         return float(score)
@@ -77,8 +82,11 @@ class StudioTaskset(vf.Taskset[StudioTask, StudioTasksetConfig]):
 
     @cached_property
     def _public_tasks(self) -> list[StudioTaskData]:
+        command = [*self.worker_command, "--list"]
+        if directory := self.config.record_directory:
+            command.extend(["--record-directory", str(directory.resolve())])
         listing = subprocess.run(
-            [*self.worker_command, "--list"],
+            command,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             check=True,
@@ -108,6 +116,7 @@ class StudioEnv(vf.SingleAgentEnv):
 
         from pydantic import AnyHttpUrl
         from agent_world_studio.evaluation.config import EvaluationConfig
+        from agent_world_studio.evaluation.environment import Sampling
         from agent_world_studio.evaluation.recording import RunRecorder
         from agent_world_studio.models import (
             ModelSettings,
@@ -137,11 +146,11 @@ class StudioEnv(vf.SingleAgentEnv):
             if settings.judge_settings
             else None,
         )
-        config.judge = config.native_judge(bundle)
         return RunRecorder.create(
             config,
             bundle,
             company=company.id,
+            sampling=Sampling.model_validate(ctx.sampling, from_attributes=True),
             limits={
                 "max_turns": self.config.agent.max_turns,
                 "timeout_seconds": self.config.timeout.episode,
@@ -161,8 +170,7 @@ class StudioEnv(vf.SingleAgentEnv):
             return await super().run_slot(slot, ctx, semaphore, on_complete, on_trace)
         key = slot.task.data.id
         recorder.start(key)
-        judge = recorder.config.judge
-        token = _run_judge.set(judge.model_dump_json() if judge else None)
+        token = _run_directory.set(recorder.directory)
         try:
             episode = await super().run_slot(
                 slot, ctx, semaphore, on_complete, on_trace
@@ -171,7 +179,9 @@ class StudioEnv(vf.SingleAgentEnv):
                 # The native CLI owns its log directory. Preserve its exact trace
                 # with the portable score for this independent rollout as well.
                 await append_episode(recorder.directory, episode, asyncio.Lock())
-            if not episode.ok or episode.is_timeout:
+            if episode.is_timeout or any(t.is_timeout for t in episode.traces):
+                recorder.fail("TimeoutError", key)
+            elif not episode.ok:
                 recorder.fail("PrimeEpisodeError", key)
             else:
                 (trace,) = episode.traces
@@ -185,7 +195,7 @@ class StudioEnv(vf.SingleAgentEnv):
             recorder.fail(type(error).__name__, key)
             raise
         finally:
-            _run_judge.reset(token)
+            _run_directory.reset(token)
 
     async def run(self, task: StudioTask, agents: vf.Agents) -> None:
         agent = self.config.agent
@@ -199,11 +209,13 @@ class StudioEnv(vf.SingleAgentEnv):
             )
         data = task.data
         command = [*self.taskset.worker_command, data.bundle_revision, data.id, "--mcp"]
-        if judge_settings := self.taskset.config.judge_settings or _run_judge.get():
+        if directory := _run_directory.get():
+            command.extend(["--record-directory", str(directory)])
+        elif judge_settings := self.taskset.config.judge_settings:
             command.extend(["--judge-settings", judge_settings])
-        worker = EpisodeWorker(command)
+        worker = await EpisodeWorker.start(command, timeout=self.config.timeout.episode)
         try:
-            ready = await asyncio.to_thread(worker.receive)
+            ready = await worker.receive()
             if ready["ready"] != data.id or ready["prompt"] != data.prompt:
                 raise ValueError(
                     "Task identity or instruction differs from the published scenario"
@@ -211,16 +223,11 @@ class StudioEnv(vf.SingleAgentEnv):
             bound_task = StudioTask(data, task.config)
             bound_task.worker = worker
 
-            def start_attempt(trace: vf.Trace) -> None:
-                if trace.attempt > 1:
-                    worker.request("reset")
-
             await agents.agent.run(
                 bound_task,
                 tools={
                     "": SharedToolServer(url=ready["url"], local=True, external=True)
                 },
-                on_trace=start_attempt,
             )
         finally:
-            await asyncio.to_thread(worker.close)
+            await worker.close()

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from ..artifacts import runtime_revision
 from ..bundle_manifest import BundleManifest
+from ..models import JsonObject
 from ..scenarios import ScenarioArtifacts, VerificationResult
 from ..verification.scoring import verify
 from .bundle import EvaluationBundle
@@ -14,6 +15,26 @@ from .session import WorldSession, WorldState
 
 if TYPE_CHECKING:
     from ..verification.judge import RubricJudge
+
+
+@dataclass(frozen=True)
+class PreparedGrade:
+    scenario: ScenarioArtifacts
+    initial: WorldState
+    final: WorldState
+    final_answer: str
+    trace: list[JsonObject]
+    judge: "RubricJudge | None"
+
+    def __call__(self) -> VerificationResult:
+        return verify(
+            scenario=self.scenario,
+            initial=self.initial,
+            final=self.final,
+            final_answer=self.final_answer,
+            trace=self.trace,
+            judge=self.judge,
+        )
 
 
 @dataclass
@@ -30,7 +51,13 @@ class StudioEpisode:
     def grade(
         self, final_answer: str = "", *, judge: "RubricJudge | None" = None
     ) -> VerificationResult:
-        return verify(
+        return self.prepare_grade(final_answer, judge=judge)()
+
+    def prepare_grade(
+        self, final_answer: str, *, judge: "RubricJudge | None"
+    ) -> PreparedGrade:
+        """Capture session state on the SQLite owner thread before dispatching grading."""
+        return PreparedGrade(
             scenario=self.scenario,
             initial=self.initial,
             final=self.session.state(),

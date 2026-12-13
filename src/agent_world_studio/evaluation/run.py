@@ -54,8 +54,6 @@ def _prime(config: SavedConfig, directory: Path, env: dict[str, str]) -> None:
     ]
     if config.max_concurrency is not None:
         args.extend(["-c", str(config.max_concurrency)])
-    if config.judge is not None:
-        args.extend(["--env.taskset.judge_settings", config.judge.model_dump_json()])
     subprocess.run(args, check=True, stdout=sys.stderr, env=env)
 
 
@@ -70,7 +68,7 @@ def _halo(recorder: RunRecorder, bundle: EvaluationBundle, env: dict[str, str]) 
             "Sync the Halo evaluation project and set halo_executable to its agws-halo executable"
         )
     request = {
-        "config": config.model_dump(mode="json", by_alias=True),
+        "config": config.model_dump(mode="json", by_alias=True, exclude={"judge"}),
         "studio_python": sys.executable,
         "bundle_revision": bundle.manifest.bundle_revision,
         "directory": str(directory),
@@ -136,7 +134,7 @@ def evaluate(config: EvaluationConfig, *, company: str | None = None) -> dict:
     elif endpoint.scheme == "http":
         # Pin keyless HTTP runs before any runner can load a fallback credential.
         env[config.api_key_env] = "EMPTY"
-    bundle = load_bundle(config.bundle)
+    bundle = load_bundle(config.bundle, scenario_ids=config.scenario_ids)
     recorder = RunRecorder.create(config, bundle, company=company)
     print(f"Evaluation artifacts: {recorder.directory}", file=sys.stderr)
     try:
