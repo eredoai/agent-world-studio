@@ -1,0 +1,44 @@
+{
+  "accepted_plans": ["summarize_001", "execute_dependent_steps_002"],
+  "invalid_first_plan": {"public_record_roles": []},
+  "rejection_reason": "A by-ID-only tool scope needs a public record role or a discovery tool",
+  "scenarios": [
+    {
+      "id": "execute_dependent_steps_002-v001",
+      "initial_state_sha256": "61ba72e965df9aa019a56b47d7a6917cc2968ab36c94432f22d6a1e584b65418",
+      "records": {"buyer": {"id": "Cc1054aa7140b1ff5", "name": "Mara Chen", "email": "mara@bertram.example"}},
+      "mail_count": 40,
+      "allowed_tools": ["get_contact", "buyer_mail.gmail_send_email"],
+      "reference_tools": ["get_contact", "buyer_mail.gmail_send_email", "buyer_mail.gmail_send_email"],
+      "assertions": ["linked_receipt", "unrelated_state"],
+      "replays": [
+        {"case": "reference", "score": 1, "failed": []},
+        {"case": "no_op", "score": 0, "failed": ["linked_receipt"]},
+        {"case": "wrong_outcome", "score": 0, "failed": ["linked_receipt"]},
+        {"case": "unrelated_mutation", "score": 0, "failed": ["unrelated_state"]}
+      ]
+    },
+    {
+      "id": "summarize_001-v001",
+      "initial_state_sha256": "61ba72e965df9aa019a56b47d7a6917cc2968ab36c94432f22d6a1e584b65418",
+      "records": {
+        "opportunity": {
+          "id": "9a3d148d790eaa21",
+          "buyer": "Cc1054aa7140b1ff5",
+          "stage": "Approved",
+          "seats": 25,
+          "unit_price": 120.0
+        }
+      },
+      "mail_count": 40,
+      "allowed_tools": ["get_opportunity"],
+      "reference_tools": ["get_opportunity"],
+      "assertions": ["read_opportunity", "answer_rubric", "unrelated_state"],
+      "replays": [
+        {"case": "reference", "score": 1, "failed": []},
+        {"case": "no_op", "score": 0, "failed": ["read_opportunity", "answer_rubric"]},
+        {"case": "wrong_outcome", "score": 0, "failed": ["answer_rubric"]}
+      ]
+    }
+  ]
+}

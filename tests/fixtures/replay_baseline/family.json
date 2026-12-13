@@ -1,0 +1,158 @@
+{
+  "accepted_plans": ["dispatch_note_001", "dispatch_status_001", "dispatch_thread_reply_001"],
+  "invalid_first_plan": {
+    "required_tool_ids": ["orders.get", "company_email.get"],
+    "allowed_tool_ids": ["orders.get", "company_email.get"]
+  },
+  "rejection_reason": "Missing required single-field update tool for orders.note",
+  "scenarios": [
+    {
+      "id": "dispatch_note_001-v001",
+      "initial_state_sha256": "76fb7856c0b0ca0b20fca10f73b7aa6feb353bbee10d1236b3431e585bdb4639",
+      "records": {
+        "order": {
+          "id": "09766cb139e6ebfe",
+          "customer_id": "78b31d5573d29428",
+          "status": "shipped",
+          "note": "Awaiting instructions"
+        }
+      },
+      "mail_count": 2,
+      "allowed_tools": ["orders.get", "orders.update_note", "company_email.get"],
+      "reference_tools": ["orders.get", "company_email.get", "orders.update_note"],
+      "assertions": [
+        "target_field",
+        "record_1",
+        "reference_1_1",
+        "record_2",
+        "count_orders",
+        "count_customers",
+        "unrelated_state"
+      ],
+      "replays": [
+        {"case": "reference", "score": 1, "failed": []},
+        {"case": "no_op", "score": 0, "failed": ["target_field"]},
+        {"case": "wrong_outcome", "score": 0, "failed": ["target_field"]},
+        {"case": "unrelated_mutation", "score": 0, "failed": ["unrelated_state"]}
+      ]
+    },
+    {
+      "id": "dispatch_note_001-v002",
+      "initial_state_sha256": "51639a0eeef96c13d3b05e12801683b14fce39ddeb195d0c4dcc3cddedd3faac",
+      "records": {
+        "order": {
+          "id": "a229499af8cfa489",
+          "customer_id": "63be7ac02d215204",
+          "status": "paid",
+          "note": "Awaiting instructions"
+        }
+      },
+      "mail_count": 2,
+      "allowed_tools": ["orders.get", "orders.update_note", "company_email.get"],
+      "reference_tools": ["orders.get", "company_email.get", "orders.update_note"],
+      "assertions": [
+        "target_field",
+        "record_1",
+        "reference_1_1",
+        "record_2",
+        "count_orders",
+        "count_customers",
+        "unrelated_state"
+      ],
+      "replays": [
+        {"case": "reference", "score": 1, "failed": []},
+        {"case": "no_op", "score": 0, "failed": ["target_field"]},
+        {"case": "wrong_outcome", "score": 0, "failed": ["target_field"]},
+        {"case": "unrelated_mutation", "score": 0, "failed": ["unrelated_state"]}
+      ]
+    },
+    {
+      "id": "dispatch_status_001-v001",
+      "initial_state_sha256": "0ca6eba7ec0171717f8d8fe21bce13b6f53e72bb45cf7a0b5cd03bdf2ffb2792",
+      "records": {
+        "order": {
+          "id": "3d45f865cf5c0182",
+          "customer_id": "9581bd08991c099a",
+          "status": "paid",
+          "note": "Awaiting instructions"
+        }
+      },
+      "mail_count": 1,
+      "allowed_tools": ["orders.get", "company_email.get", "company_email.send"],
+      "reference_tools": ["orders.get", "company_email.get", "company_email.send"],
+      "assertions": ["sent_email", "record_1", "reference_1_1", "record_2", "count_orders", "count_customers", "unrelated_state"],
+      "replays": [
+        {"case": "reference", "score": 1, "failed": []},
+        {"case": "no_op", "score": 0, "failed": ["sent_email"]},
+        {"case": "wrong_outcome", "score": 0, "failed": ["sent_email", "unrelated_state"]},
+        {"case": "unrelated_mutation", "score": 0, "failed": ["unrelated_state"]}
+      ]
+    },
+    {
+      "id": "dispatch_status_001-v002",
+      "initial_state_sha256": "3ffabf48769abe348ebfc7b20f790abfdaf0e2f26269de2929b1b36e0cdccb9e",
+      "records": {
+        "order": {
+          "id": "48afd2183c2afc90",
+          "customer_id": "79fc858de32c1826",
+          "status": "paid",
+          "note": "Awaiting instructions"
+        }
+      },
+      "mail_count": 1,
+      "allowed_tools": ["orders.get", "company_email.get", "company_email.send"],
+      "reference_tools": ["orders.get", "company_email.get", "company_email.send"],
+      "assertions": ["sent_email", "record_1", "reference_1_1", "record_2", "count_orders", "count_customers", "unrelated_state"],
+      "replays": [
+        {"case": "reference", "score": 1, "failed": []},
+        {"case": "no_op", "score": 0, "failed": ["sent_email"]},
+        {"case": "wrong_outcome", "score": 0, "failed": ["sent_email", "unrelated_state"]},
+        {"case": "unrelated_mutation", "score": 0, "failed": ["unrelated_state"]}
+      ]
+    },
+    {
+      "id": "dispatch_thread_reply_001-v001",
+      "initial_state_sha256": "99419607e7194cec39e9f369d89edeea7462e44dcd98bd27db27e30d56b52ece",
+      "records": {
+        "order": {
+          "id": "9705494c6177c673",
+          "customer_id": "724087e83be0c3d9",
+          "status": "paid",
+          "note": "Awaiting instructions"
+        }
+      },
+      "mail_count": 2,
+      "allowed_tools": ["orders.get", "company_email.get", "company_email.reply"],
+      "reference_tools": ["orders.get", "company_email.get", "company_email.reply"],
+      "assertions": ["sent_email", "record_1", "reference_1_1", "record_2", "count_orders", "count_customers", "unrelated_state"],
+      "replays": [
+        {"case": "reference", "score": 1, "failed": []},
+        {"case": "no_op", "score": 0, "failed": ["sent_email"]},
+        {"case": "wrong_outcome", "score": 0, "failed": ["sent_email", "unrelated_state"]},
+        {"case": "unrelated_mutation", "score": 0, "failed": ["unrelated_state"]}
+      ]
+    },
+    {
+      "id": "dispatch_thread_reply_001-v002",
+      "initial_state_sha256": "460c0866058893e594fae7daa117881d84906679e3981bbff584cf8e6fad5c04",
+      "records": {
+        "order": {
+          "id": "fcdf221bac3bdc8e",
+          "customer_id": "ee24fe790cd0e025",
+          "status": "paid",
+          "note": "Awaiting instructions"
+        }
+      },
+      "mail_count": 2,
+      "allowed_tools": ["orders.get", "company_email.get", "company_email.reply"],
+      "reference_tools": ["orders.get", "company_email.get", "company_email.reply"],
+      "assertions": ["sent_email", "record_1", "reference_1_1", "record_2", "count_orders", "count_customers", "unrelated_state"],
+      "replays": [
+        {"case": "reference", "score": 1, "failed": []},
+        {"case": "no_op", "score": 0, "failed": ["sent_email"]},
+        {"case": "wrong_outcome", "score": 0, "failed": ["sent_email", "unrelated_state"]},
+        {"case": "unrelated_mutation", "score": 0, "failed": ["unrelated_state"]}
+      ]
+    }
+  ]
+}

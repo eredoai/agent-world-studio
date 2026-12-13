@@ -1,0 +1,91 @@
+{
+  "accepted_plans": ["direct_lookup_001", "calculate_002", "search_003"],
+  "invalid_first_plan": {
+    "required_tool_ids": ["buyer_mail.gmail_send_email", "get_contact"],
+    "allowed_tool_ids": ["buyer_mail.gmail_send_email", "get_contact"]
+  },
+  "rejection_reason": "Missing readable field or required get tool for opportunities.stage",
+  "scenarios": [
+    {
+      "id": "calculate_002-v001",
+      "initial_state_sha256": "61ba72e965df9aa019a56b47d7a6917cc2968ab36c94432f22d6a1e584b65418",
+      "records": {
+        "opportunities": {
+          "id": "9a3d148d790eaa21",
+          "buyer": "Cc1054aa7140b1ff5",
+          "stage": "Approved",
+          "seats": 25,
+          "unit_price": 120.0
+        },
+        "contacts": {"id": "Cc1054aa7140b1ff5", "name": "Mara Chen", "email": "mara@bertram.example"}
+      },
+      "mail_count": 40,
+      "allowed_tools": ["buyer_mail.gmail_send_email", "get_contact", "get_opportunity"],
+      "reference_tools": ["get_opportunity", "get_contact", "buyer_mail.gmail_send_email"],
+      "assertions": [
+        "sent_email",
+        "record_1",
+        "reference_1_1",
+        "record_2",
+        "count_opportunities",
+        "count_contacts",
+        "unrelated_state"
+      ],
+      "replays": [
+        {"case": "reference", "score": 1, "failed": []},
+        {"case": "no_op", "score": 0, "failed": ["sent_email"]},
+        {"case": "wrong_outcome", "score": 0, "failed": ["sent_email", "unrelated_state"]},
+        {"case": "unrelated_mutation", "score": 0, "failed": ["unrelated_state"]}
+      ]
+    },
+    {
+      "id": "direct_lookup_001-v001",
+      "initial_state_sha256": "61ba72e965df9aa019a56b47d7a6917cc2968ab36c94432f22d6a1e584b65418",
+      "records": {
+        "opportunities": {
+          "id": "9a3d148d790eaa21",
+          "buyer": "Cc1054aa7140b1ff5",
+          "stage": "Approved",
+          "seats": 25,
+          "unit_price": 120.0
+        },
+        "contacts": {"id": "Cc1054aa7140b1ff5", "name": "Mara Chen", "email": "mara@bertram.example"}
+      },
+      "mail_count": 40,
+      "allowed_tools": ["buyer_mail.gmail_send_email", "get_contact", "get_opportunity"],
+      "reference_tools": ["get_opportunity", "get_contact", "buyer_mail.gmail_send_email"],
+      "assertions": [
+        "sent_email",
+        "record_1",
+        "reference_1_1",
+        "record_2",
+        "count_opportunities",
+        "count_contacts",
+        "unrelated_state"
+      ],
+      "replays": [
+        {"case": "reference", "score": 1, "failed": []},
+        {"case": "no_op", "score": 0, "failed": ["sent_email"]},
+        {"case": "wrong_outcome", "score": 0, "failed": ["sent_email", "unrelated_state"]},
+        {"case": "unrelated_mutation", "score": 0, "failed": ["unrelated_state"]}
+      ]
+    },
+    {
+      "id": "search_003-v001",
+      "initial_state_sha256": "b4ffa12413d896a108f24fce08eca73a6c9e6ba48d3032f793bfe9365d561a46",
+      "records": {"contacts": {"id": "Cc1054aa7140b1ff5", "name": "Mara Chen", "email": "mara@bertram.example"}},
+      "mail_count": 41,
+      "allowed_tools": ["buyer_mail.gmail_find_email", "buyer_mail.gmail_get_email_by_id", "buyer_mail.gmail_reply_to_email"],
+      "reference_tools": ["buyer_mail.gmail_find_email", "buyer_mail.gmail_get_email_by_id", "buyer_mail.gmail_reply_to_email"],
+      "assertions": ["sent_email", "record_1", "count_opportunities", "count_contacts", "unrelated_state"],
+      "replays": [
+        {"case": "reference", "score": 1, "failed": []},
+        {"case": "no_op", "score": 0, "failed": ["sent_email"]},
+        {"case": "wrong_outcome", "score": 0, "failed": ["sent_email", "unrelated_state"]},
+        {"case": "unrelated_mutation", "score": 0, "failed": ["unrelated_state"]},
+        {"case": "older_thread", "score": 0, "failed": ["sent_email", "unrelated_state"]},
+        {"case": "other_topic", "score": 0, "failed": ["sent_email", "unrelated_state"]}
+      ]
+    }
+  ]
+}
