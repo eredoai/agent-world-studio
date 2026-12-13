@@ -84,8 +84,10 @@ def build_column_examples(args: argparse.Namespace) -> list[dict[str, Any]]:
     return examples
 
 
-def run_generic_env_eval(args: argparse.Namespace) -> None:
-    """Evaluate over the dataset's columns, report mean reward and success@k and write results and trajectories."""
+def run_generic_env_eval(args: argparse.Namespace) -> list[dict | None]:
+    """Write Halo results and trajectories, returning provider usage for Studio."""
+    from . import MeteredClient
+
     contract = load_training_contract(args.training_config)
     trained_env = contract.env_config.to_env_config() if contract is not None else {}
     env_type = resolve_setting(
@@ -117,6 +119,7 @@ def run_generic_env_eval(args: argparse.Namespace) -> None:
             base_url=args.base_url, api_key_override=args.api_key
         )
 
+        metered = MeteredClient(client)
         traj_path = resolve_trajectory_path(args, env_type, args.split)
 
         async def run() -> list[dict[str, Any]]:
@@ -124,7 +127,7 @@ def run_generic_env_eval(args: argparse.Namespace) -> None:
                 return await collect_results(
                     env,
                     examples,
-                    client,
+                    metered,
                     rollout=rollout,
                     num_samples=args.num_samples,
                     success_threshold=args.success_threshold,
@@ -154,3 +157,4 @@ def run_generic_env_eval(args: argparse.Namespace) -> None:
         num_samples=args.num_samples,
         meta_extra={"env_kwargs": {**trained_env, **env_kwargs}},
     )
+    return metered.usage

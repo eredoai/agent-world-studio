@@ -84,7 +84,7 @@ def _run_task(
             trajectory_dir=None,
             save_reasoning=False,
         )
-        run_generic_env_eval(native_args)
+        usage = run_generic_env_eval(native_args)
         _, raw_episode = trace.read_text().splitlines()
         episode = json.loads(raw_episode)
         if episode["id"] != key:
@@ -93,6 +93,7 @@ def _run_task(
             raise RuntimeError(f"Halo episode failed. See {trace}")
         event(
             method="complete",
+            usage=usage,
             episode=episode["info"]["studio"] | {"score": episode["reward"]},
         )
     except BaseException as error:

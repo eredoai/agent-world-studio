@@ -11,6 +11,7 @@ from uuid import UUID
 from pydantic import AnyHttpUrl, StrictBool
 
 from ..artifacts import write_json
+from ..llm.usage import Usage
 from ..models import (
     ContractModel,
     NonBlankText,
@@ -189,7 +190,12 @@ def record_event(recorder: RunRecorder, event: dict) -> None:
         case "start":
             recorder.start(event["scenario_id"])
         case "complete":
-            recorder.complete(event["episode"])
+            solver = Usage()
+            for usage in event.get("usage", []):
+                solver.record(usage)
+            recorder.complete(
+                event["episode"], solver_usage=solver if solver.calls else None
+            )
         case "fail":
             recorder.fail(event["error"], event["scenario_id"])
         case _:

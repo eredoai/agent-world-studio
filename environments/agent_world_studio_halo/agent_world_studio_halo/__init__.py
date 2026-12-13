@@ -14,6 +14,7 @@ from itertools import count
 from pathlib import Path
 from threading import Lock
 from time import monotonic
+from types import SimpleNamespace
 from typing import Any
 
 from halo.environments.episodes.episode_scoring import EpisodeGrade
@@ -28,6 +29,35 @@ from halo.environments.tools.definitions import NativeTool, NativeToolRegistry
 from halo.inference.openai_client import build_openai_client
 
 from .metadata import runner_metadata
+
+
+class MeteredClient:
+    """Capture each Chat Completions usage before Halo drops pricing and defaults missing counts to zero."""
+
+    def __init__(self, client) -> None:
+        self.base_url = client.base_url
+        self.post = client.post
+        self._create = client.chat.completions.create
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+        self.usage: list[dict | None] = []
+
+    async def create(self, **request):
+        response = await self._create(**request)
+        usage = response.usage
+        self.usage.append(
+            usage.model_dump(
+                include={
+                    "prompt_tokens",
+                    "completion_tokens",
+                    "total_tokens",
+                    "cost",
+                    "prompt_tokens_details",
+                }
+            )
+            if usage
+            else None
+        )
+        return response
 
 
 class StudioWorker:
@@ -257,6 +287,7 @@ async def evaluate(request: dict) -> None:
             )
             try:
                 async with asyncio.timeout(config["timeout_seconds"]):
+                    metered = MeteredClient(client)
                     (row,) = await collect_results(
                         env,
                         [
@@ -266,7 +297,7 @@ async def evaluate(request: dict) -> None:
                                 "context": {},
                             }
                         ],
-                        client,
+                        metered,
                         rollout=rollout,
                         max_workers=1,
                         collect_trajectories=True,
@@ -282,6 +313,7 @@ async def evaluate(request: dict) -> None:
                     raise RuntimeError(f"Halo episode {task['id']} failed: {error}")
                 event(
                     method="complete",
+                    usage=metered.usage,
                     episode=sample["trajectory"]["info"]["studio"]
                     | {"score": sample["reward"]},
                 )

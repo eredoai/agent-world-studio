@@ -184,9 +184,28 @@ class StudioEnv(vf.SingleAgentEnv):
             elif not episode.ok:
                 recorder.fail("PrimeEpisodeError", key)
             else:
+                from agent_world_studio.llm.usage import Usage
+
                 (trace,) = episode.traces
+                solver = Usage()
+                for call in trace.calls:
+                    # Prime splits cache reads out of prompt_tokens.
+                    usage = call.usage
+                    solver.record(
+                        {
+                            "prompt_tokens": usage.input_tokens,
+                            "completion_tokens": usage.completion_tokens,
+                            "prompt_tokens_details": {
+                                "cached_tokens": usage.cached_input_tokens
+                            },
+                            "cost": usage.cost,
+                        }
+                        if usage
+                        else None
+                    )
                 recorder.complete(
-                    trace.info["studio"] | {"score": trace.rewards["studio"].score}
+                    trace.info["studio"] | {"score": trace.rewards["studio"].score},
+                    solver_usage=solver if solver.calls else None,
                 )
                 if self.taskset.config.record_directory is None:
                     recorder.finish()
