@@ -16,7 +16,6 @@ from ..bundle_manifest import BundleManifest
 from ..evaluation.config import EvaluationConfig
 from ..models import ModelSettings
 from ..runtime.bundle import EvaluationBundle, load_bundle
-from ..verification import validate_replays
 from .catalog import Catalog, Company
 
 
@@ -194,11 +193,12 @@ def _run_company(
     output = (args.output or root / "results").resolve()
     if output.is_relative_to((root / "companies").resolve()):
         raise ValueError("Choose a results directory outside the company data")
-    scenario_ids = task_ids or args.scenario_ids or bundle.manifest.scenario_ids
+    if not task_ids:
+        raise ValueError(f"No tasks selected for {company.id}")
     if args.command == "controls":
         controls = {}
-        for key in scenario_ids:
-            report = validate_replays(bundle.world, bundle.scenario(key))
+        for key in task_ids:
+            report = bundle.replay(key)
             controls[key] = [r.model_dump(mode="json") for r in report.replays]
         output.mkdir(parents=True, exist_ok=True)
         directory = Path(mkdtemp(prefix="controls-", dir=output))
@@ -216,7 +216,7 @@ def _run_company(
     config = EvaluationConfig(
         bundle=path,
         backend=args.backend,
-        scenario_ids=scenario_ids,
+        scenario_ids=task_ids,
         model=args.model,
         base_url=args.endpoint,
         output_dir=output,
@@ -238,30 +238,57 @@ def _run_company(
         return evaluate(config, root / "halo", company=company.id)
     from ..evaluation.run import evaluate
 
-    return evaluate(config, company=company.id)
+    return evaluate(config, company=company.id, progress=sys.stderr)
 
 
-def _collection(root: Path, companies: list[Company], args: argparse.Namespace) -> dict:
-    requested = getattr(args, "scenario_ids", None)
-    if not requested:
-        return {c.id: _run_company(root, c, args) for c in companies}
+def _resolve_tasks(
+    root: Path, companies: list[Company], requested: list[str] | None
+) -> dict[str, list[str]]:
+    if requested and len(set(requested)) != len(requested):
+        raise ValueError("Select each task only once")
     selections = {}
-    found = set()
+    owners: dict[str, list[str]] = {}
     for company in companies:
         manifest = BundleManifest.model_validate_json(
             (company.bundle(root) / "manifest.json").read_bytes()
         )
-        ids = [key for key in requested if key in manifest.scenario_ids]
+        if manifest.bundle_revision != company.bundle_revision:
+            raise ValueError(f"Unexpected bundle revision for {company.id}")
+        ids = manifest.scenario_ids
+        if requested:
+            available = set(ids)
+            ids = [key for key in requested if key in available]
+            for key in ids:
+                owners.setdefault(key, []).append(company.id)
         if ids:
             selections[company.id] = ids
-            found.update(ids)
-    if missing := set(requested) - found:
+    if missing := set(requested or []) - owners.keys():
         raise ValueError(f"Unknown tasks in this collection: {sorted(missing)}")
-    return {
-        company.id: _run_company(root, company, args, task_ids=selections[company.id])
-        for company in companies
-        if company.id in selections
+    for key, matches in owners.items():
+        if len(matches) > 1:
+            raise ValueError(
+                f"Ambiguous task {key!r} in {', '.join(matches)}. "
+                "Select --company ID before the command."
+            )
+    return selections
+
+
+def _collection(
+    root: Path, companies: list[Company], args: argparse.Namespace
+) -> object:
+    selections = _resolve_tasks(root, companies, args.scenario_ids)
+    for company, ids in selections.items():
+        print(
+            f"{company} (tasks={len(ids)}): {', '.join(ids)}",
+            file=sys.stderr,
+            flush=True,
+        )
+    runs = {
+        c.id: _run_company(root, c, args, task_ids=selections[c.id])
+        for c in companies
+        if c.id in selections
     }
+    return runs[companies[0].id] if len(companies) == 1 else runs
 
 
 def main(root: Path, company_id: str | None = None) -> None:
@@ -310,10 +337,12 @@ def main(root: Path, company_id: str | None = None) -> None:
         companies = [catalog.select(selected)] if selected else catalog.companies
         if args.command == "companies":
             result = [c.model_dump(mode="json") for c in companies]
+        elif args.command in {"evaluate", "controls"}:
+            result = _collection(root, companies, args)
         elif len(companies) == 1:
             result = _run_company(root, companies[0], args)
-        elif args.command in {"tasks", "evaluate", "controls"}:
-            result = _collection(root, companies, args)
+        elif args.command == "tasks":
+            result = {c.id: _run_company(root, c, args) for c in companies}
         else:
             raise ValueError(
                 "Select a company with --company ID before the command, or run its eval.py"

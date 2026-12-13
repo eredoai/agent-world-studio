@@ -53,6 +53,10 @@ uv run python eval.py dashboard
 
 The root command runs each company. The company script selects its own bundle. Available values for `--backend` are {{ catalog.backends | join(', ') }}. The first is the default. Set `--max-turns` and `--timeout-seconds` to change the limits per attempt. The dashboard reads live progress, assertion outcomes and completed scores from `results/`. Each run keeps its native trace alongside the shared report.
 
+Both `controls` and `evaluate` print the selected company and task IDs to stderr before starting. If several companies share a task ID, select the company first with `uv run python eval.py --company {{ company.id }} controls --task {{ task }}` or use its company script.
+
+`evaluate` shows each company's active scenarios, elapsed time, graded count, passes, incorrect answers and attempt errors on stderr. Redirect stdout to save the final JSON report.
+
 Tasks with semantic criteria use the supplied model and endpoint as the judge by default. Override with `--judge-model`, `--judge-endpoint` and `JUDGE_API_KEY`. The rubric specifies the criterion, starting evidence and the answer or sent message to grade. Every assertion must pass for a task to score 1.
 
 ## Native runners
