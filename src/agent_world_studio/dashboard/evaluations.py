@@ -2,18 +2,24 @@
 
 import json
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ..bundle_manifest import BundleManifest
+from ..evaluation.evidence import read_private_grade
 from ..evaluation.results import (
     AttemptFailure,
     AttemptGrade,
+    AttemptHeartbeat,
     AttemptStart,
     SavedConfig,
     SavedScores,
 )
 from .artifacts import is_evaluation_run, list_artifacts, output_folders
 from .loaders import BundleError, read_model
+
+STALE_AFTER = timedelta(seconds=90)
+FAILURE_STATUS = {"GradeError": "Grade error", "GradeInterrupted": "Interrupted"}
 
 
 @dataclass
@@ -22,6 +28,7 @@ class Attempt:
     status: str
     grade: AttemptGrade | None = None
     failure: AttemptFailure | None = None
+    last_seen: datetime | None = None
 
 
 @dataclass
@@ -54,6 +61,7 @@ def _attempts(directory: Path, config: SavedConfig) -> list[Attempt]:
     progress = directory / "progress"
     if progress.is_symlink() or progress.resolve() != progress:
         raise BundleError("Progress directory resolves outside the run")
+    now = datetime.now(UTC)
     attempts = []
     for key in config.scenario_ids:
         if key not in config.assertion_ids:
@@ -65,15 +73,21 @@ def _attempts(directory: Path, config: SavedConfig) -> list[Attempt]:
         grade = read_model(progress / f"{key}.grade.json", AttemptGrade)
         if grade:
             grade.episode.check_identity(config, key)
+        last_seen = None
         if failure:
-            status = "Failed"
+            status = FAILURE_STATUS.get(failure.error, "Failed")
+            grade = None
         elif grade:
             status = "Graded"
-        elif read_model(progress / f"{key}.start.json", AttemptStart):
-            status = "Running"
+        elif start := read_model(progress / f"{key}.start.json", AttemptStart):
+            heartbeat = read_model(progress / f"{key}.heartbeat.json", AttemptHeartbeat)
+            last_seen = heartbeat.updated_at if heartbeat else start.started_at
+            if last_seen.tzinfo is None:
+                raise BundleError("Attempt timestamps require a time zone")
+            status = "Stale" if now - last_seen > STALE_AFTER else "Running"
         else:
             status = "Pending"
-        attempts.append(Attempt(key, status, grade, failure))
+        attempts.append(Attempt(key, status, grade, failure, last_seen))
     return attempts
 
 
@@ -82,6 +96,8 @@ def evaluation_view(
     selected: str | None,
     revision: str | None,
     *,
+    evidence: str | None = None,
+    reviewer: bool = False,
     result_sources: tuple[Path, ...] | None = None,
     bundle_sources: tuple[Path, ...] | None = None,
 ) -> dict:
@@ -112,13 +128,22 @@ def evaluation_view(
                 run.status = "Running"
                 if "results.json" not in files or "failure.json" in files:
                     run.attempts = _attempts(path, config)
+                    if any(a.status == "Stale" for a in run.attempts):
+                        run.status = "Stale"
             if "failure.json" in files:
                 failure = path / "failure.json"
-                if not failure.resolve().is_relative_to(path):
+                if failure.resolve() != failure:
                     raise BundleError("Failure artifact resolves outside the run")
                 detail = json.loads(failure.read_bytes())
-                run.status = "Failed"
+                if not isinstance(detail, dict) or not isinstance(
+                    detail.get("error"), str
+                ):
+                    raise BundleError("Invalid evaluation failure record")
+                run.status = FAILURE_STATUS.get(detail["error"], "Failed")
                 run.problem = json.dumps(detail, ensure_ascii=False)
+                for attempt in run.attempts:
+                    if attempt.status == "Running":
+                        attempt.status = "Interrupted"
             elif results := read_model(path / "results.json", SavedScores):
                 if (
                     (results.backend, results.model, results.harness)
@@ -147,8 +172,35 @@ def evaluation_view(
     current = next((r for r in runs if r.path == selected), None)
     if selected is not None and current is None:
         raise BundleError("This evaluation run is unavailable in the workspace")
+    if evidence is not None:
+        if not reviewer:
+            raise BundleError("Private grading evidence is unavailable")
+        if current is None or current.config is None or current.status == "Unreadable":
+            raise BundleError("Select a readable evaluation run to review evidence")
+        episodes = (
+            current.scores.episodes
+            if current.scores
+            else [a.grade.episode for a in current.attempts if a.grade]
+        )
+        episode = next((e for e in episodes if e.scenario_id == evidence), None)
+        if episode is None:
+            raise BundleError("This attempt has no recorded score in the selected run")
+        try:
+            grade = read_private_grade(root / current.path, current.config, episode)
+        except ValueError as error:
+            raise BundleError("Invalid private grading evidence") from error
+        return dict(
+            template="evidence.html", current=current, episode=episode, grade=grade
+        )
     artifacts, bundle_path = [], None
+    evidence_ids = set()
     if current:
+        if reviewer:
+            private = root / current.path / "private"
+            if private.resolve() == private and private.is_dir():
+                evidence_ids = {
+                    p.stem for p in private.glob("*.json") if not p.is_symlink()
+                }
         artifacts = [
             f.path.relative_to(root).as_posix()
             for f in list_artifacts(root / current.path)
@@ -167,5 +219,9 @@ def evaluation_view(
                     bundle_path = bundle.relative_to(root).as_posix()
                     break
     return dict(
-        runs=runs, current=current, artifacts=artifacts, bundle_path=bundle_path
+        runs=runs,
+        current=current,
+        artifacts=artifacts,
+        bundle_path=bundle_path,
+        evidence_ids=evidence_ids,
     )

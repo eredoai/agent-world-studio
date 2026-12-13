@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 from shutil import copytree
@@ -14,6 +15,7 @@ from agent_world_studio.runtime.bundle import load_bundle
 from agent_world_studio.runtime.episode import open_episode
 
 
+@pytest.mark.provider
 def test_native_worker_progress_is_visible_in_both_dashboards(
     generated_bundle: Path, tmp_path: Path
 ) -> None:
@@ -55,10 +57,14 @@ def test_native_worker_progress_is_visible_in_both_dashboards(
     worker = RunRecorder.open(run.directory)
     worker.start(key)
     query = {"run": run.directory.relative_to(tmp_path).as_posix()}
-    assert "0 / 1 graded" in recipient.get("/evaluations", params=query).text
+    initial = recipient.get("/evaluations", params=query).text
+    assert "0 / 1 graded" in initial
+    assert initial.count('hx-trigger="every 2s"') == 1
+    assert 'hx-target="#evaluation-progress"' in initial
+    assert 'hx-select="#evaluation-progress"' in initial
     with open_episode(bundle, key) as episode:
-        grade = episode.grade()
-        scored = episode.diagnostics(grade) | {"score": grade.score}
+        grade = asyncio.run(worker.grade(episode, ""))
+        scored = grade.model_dump(mode="json")
     with pytest.raises(ValueError, match="assertion IDs"):
         worker.complete(scored | {"assertions": {"unrelated": False}, "score": 0})
     worker.complete(scored)
@@ -71,8 +77,53 @@ def test_native_worker_progress_is_visible_in_both_dashboards(
         scored
     ]
     for app in (recipient, author):
-        body = app.get("/evaluations", params=query).text
+        body = app.get(
+            "/evaluations",
+            params=query,
+            headers={"HX-Request": "true", "HX-Target": "evaluation-progress"},
+        ).text
         assert "Completed" in body and f"{key} · Score {grade.score}" in body
+        assert 'hx-trigger="every 2s"' not in body
+        assert "Completed" in body.split('id="run-table"')[1]
+
+    private = run.directory / "private" / f"{key}.json"
+    evidence = json.loads(private.read_bytes())
+    detail_query = query | {"evidence": key}
+    review = author.get("/evaluations", params=detail_query)
+    assert review.headers["cache-control"] == "no-store"
+    assert evidence["attempt_id"] in review.text and evidence["run_id"] in review.text
+    assert "Expected" in review.text and "Observed" in review.text
+    assert all(check in review.text for check in grade.assertions)
+    assert any(grade.assertions.values()) and not all(grade.assertions.values())
+    assert recipient.get("/evaluations", params=detail_query).status_code == 404
+    assert (
+        "Review assertion evidence"
+        not in recipient.get("/evaluations", params=query).text
+    )
+    assert "Review assertion evidence" in author.get("/evaluations", params=query).text
+
+    marker = "private-review-only"
+    evidence["result"]["assertions"][0]["evidence"] = marker
+    write_json(private, evidence)
+    alias = run.directory / "linked.json"
+    alias.symlink_to(private)
+    assert marker in author.get("/evaluations", params=detail_query).text
+    for app in (author, recipient):
+        assert marker not in app.get("/evaluations", params=query).text
+        for target in (private, alias):
+            name = target.relative_to(tmp_path).as_posix()
+            assert app.get("/download", params={"file": name}).status_code == 404
+            assert marker not in app.get("/files", params={"file": name}).text
+            assert name not in app.get("/evaluations", params={"artifacts": 1}).text
+    write_json(private, evidence | {"attempt_id": evidence["run_id"]})
+    invalid = author.get("/evaluations", params=detail_query).text
+    assert "Invalid private grading evidence" in invalid and marker not in invalid
+    private.unlink()
+    assert "Missing grading evidence" in author.get("/evaluations", params=query).text
+    assert (
+        "Missing grading evidence"
+        in author.get("/evaluations", params=detail_query).text
+    )
 
     failed = RunRecorder.create(run.config, bundle)
     failed.start(key)

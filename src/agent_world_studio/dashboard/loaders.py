@@ -148,7 +148,7 @@ def load_world(path: Path) -> WorldView:
 
 
 def read_model[Model: ContractModel](path: Path, model: type[Model]) -> Model | None:
-    if not path.resolve().is_relative_to(path.parent.resolve()):
+    if path.is_symlink() or not path.resolve().is_relative_to(path.parent.resolve()):
         raise BundleError(f"{path.name}: artifact resolves outside the bundle")
     try:
         return _parse_model(path, model, file_signature(path))

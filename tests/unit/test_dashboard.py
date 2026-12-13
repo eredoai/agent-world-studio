@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime, timedelta
 from html import unescape
 from pathlib import Path
 from shutil import copytree
@@ -173,3 +174,48 @@ def test_dashboard_distinguishes_scored_and_failed_runs(tmp_path: Path) -> None:
     assert (
         "unavailable" in client.get("/evaluations", params={"run": "../elsewhere"}).text
     )
+
+
+@pytest.mark.parametrize(
+    ("category", "status"),
+    [("GradeError", "Grade error"), ("GradeInterrupted", "Interrupted")],
+)
+def test_attempt_heartbeat_recovery_and_unscored_failure(
+    tmp_path: Path, category: str, status: str
+) -> None:
+    run = tmp_path / "run"
+    progress = run / "progress"
+    progress.mkdir(parents=True)
+    old = (datetime.now(UTC) - timedelta(seconds=91)).isoformat()
+    write_json(
+        run / "config.json",
+        {
+            "backend": "inspect-ai",
+            "bundle": str(tmp_path / "bundle"),
+            "scenario_ids": ["reply"],
+            "model": "luna",
+            "base_url": "http://localhost/v1",
+            "output_dir": str(tmp_path),
+            "started_at": old,
+            "assertion_ids": {"reply": ["sent_email"]},
+        },
+    )
+    write_json(progress / "reply.start.json", {"started_at": old})
+    client = dashboard(tmp_path)
+    url = "/evaluations?run=run"
+    assert "Stale" in client.get(url).text
+    now = datetime.now(UTC).isoformat()
+    heartbeat = progress / "reply.heartbeat.json"
+    write_json(heartbeat, {"updated_at": now})
+    active = client.get(url).text
+    assert "Running" in active and "Stale" not in active
+    write_json(heartbeat, {"updated_at": old})
+    stale = client.get(url).text
+    assert "Stale" in stale and "Last seen" in stale
+    assert 'hx-trigger="every 2s"' in stale
+    write_json(progress / "reply.failure.json", {"failed_at": now, "error": category})
+    write_json(run / "failure.json", {"error": category})
+    failed = client.get(url).text
+    assert status in failed and "Stale" not in failed
+    assert "0 / 1 graded" in failed and "Score 0" not in failed
+    assert 'hx-trigger="every 2s"' not in failed

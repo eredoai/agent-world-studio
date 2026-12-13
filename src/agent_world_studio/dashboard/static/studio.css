@@ -102,9 +102,9 @@ th,td {padding:11px 13px;border-block-start:1px solid var(--line);overflow-wrap:
 .badge {display:inline-flex;align-items:center;gap:6px;font-size:.74rem;color:#bbc6c7;white-space:nowrap}
 .badge i {width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
 .passed,.succeeded,.done,.ok {color:var(--accent)}
-.failed,.missing,.changed,.red {color:var(--red)}
+.failed,.grade-error,.missing,.changed,.red {color:var(--red)}
 .running,.active {color:#91cdee}
-.unverified,.needs-inspection,.pending,.warn {color:var(--amber)}
+.unverified,.needs-inspection,.pending,.stale,.interrupted,.warn {color:var(--amber)}
 .scope-bar {border-left:2px solid var(--accent);padding:8px 13px;margin:12px 0;background:var(--panel);font-size:.85rem;flex-wrap:wrap}
 .tabs,.chips,.file-links {display:flex;flex-wrap:wrap;align-items:center;gap:7px}
 .tabs {margin:8px 0 20px;border-bottom:1px solid var(--line);gap:15px}

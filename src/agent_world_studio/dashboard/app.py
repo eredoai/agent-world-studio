@@ -142,11 +142,15 @@ def create_app(root: Path, *, published: bool = False) -> Starlette:
             elif page == "evaluations" and not (
                 query.get("file") or query.get("artifacts")
             ):
+                if published and "evidence" in query:
+                    raise HTTPException(404)
                 data.update(
                     evaluation_view(
                         root,
                         query.get("run"),
                         query.get("revision"),
+                        evidence=query.get("evidence"),
+                        reviewer=not published,
                         result_sources=result_sources,
                         bundle_sources=bundle_sources,
                     )

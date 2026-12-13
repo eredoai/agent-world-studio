@@ -47,12 +47,14 @@ def _kind(path: Path, signature: FileSignature) -> str | None:
 def walk_sources(
     root: Path, sources: tuple[Path, ...] | None
 ) -> Iterator[tuple[Path, list[str], list[str]]]:
-    if sources is None:
-        yield from root.walk()
-        return
-    for source in sources:
+    for source in (root,) if sources is None else sources:
         if source.resolve() == source and source.is_relative_to(root):
-            yield from source.walk()
+            for folder, children, files in source.walk():
+                # Grading evidence has a dedicated, identity-checked reviewer view.
+                children[:] = [
+                    name for name in children if name.casefold() != "private"
+                ]
+                yield folder, children, files
 
 
 def output_folders(
@@ -157,14 +159,11 @@ def visible_artifact(root: Path, name: str) -> Path | None:
         or relative.is_absolute()
         or relative.suffix == ".tmp"
         or any(part.startswith(".") for part in relative.parts)
+        or any(part.casefold() == "private" for part in relative.parts[:-1])
     ):
         return None
     path = root / relative
-    if (
-        path.parent.resolve() == path.parent
-        and path.resolve().is_relative_to(root)
-        and path.is_file()
-    ):
+    if path.resolve() == path and path.is_file():
         return path
     return None
 

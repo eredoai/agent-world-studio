@@ -1,0 +1,50 @@
+<header class="heading">
+  <h1>Assertion evidence</h1>
+  <a href="{{ link(evidence=none) }}">Back to evaluation</a>
+</header>
+<section class="panel padded" hx-history="false">
+  <p class="eyebrow">Private reviewer view</p>
+  <h2>{{ episode.scenario_id }} · Score {{ episode.score }}</h2>
+  <p>{{ current.config.model }} · {{ current.config.backend }} · <code>{{ current.path }}</code></p>
+  {% if grade %}
+    <dl class="facts">
+      <dt>Run</dt><dd><code>{{ grade.run_id }}</code></dd>
+      <dt>Attempt</dt><dd><code>{{ grade.attempt_id }}</code></dd>
+      <dt>Company</dt><dd>{{ current.config.company }}</dd>
+      <dt>Bundle revision</dt><dd><code>{{ episode.bundle_revision }}</code></dd>
+      <dt>Runtime revision</dt><dd><code>{{ episode.runtime_revision }}</code></dd>
+      {% if grade.judge %}
+        <dt>Judge</dt><dd>{{ grade.judge.model }} {% if grade.judge.self_judged %}{{ badge('Self-judged') }}{% endif %}</dd>
+        <dt>Prompt revision</dt><dd><code>{{ grade.judge.prompt_revision }}</code></dd>
+        <dt>Temperature</dt><dd>{{ grade.judge.temperature }}</dd>
+        <dt>Judge timeout</dt><dd>{{ grade.judge.timeout_seconds }} s</dd>
+      {% endif %}
+    </dl>
+    {{ raw('Final answer', grade.final_answer) }}
+    {{ raw('Successful tool calls and receipts', grade.receipts) }}
+    {% for assertion in grade.result.assertions %}
+      {% set rubric = grade.rubric_input if assertion.id == 'answer_rubric' else none %}
+      <details class="assertion" {% if loop.first or not assertion.passed %}open{% endif %}>
+        <summary>{{ assertion.id }} {{ badge('passed' if assertion.passed else 'failed') }}</summary>
+        <div class="value-pair">
+          <div><small>Expected</small><pre>{{ assertion.expected|pretty }}</pre></div>
+          <div><small>{{ 'Observed input digest' if rubric else 'Observed' }}</small><pre>{{ assertion.observed|pretty }}</pre></div>
+        </div>
+        {% if assertion.id in grade.queries %}
+          <details><summary>{{ 'Evidence selection' if rubric else 'Grading query' }}</summary>
+            <pre>{{ grade.queries[assertion.id] }}</pre>
+          </details>
+        {% endif %}
+        {% if rubric %}
+          <small>Evaluated text · {{ rubric.target }}</small><pre>{{ rubric.answer }}</pre>
+          <small>Selected facts</small><pre>{{ rubric.evidence|pretty }}</pre>
+          {{ raw('Task instruction', rubric.instruction) }}
+        {% endif %}
+        <small>{{ 'Judge explanation' if rubric and grade.judge else 'Evidence · Not judged' }}</small>
+        <pre>{{ assertion.evidence }}</pre>
+      </details>
+    {% endfor %}
+  {% else %}
+    {{ empty('Missing grading evidence', 'This score has no private assertion record.') }}
+  {% endif %}
+</section>
