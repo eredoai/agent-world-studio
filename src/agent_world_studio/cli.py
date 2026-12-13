@@ -217,7 +217,10 @@ def _revalidate_scenarios(args: argparse.Namespace) -> JsonValue:
     from .runtime.revalidation import revalidate_scenarios
 
     path = revalidate_scenarios(
-        bundle_path=args.bundle, config=args.config, output_dir=args.output
+        bundle_path=args.bundle,
+        config=args.config,
+        output_dir=args.output,
+        require_reviews=args.require_reviews,
     )
     return {"output": str(path)}
 
@@ -378,6 +381,11 @@ def main(argv: list[str] | None = None) -> None:
         "--config",
         type=Path,
         help="Also validate the supplied workflow TOML",
+    )
+    revalidate.add_argument(
+        "--require-reviews",
+        type=Path,
+        help="Publish only cases cleared by matching two-stage reviews in this directory",
     )
     revalidate.add_argument(
         "--output", required=True, type=Path, help="Fresh output directory"
