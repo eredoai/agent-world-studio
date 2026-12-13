@@ -89,7 +89,9 @@ class OpenAICompatibleGenerator:
         ]
         repairs_remaining = _MAX_REPAIRS
         while True:
-            content = await self._complete(settings, api_key, messages)
+            content = await self._complete(
+                settings, api_key, messages, response_model.__name__
+            )
             try:
                 return response_model.model_validate_json(
                     content, context=validation_context
@@ -125,6 +127,7 @@ class OpenAICompatibleGenerator:
         settings: ModelSettings,
         api_key: str | None,
         messages: list[dict[str, str]],
+        stage: str,
     ) -> str:
         endpoint = f"{str(settings.base_url).rstrip('/')}/chat/completions"
         try:
@@ -138,6 +141,7 @@ class OpenAICompatibleGenerator:
                         "response_format": {"type": "json_object"},
                         "messages": messages,
                     },
+                    extensions={"studio_stage": stage},
                     timeout=settings.timeout_seconds,
                     follow_redirects=False,
                 )

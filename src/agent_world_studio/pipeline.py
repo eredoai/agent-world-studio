@@ -7,8 +7,6 @@ from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 
-import httpx
-
 from .artifacts import digest_json, hash_file, write_text
 from .config import WorldConfig, parse_workflow_config
 from .generation.progress import StageProgress, generation_stage
@@ -16,6 +14,7 @@ from .generation.world.company import generate_company
 from .generation.world.domain_model import generate_domain_model
 from .generation.world.domain_tools import generate_domain_tools
 from .generation.world.services import discover_services, generate_services
+from .llm.budget import model_client
 from .llm.client import GenerationError, OpenAICompatibleGenerator, StructuredGenerator
 from .models import (
     WORLD_FORMAT_VERSION,
@@ -47,6 +46,8 @@ async def generate_world(
     config_path = Path(config)
     workflow = parse_workflow_config(config_path.read_bytes())
     world = workflow.world_config()
+    if generator is not None and world.generation.budget_file:
+        raise ValueError("Cannot enforce a spending budget with a custom generator")
     input_hashes = {"world_config": digest_json(world.model_dump(mode="json"))}
     output = (
         Path(output_dir)
@@ -62,7 +63,9 @@ async def generate_world(
                     world, generator, output, input_hashes, run, progress
                 )
             else:
-                async with httpx.AsyncClient() as http:
+                async with model_client(
+                    world.generation.budget_file, "generation"
+                ) as http:
                     summary.counts = await _generate(
                         world,
                         OpenAICompatibleGenerator(http),
