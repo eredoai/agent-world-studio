@@ -7,6 +7,8 @@
 
 Describe a business in TOML and Agent World Studio builds a benchmark for tool-using agents. Each task comes with company records, simulated apps, MCP tools, and a verifier that checks the agent’s work.
 
+![Evaluation dashboard showing an agent’s tool calls and a failed check for a missing 10% discount on a renewal quote](docs/assets/dashboard.png)
+
 - **Generation guardrails.** Studio rejects plans that require unavailable tools or unauthorized writes and checks each task’s prerequisites against the generated data.
 - **Grader validation.** Before Studio publishes a task, its verifier must accept the reference solution and reject both a wrong outcome and an empty attempt.
 - **Staged generation.** Generate the world, task plans, and scenarios [one stage at a time](docs/workflows.md#generate-in-stages). Review and rerun each stage before moving on.
@@ -16,13 +18,6 @@ Describe a business in TOML and Agent World Studio builds a benchmark for tool-u
 - **Your models and API keys.** Use one OpenAI-compatible model or set a different model, endpoint, and key [for each generation stage](docs/workflows.md#configure-models).
 - **Bring your own evaluation framework.** Use [Prime Verifiers V1](environments/agent_world_studio_taskset/README.md), [Inspect AI](https://inspect.aisi.org.uk/), or [Halo](https://github.com/whitecircle/halo). [Connect your own runner](docs/workflows.md#connect-your-own-runner) with `open_episode()` and `StudioEpisode.grade()`. Each attempt starts with a fresh copy of the same records and app state.
 - **Portable benchmarks.** Package multiple companies in a Git repository with locked dependencies, evaluation scripts, and a results dashboard.
-
-<details>
-<summary>Preview the evaluation dashboard</summary>
-
-![Dashboard showing an agent’s tool calls and the failed check for a missing 10% discount on a renewal quote](docs/assets/dashboard.png)
-
-</details>
 
 ## Setup
 
