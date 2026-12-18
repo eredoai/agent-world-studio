@@ -16,6 +16,7 @@ Verify the migration by generating and publishing without `[evaluation]`, moving
 
 ## Training data and quality
 
+- **NVIDIA Data Designer.** Assess whether it fills any gaps in Studio’s synthetic data generation workflow.
 - **SFT and RL.** Replay vetted demonstrations and export public instructions, tool definitions, resolved calls, actual responses and final answers for supervised fine-tuning. Reuse the executable environments and verifiers for reinforcement learning. Check that demonstrations use discoverable facts and that equivalent solutions earn the same reward.
 - **Dataset splits.** Keep `halo-evals` held out for validation. Add configurable train, validation and test manifests. Group related variants by company, plan, workflow and shared records. Record seeds and check for overlap across worlds and batches. Reserve unseen companies and workflows for generalization tests.
 - **Independent review.** Add an optional model configuration for [blind assessment](docs/workflows.md#review-a-scenario-independently). Save the assessment before revealing the reference and grader. Separately sample executions using only solver-visible information. Investigate hidden lookup keys, inaccessible evidence and ambiguous policies before rejecting a task as impossible.
