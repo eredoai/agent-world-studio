@@ -438,3 +438,76 @@ def test_total_only_usage_survives_aggregation_without_inventing_a_breakdown():
     )
     restored.record(None)
     assert restored.total_tokens is None
+
+
+def test_malformed_completion_exhausts_only_the_validation_budget(model_settings):
+    import httpx
+    from agent_world_studio.llm.client import (
+        InvalidModelResponse,
+        OpenAICompatibleGenerator,
+    )
+    from agent_world_studio.models import ScaleSpec
+
+    messages = []
+    answers = ['{"employees":', "[]", '{"employees": 1,}']
+
+    def respond(request):
+        messages.append(json.loads(request.content)["messages"])
+        answer = answers[len(messages) - 1]
+        return httpx.Response(200, json={"choices": [{"message": {"content": answer}}]})
+
+    async def generate():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            await OpenAICompatibleGenerator(client).generate(
+                system_prompt="Author",
+                user_prompt="Generate",
+                response_model=ScaleSpec,
+                settings=model_settings,
+            )
+
+    with pytest.raises(InvalidModelResponse, match="after 3 attempts") as error:
+        asyncio.run(generate())
+    assert len(messages) == 3
+    assert "malformed JSON" in messages[1][-1]["content"]
+    assert [m["content"] for m in messages[2] if m["role"] == "assistant"] == answers[
+        :2
+    ]
+    assert "Invalid JSON" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("status", "kind"), [(502, "upstream_error"), (504, "timeout_error")]
+)
+def test_infrastructure_failure_retries_without_repair(model_settings, status, kind):
+    import httpx
+    from agent_world_studio.llm.client import (
+        GenerationError,
+        InvalidModelResponse,
+        OpenAICompatibleGenerator,
+    )
+    from agent_world_studio.models import ScaleSpec
+
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(
+            status,
+            headers={"Retry-After": "0"},
+            json={"error": {"type": kind, "message": "private data"}},
+        )
+
+    async def generate():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            await OpenAICompatibleGenerator(client).generate(
+                system_prompt="Author",
+                user_prompt="Generate",
+                response_model=ScaleSpec,
+                settings=model_settings,
+            )
+
+    with pytest.raises(GenerationError, match=f"HTTP {status} .*{kind}") as error:
+        asyncio.run(generate())
+    assert not isinstance(error.value, InvalidModelResponse)
+    assert "private data" not in str(error.value)
+    assert requests == [requests[0]] * 3

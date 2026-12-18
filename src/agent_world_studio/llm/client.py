@@ -23,7 +23,9 @@ _PUBLIC_ERROR_CODES = {
     "permission_denied",
     "rate_limit_exceeded",
     "server_error",
+    "timeout_error",
     "unsupported_parameter",
+    "upstream_error",
 }
 
 
@@ -116,13 +118,20 @@ class OpenAICompatibleGenerator:
                         f"after {_MAX_REPAIRS + 1} attempts.\n{repair_details}"
                     ) from None
 
+                instruction = (
+                    "Return a corrected JSON object. Fix these validation errors:"
+                )
+                if any(issue["type"] == "json_invalid" for issue in issues):
+                    instruction = (
+                        "The last response was malformed JSON. Return the complete "
+                        "corrected JSON object without markdown or commentary."
+                    )
                 messages.extend(
                     [
                         {"role": "assistant", "content": content},
                         {
                             "role": "user",
-                            "content": "Return a corrected JSON object. Fix these validation errors:\n"
-                            + repair_details,
+                            "content": f"{instruction}\n{repair_details}",
                         },
                     ]
                 )
